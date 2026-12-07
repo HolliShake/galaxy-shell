@@ -13,9 +13,9 @@ curtains and a twinkling starfield.
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, tray, clock (+ registry)
-   Taskbar/      the XFCE-style dock: window buttons, icons, minimize/restore
+   Taskbar/      floating Material dock: app icons, hover scaling, indicators
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
-   Components/   reusable Material button, select and combobox controls
+   Components/   reusable Material controls, one source file per component
    OSD/          notification bubbles, workspace/alt-tab pills
    Common/       theme engine, config loader, icon themes, utilities, state
    include/galaxy/  shared internal header (the module contract)
@@ -65,7 +65,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 | `[material] corner_radius` | `16` | window border radius in px (0–24) |
 | `[icons] theme` | `hicolor` | icon theme per the Icon Theme Specification |
 | `[icons] size` | `24` | launcher icon size in px (16–48) |
-| `[taskbar] height` | `56` | height of the bottom dock in px (40–96) |
+| `[taskbar] height` | `88` | reserved bottom work area including dock clearance (72–128 px) |
 
 ## Features
 
@@ -84,16 +84,13 @@ GalaxyShell reads INI-style config from the XDG locations —
   runtime-loaded zlib), XPM, and SVG icons decode in-process; SVG rendering
   uses the optional GdkPixbuf runtime. Icons are scaled into the configured
   launcher size; missing or unsupported icons fall back to letter tiles.
-- **Taskbar (the XFCE-style dock)**: a full-width glass strip along the
-  bottom with one button per window of the current workspace, laid out
-  in MRU order and sized to fit.  Each button shows the app's
-  `_NET_WM_ICON` (with a hue-rotated letter tile fallback), a clipped
-  title and a Material state indicator — primaryContainer + full
-  underline for the focused window, a short mark for running ones, dim
-  for minimized.  Clicking minimizes (focused), restores (minimized) or
-  focuses; Super+I minimizes from the keyboard.  The tiling area, the
-  maximized geometry and the EWMH work area all keep clear of the bar,
-  and its height is configurable (`[taskbar] height`).
+- **Taskbar**: a centered, floating Material glass dock with a persistent
+  GalaxyShell launcher icon and app icons for current-workspace windows.
+  Icons magnify under the pointer; small dots indicate running, focused and
+  minimized windows. Clicking the launcher opens the app menu; clicking an
+  app focuses, minimizes or restores it with the genie animation. The dock
+  casts a shadow, blurs only its own backdrop and leaves configurable
+  clearance in the tiling and EWMH work areas (`[taskbar] height`).
 - **Compiz-style minimize genie**: minimizing a window funnels it into
   its taskbar button as 26 horizontal strips whose widths and
   positions converge on the button (~0.42 s, bottom strips leading,

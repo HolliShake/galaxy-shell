@@ -39,7 +39,10 @@ GALAXY_SRC  := main.c \
              Applets/tray.c \
              Applets/clock.c \
              Launcher/launcher.c \
-             Components/components.c \
+             Components/common.c \
+             Components/button.c \
+             Components/select.c \
+             Components/combobox.c \
              OSD/osd.c
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
@@ -63,7 +66,9 @@ tools/galaxy-test: tools/galaxy-test.o
 %.o: %.c include/galaxy/galaxy.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-Components/components.o: include/galaxy/components.h
+Components/%.o: Components/%.c Components/components_internal.h \
+                 include/galaxy/components.h include/galaxy/galaxy.h
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 # End-to-end run: builds everything, then drives the shell in Xvfb.
 test: galaxy tools
@@ -71,7 +76,7 @@ test: galaxy tools
 
 # Remove build outputs and test artifacts.
 clean:
-	rm -f $(GALAXY_OBJ) tools/*.o galaxy tools/xshot tools/galaxy-test
+	rm -f $(GALAXY_OBJ) Components/components.o tools/*.o galaxy tools/xshot tools/galaxy-test
 	rm -rf tests/artifacts
 
 .PHONY: all clean tools test

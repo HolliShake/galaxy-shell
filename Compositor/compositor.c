@@ -60,6 +60,10 @@ typedef struct Top {
     Picture  pic;           /* picture wrapping pm                        */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
+    Pixmap   shadow_pm;
+    Picture  shadow_pic;
+    int      shadow_w, shadow_h;
+    int      shadow_src_w, shadow_src_h;
     int      wd, ht;        /* last-known window size                     */
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
@@ -72,8 +76,6 @@ static Top *tops        = nullptr;   /* every tracked toplevel, LIFO list */
 static Pixmap scene_pm = None;       /* offscreen backing for one frame   */
 static Picture root_pic = None;      /* completed scene, rendered offscreen */
 static Picture screen_pic = None;   /* visible root window                */
-static Picture shadow_pic = None;    /* pre-rendered radial shadow        */
-static Pixmap  shadow_pm  = None;    /* backing pixmap of shadow_pic       */
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -119,8 +121,111 @@ static void top_release_buffers(Top *t)
         XRenderFreePicture(dpy, t->fade_pic);
     if (t->fade_pm)
         XFreePixmap(dpy, t->fade_pm);
+    if (t->shadow_pic)
+        XRenderFreePicture(dpy, t->shadow_pic);
+    if (t->shadow_pm)
+        XFreePixmap(dpy, t->shadow_pm);
     t->pic = t->fade_pic = None;
     t->pm = t->fade_pm = None;
+    t->shadow_pic = None;
+    t->shadow_pm = None;
+    t->shadow_w = t->shadow_h = 0;
+    t->shadow_src_w = t->shadow_src_h = 0;
+}
+
+static double rounded_rect_distance(double px, double py,
+                                   double cx, double cy,
+                                   double half_w, double half_h,
+                                   double radius)
+{
+    double qx = fabs(px - cx) - (half_w - radius);
+    double qy = fabs(py - cy) - (half_h - radius);
+    double outside = hypot(fmax(qx, 0.0), fmax(qy, 0.0));
+    double inside = fmin(fmax(qx, qy), 0.0);
+    return outside + inside - radius;
+}
+
+static bool top_shadow_create(Top *t, int w, int h)
+{
+    enum { margin = 34, scale = 4 };
+    if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h)
+        return true;
+    if (t->shadow_pic || t->shadow_pm) {
+        if (t->shadow_pic)
+            XRenderFreePicture(dpy, t->shadow_pic);
+        if (t->shadow_pm)
+            XFreePixmap(dpy, t->shadow_pm);
+        t->shadow_pic = None;
+        t->shadow_pm = None;
+    }
+    if (!g_argb_visual || w < 1 || h < 1)
+        return false;
+
+    int canvas_w = w + 2 * margin;
+    int canvas_h = h + 2 * margin;
+    int src_w = (canvas_w + scale - 1) / scale;
+    int src_h = (canvas_h + scale - 1) / scale;
+    size_t count = (size_t)src_w * (size_t)src_h;
+    uint32_t *pixels = xmalloc(count * sizeof *pixels);
+    memset(pixels, 0, count * sizeof *pixels);
+
+    double radius = t->w == taskbar_window() ? h / 2.0 : 16.0;
+    double max_radius = fmin(w, h) / 2.0;
+    if (radius > max_radius)
+        radius = max_radius;
+    double cx = margin + 6.0 + w / 2.0;
+    double cy = margin + 10.0 + h / 2.0;
+    for (int sy = 0; sy < src_h; sy++) {
+        double py = ((double)sy + 0.5) * canvas_h / src_h;
+        for (int sx = 0; sx < src_w; sx++) {
+            double px = ((double)sx + 0.5) * canvas_w / src_w;
+            double d = rounded_rect_distance(px, py, cx, cy,
+                                             w / 2.0, h / 2.0, radius);
+            if (d > 0.0) {
+                double alpha = 0.24 * exp(-(d * d) / (2.0 * 12.0 * 12.0));
+                pixels[(size_t)sy * src_w + sx] =
+                    (uint32_t)(alpha * 255.0 + 0.5) << 24;
+            }
+        }
+    }
+
+    XImage *image = XCreateImage(dpy, g_argb_visual, 32, ZPixmap, 0,
+                                 (char *)pixels, (unsigned)src_w,
+                                 (unsigned)src_h, 32, 0);
+    if (!image) {
+        free(pixels);
+        return false;
+    }
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)src_w,
+                              (unsigned)src_h, 32);
+    if (!pm) {
+        XDestroyImage(image);
+        return false;
+    }
+    GC gc = XCreateGC(dpy, pm, 0, nullptr);
+    if (!gc) {
+        XFreePixmap(dpy, pm);
+        XDestroyImage(image);
+        return false;
+    }
+    XPutImage(dpy, pm, gc, image, 0, 0, 0, 0,
+              (unsigned)src_w, (unsigned)src_h);
+    XFreeGC(dpy, gc);
+    XDestroyImage(image);
+
+    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    Picture pic = fmt ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
+    if (!pic) {
+        XFreePixmap(dpy, pm);
+        return false;
+    }
+    t->shadow_pm = pm;
+    t->shadow_pic = pic;
+    t->shadow_w = w;
+    t->shadow_h = h;
+    t->shadow_src_w = src_w;
+    t->shadow_src_h = src_h;
+    return true;
 }
 
 /*
@@ -197,42 +302,6 @@ static void pre_scan_existing(void)
 }
 
 /*
- * make_shadow() — pre-render a soft radial shadow ring into a 256x256
- * scratch pixmap. Its transparent center keeps the shadow from tinting
- * translucent window surfaces when the texture is scaled to the frame.
- */
-static Picture make_shadow(void)
-{
-    shadow_pm = XCreatePixmap(dpy, root, 256, 256, 32);
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    if (!fmt)
-        return None;
-    Picture dst = XRenderCreatePicture(dpy, shadow_pm, fmt, 0, nullptr);
-    XRadialGradient grad = {
-        .inner  = { XDoubleToFixed(128), XDoubleToFixed(128), XDoubleToFixed(4) },
-        .outer  = { XDoubleToFixed(128), XDoubleToFixed(128), XDoubleToFixed(126) },
-    };
-    XFixed stops[5] = {
-        XDoubleToFixed(0.0), XDoubleToFixed(0.86),
-        XDoubleToFixed(0.90), XDoubleToFixed(0.97),
-        XDoubleToFixed(1.0),
-    };
-    XRenderColor colors[5] = {
-        { 0x0000, 0x0000, 0x0000, 0x0000 },   /* clear under the window */
-        { 0x0000, 0x0000, 0x0000, 0x0000 },
-        { 0x0000, 0x0000, 0x0000, 0x5800 },   /* soft shadow band      */
-        { 0x0000, 0x0000, 0x0000, 0x5800 },
-        { 0x0000, 0x0000, 0x0000, 0x0000 },   /* fade beyond the edge  */
-    };
-    Picture src = XRenderCreateRadialGradient(dpy, &grad, stops, colors, 5);
-    if (src) {
-        XRenderComposite(dpy, PictOpSrc, src, None, dst, 0, 0, 0, 0, 0, 0, 256, 256);
-        XRenderFreePicture(dpy, src);
-    }
-    return dst;
-}
-
-/*
  * compositor_init() — try to bring the compositor up, fall back if not.
  *
  * Steps: check the Composite extension exists on this server; dlopen
@@ -273,7 +342,6 @@ void compositor_init(bool force_off)
                         pa.subwindow_mode = IncludeInferiors;
                         XRenderChangePicture(dpy, screen_pic, CPSubwindowMode, &pa);
                         g_composite = true;
-                        shadow_pic = make_shadow();
                         pre_scan_existing();
                         void *fixes = dlopen("libXfixes.so.3",
                                              RTLD_LAZY | RTLD_GLOBAL);
@@ -322,8 +390,6 @@ void compositor_shutdown(void)
 {
     if (!g_composite)
         return;
-    if (shadow_pic)
-        XRenderFreePicture(dpy, shadow_pic);
     if (root_pic)
         XRenderFreePicture(dpy, root_pic);
     if (cursor_pic)
@@ -340,7 +406,7 @@ void compositor_shutdown(void)
         top_release_buffers(t);
         free(t);
     }
-    shadow_pic = root_pic = screen_pic = cursor_pic = None;
+    root_pic = screen_pic = cursor_pic = None;
     scene_pm = None;
     g_composite = false;
 }
@@ -704,21 +770,20 @@ static void warp_draw(Warp *w, Top *tp)
 
 /*
  * want_shadow() — should this window cast a soft shadow?
- * No shadow resource or nearly transparent windows: no.  The panel
- * (short strip at the top), the taskbar (short strip at the bottom),
+ * No shadow resource or nearly transparent windows: no. The panel,
  * full-screen covers (launcher, fully maximized clients) and windows
  * mid-genie-warp sit flush or morph, so their shadow would smear.
  */
 static bool want_shadow(Top *t, int x, int y, int w, int h)
 {
     (void)x;
-    if (!shadow_pic || t->alpha < 0.4)
+    if (t->alpha < 0.4)
+        return false;
+    if (osd_is_window(t->w))
         return false;
     if (h <= GALAXY_PANEL_H + 4 && y <= 2)          /* the panel             */
         return false;
     if (w >= sw - 4 && h >= sh - 4)                /* launcher / fullscreen */
-        return false;
-    if (t->w == taskbar_window())                  /* the taskbar           */
         return false;
     if (warp_find(t->w))                            /* mid-genie             */
         return false;
@@ -746,18 +811,25 @@ static void draw_top(Top *t)
     if (!t->mapped || t->no_pic)
         return;
 
-    /* Material frosted glass: blur the backdrop behind the panel strip,
-     * the taskbar strip and the launcher's dialog before they are drawn
-     * over it. */
+    /* Material frosted glass: blur the backdrop behind the panel,
+     * floating dock and launcher's dialog before drawing them. */
     if (blur_enabled()) {
         if (t->w == g_panel_win) {
             blur_region(0, 0, sw, GALAXY_PANEL_H);
         } else if (t->w == taskbar_window()) {
-            blur_region(0, sh - taskbar_height(), sw, taskbar_height());
+            int x, y, w, h;
+            if (taskbar_geometry(&x, &y, &w, &h))
+                blur_region(x, y, w, h);
         } else if (t->w == launcher_window()) {
             int dx, dy, dw, dh;
             launcher_dialog_rect(&dx, &dy, &dw, &dh);
             blur_region(dx - 8, dy - 8, dw + 16, dh + 16);
+        } else if (osd_is_window(t->w)) {
+            XWindowAttributes osd_wa;
+            if (XGetWindowAttributes(dpy, t->w, &osd_wa) &&
+                    osd_wa.class == InputOutput)
+                blur_region(osd_wa.x - 8, osd_wa.y - 8,
+                            osd_wa.width + 16, osd_wa.height + 16);
         }
     }
 
@@ -806,26 +878,25 @@ static void draw_top(Top *t)
         return;
     }
 
-    if (want_shadow(t, x, y, w, h)) {
-        int m = 34;                            /* shadow margin */
-        unsigned shadow_w = (unsigned)(w + 2 * m);
-        unsigned shadow_h = (unsigned)(h + 2 * m);
+    if (want_shadow(t, x, y, w, h) && top_shadow_create(t, w, h)) {
+        int m = 34;
         XTransform identity = {{
             { XDoubleToFixed(1), 0, 0 },
             { 0, XDoubleToFixed(1), 0 },
             { 0, 0, XDoubleToFixed(1) },
         }};
         XTransform scale = {{
-            { XDoubleToFixed(256.0 / shadow_w), 0, 0 },
-            { 0, XDoubleToFixed(256.0 / shadow_h), 0 },
+            { XDoubleToFixed((double)t->shadow_src_w / (w + 2 * m)), 0, 0 },
+            { 0, XDoubleToFixed((double)t->shadow_src_h / (h + 2 * m)), 0 },
             { 0, 0, XDoubleToFixed(1) },
         }};
-        XRenderSetPictureFilter(dpy, shadow_pic, FilterBest, nullptr, 0);
-        XRenderSetPictureTransform(dpy, shadow_pic, &scale);
-        XRenderComposite(dpy, PictOpOver, shadow_pic, None, root_pic,
-                          0, 0, 0, 0, x - m + 6, y - m + 10, shadow_w, shadow_h);
-        XRenderSetPictureTransform(dpy, shadow_pic, &identity);
-        XRenderSetPictureFilter(dpy, shadow_pic, FilterNearest, nullptr, 0);
+        XRenderSetPictureFilter(dpy, t->shadow_pic, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, t->shadow_pic, &scale);
+        XRenderComposite(dpy, PictOpOver, t->shadow_pic, None, root_pic,
+                         0, 0, 0, 0, x - m, y - m,
+                         (unsigned)(w + 2 * m), (unsigned)(h + 2 * m));
+        XRenderSetPictureTransform(dpy, t->shadow_pic, &identity);
+        XRenderSetPictureFilter(dpy, t->shadow_pic, FilterNearest, nullptr, 0);
     }
 
     if (t->alpha >= 0.999) {

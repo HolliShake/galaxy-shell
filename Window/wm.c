@@ -1140,8 +1140,16 @@ void wm_dispatch(XEvent *e)
         break;
     }
 
+    case LeaveNotify:
+        if (e->xcrossing.window == taskbar_window())
+            taskbar_leave();
+        break;
+
     case MotionNotify:
-        frame_pointer_motion(&e->xmotion);     /* an active drag updates */
+        if (e->xmotion.window == taskbar_window())
+            taskbar_motion(&e->xmotion);
+        else
+            frame_pointer_motion(&e->xmotion); /* an active drag updates */
         break;
 
     case ButtonRelease:

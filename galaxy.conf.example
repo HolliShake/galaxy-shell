@@ -41,6 +41,6 @@ theme = hicolor
 size = 24
 
 [taskbar]
-# Height of the bottom dock in pixels, 40..96.  The tiling area and
-# the EWMH work area shrink to keep windows clear of it.
-height = 56
+# Reserved bottom work-area height in pixels, 72..128, including the
+# floating dock's bottom clearance.
+height = 88

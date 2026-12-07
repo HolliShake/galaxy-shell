@@ -23,6 +23,7 @@ typedef struct Osd {
     int    x, y, wd, ht;
     char   title[96];
     char   body[160];
+    bool   clock_popup;
     unsigned long t_die;               /* expiry time               */
     bool   dying;                      /* fade-out in progress      */
     struct Osd *next;
@@ -40,16 +41,15 @@ static Osd *pill = nullptr;
 
 /*
  * draw_osd() — paint one message bubble: transparent clear (rounded
- * corners), glass box with its aurora hairline, then the title line
- * and — when set — the body line beneath it.
+ * corners), glass box, then the title line and — when set — the body
+ * line beneath it.
  */
 static void draw_osd(Osd *o)
 {
     win_fill(o->w, rc8(0, 0, 0, 0), 0, 0, o->wd, o->ht);
-    /* surfaceContainerHigh glass with a primary outline */
-    win_rounded(o->w, pal_alpha(PAL_FRAME_BG, 0xf0), pal_alpha(PAL_CYAN, 0xb4),
+    /* translucent surfaceContainerHigh glass with a primary outline */
+    win_rounded(o->w, pal_alpha(PAL_FRAME_BG, 0xe0), pal_alpha(PAL_CYAN, 0xb4),
                 0, 0, o->wd, o->ht, 12);
-    win_grad(o->w, 0, o->ht - 2, o->wd, 2, pal(PAL_CYAN), pal(PAL_VIOLET), true);
 
     XftFont *ft = font_get(FONT_OSD_TITLE);
     XftFont *fb = font_get(FONT_OSD_BODY);
@@ -91,6 +91,14 @@ static void draw_pill(void)
         win_diamond(pill->w, dx + i * 18 + 4, pill->ht - 22, on ? 4 : 3,
                     on ? pal(PAL_CYAN) : pal(PAL_FRAME));
     }
+}
+
+bool osd_is_window(Window w)
+{
+    for (int i = 0; i < OSD_MAX_MSGS; i++)
+        if (msgs[i] && msgs[i]->w == w)
+            return true;
+    return pill && pill->w == w;
 }
 
 /* ------------------------------------------------------------------ */
@@ -175,12 +183,28 @@ void osd_init(void)
  * all slots are full, then creates, paints and maps the window — the
  * compositor's fade-in does the rest.
  */
-static void push_msg(const char *title, const char *body)
+static void push_msg(const char *title, const char *body, bool clock_popup)
 {
+    if (clock_popup) {
+        for (int i = 0; i < OSD_MAX_MSGS; i++) {
+            Osd *existing = msgs[i];
+            if (!existing || !existing->clock_popup)
+                continue;
+            snprintf(existing->title, sizeof existing->title, "%s", title);
+            snprintf(existing->body, sizeof existing->body, "%s", body ? body : "");
+            existing->t_die = now_ms() + OSD_LIFE_MS;
+            existing->dying = false;
+            compositor_set_alpha(existing->w, 1.0, true);
+            draw_osd(existing);
+            return;
+        }
+    }
+
     Osd *o = xmalloc(sizeof *o);
     memset(o, 0, sizeof *o);
     snprintf(o->title, sizeof o->title, "%s", title);
     snprintf(o->body, sizeof o->body, "%s", body ? body : "");
+    o->clock_popup = clock_popup;
 
     /* measure the text to size the bubble */
     XftFont *ft = font_get(FONT_OSD_TITLE);
@@ -232,7 +256,7 @@ static void push_msg(const char *title, const char *body)
  */
 void osd_message(const char *title, const char *body)
 {
-    push_msg(title, body);
+    push_msg(title, body, false);
 }
 
 /*
@@ -247,7 +271,7 @@ void osd_clock_popup(void)
     char date[64], time_s[32];
     strftime(date, sizeof date, "%A, %d %B %Y", &tmv);
     strftime(time_s, sizeof time_s, "%H:%M:%S", &tmv);
-    push_msg(date, time_s);
+    push_msg(date, time_s, true);
 }
 
 /*

@@ -1,15 +1,10 @@
 /*
- * taskbar.c — the XFCE-style dock (Taskbar/): a full-width glass strip
- * along the bottom of the screen with one button per window of the
- * current workspace.
+ * taskbar.c — the floating Material dock (Taskbar/): a centered glass
+ * shelf with a launcher button and one icon per current-workspace window.
  *
- * Each button shows the app's _NET_WM_ICON (with a hue-rotated letter
- * tile fallback), a clipped title, and a Material state indicator: the
- * focused window's button is primaryContainer with a full-width
- * primary underline, plain running windows get a short underline, and
- * minimized windows are dimmed.  Clicking a button focuses the window,
- * or minimizes/restores it (with the compositor's Compiz-style genie
- * warp — see compositor.c) when it is already focused / minimized.
+ * Icons magnify on hover and running windows show a small state dot.
+ * Clicking focuses a window or minimizes/restores it with the compositor's
+ * genie warp; the launcher button opens the shell app launcher.
  *
  * The bar is a repaint-the-whole-thing surface like the panel: it is
  * small, and partial redraws would cost more than they save.
@@ -17,36 +12,41 @@
 #include "galaxy/galaxy.h"
 #include <ctype.h>     /* toupper for the letter-tile fallback */
 
-/* Button layout constants (px). */
-#define TB_PAD       24                   /* bar margin left/right      */
-#define TB_GAP       8                    /* gap between buttons        */
-#define TB_BTN_MAX   210                   /* widest a button may be     */
-#define TB_BTN_MIN   56                   /* narrowest before clipping  */
-#define TB_IND_H     3                    /* indicator underline height */
+/* Dock geometry constants (px). */
+#define TB_PAD          10
+#define TB_GAP           8
+#define TB_CELL         48
+#define TB_ICON_BASE    32
+#define TB_ICON_NEAR    40
+#define TB_ICON_HOVER   48
+#define TB_BOTTOM_GAP   12
+#define TB_MAX_CLIENTS 128
+#define TB_MAX_BUTTONS (TB_MAX_CLIENTS + 1)
 
 /*
- * btn — the hit rectangles of the buttons currently on screen, in bar
- * coordinates, refreshed by every taskbar_update() so clicks always
- * match what is visible.  Entry i belongs to s_btn_c[i]'s window.
+ * btn — the hit rectangles of dock items currently on screen, in dock
+ * coordinates. Entry zero is the GalaxyShell launcher.
  */
-#define TB_MAX 128
 static struct {
-    Client *c;                            /* the client it represents   */
-    int     x, w;                         /* bar-local hit rect         */
-} s_btn[TB_MAX];
-static int s_btn_n = 0;                   /* buttons in use             */
+    Client *c;
+    bool    launcher;
+    int     x, w;
+} s_btn[TB_MAX_BUTTONS];
+static int s_btn_n = 0;
+static int s_hovered = -1;
 
-static Window tb_win = None;              /* the bar window             */
+static Window tb_win = None;
+static int tb_x, tb_y, tb_w, tb_h;
 
 /*
- * taskbar_height() — the configured bar height (galaxy.conf
- * [taskbar] height, clamped into a sane range).
+ * taskbar_height() — reserved bottom work-area height, including the
+ * floating dock's bottom clearance.
  */
 int taskbar_height(void)
 {
     static int h = -1;
     if (h < 0)
-        h = cfg_int("taskbar.height", 56, 40, 96);
+        h = cfg_int("taskbar.height", 88, 72, 128);
     return h;
 }
 
@@ -58,36 +58,50 @@ Window taskbar_window(void)
     return tb_win;
 }
 
+bool taskbar_geometry(int *x, int *y, int *w, int *h)
+{
+    if (!tb_win || tb_w < 1 || tb_h < 1)
+        return false;
+    if (x) *x = tb_x;
+    if (y) *y = tb_y;
+    if (w) *w = tb_w;
+    if (h) *h = tb_h;
+    return true;
+}
+
 /*
- * taskbar_init() — create and map the bar.
+ * taskbar_init() — create and map the floating dock.
  *
  * Same recipe as the top panel: an override-redirect strip we paint
  * entirely ourselves — ARGB glass when the compositor runs, parent
- * visual otherwise — parked at the bottom of the screen.
+ * visual otherwise — centered above the bottom screen edge.
  */
 void taskbar_init(void)
 {
-    int H = taskbar_height();
+    int H = taskbar_height() - TB_BOTTOM_GAP;
     XSetWindowAttributes attrs;
-    attrs.override_redirect = True;          /* unmanaged strip           */
-    attrs.event_mask = ExposureMask | ButtonPressMask;
-    attrs.background_pixmap = None;          /* we paint every pixel      */
+    attrs.override_redirect = True;
+    attrs.event_mask = ExposureMask | ButtonPressMask |
+                       PointerMotionMask | LeaveWindowMask;
+    attrs.background_pixmap = None;
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
 
     if (g_composite && g_have_argb) {
-        tb_win = XCreateWindow(dpy, root, 0, sh - H, (unsigned)sw, (unsigned)H, 0,
+        tb_win = XCreateWindow(dpy, root, (sw - 64) / 2, sh - taskbar_height(),
+                               64, (unsigned)H, 0,
                                32, InputOutput, g_argb_visual,
                                CWEventMask | CWBackPixmap | CWOverrideRedirect |
                                CWColormap | CWBorderPixel, &attrs);
     } else {
-        tb_win = XCreateWindow(dpy, root, 0, sh - H, (unsigned)sw, (unsigned)H, 0,
+        tb_win = XCreateWindow(dpy, root, (sw - 64) / 2, sh - taskbar_height(),
+                               64, (unsigned)H, 0,
                                CopyFromParent, InputOutput, CopyFromParent,
                                CWEventMask | CWBackPixmap | CWOverrideRedirect,
                                &attrs);
     }
+    taskbar_update();
     XMapWindow(dpy, tb_win);
-    taskbar_update();                        /* first full paint */
 }
 
 /*
@@ -162,150 +176,167 @@ void taskbar_icon_free(Client *c)
 }
 
 /*
- * draw_button() — paint one button at <bx> in the bar.
- *
- * Layers: the Material pill (primaryContainer when focused,
- * surfaceContainerHigh glass otherwise, dimmer when minimized), the
- * icon (themed _NET_WM_ICON picture, or a hue-rotated letter tile),
- * the clipped title, and the state underline at the bottom edge.
- * <bw> is the computed width; the hit table is filled by the caller.
+ * draw_button() — paint the launcher glyph or a magnified app icon and
+ * its running-state dot in one fixed-width dock cell.
  */
-static void draw_button(Window w, Client *c, int bx, int bw, int index)
+static void draw_button(Window w, Client *c, bool launcher,
+                        int bx, int cell, int dock_h, int index)
 {
-    int H = taskbar_height();
-    int bh = H - 16;                         /* button height */
-    int by = 8;                              /* button y in bar coords */
-    bool focused = (c == g_focused && !c->minimized);
+    int icon_size = TB_ICON_BASE;
+    if (index == s_hovered)
+        icon_size = TB_ICON_HOVER;
+    else if (s_hovered >= 0 && abs(index - s_hovered) == 1)
+        icon_size = TB_ICON_NEAR;
+    if (icon_size > cell)
+        icon_size = cell;
+    if (icon_size < 1)
+        return;
 
-    load_client_icon(c);                    /* no-op once cached */
+    int ix = bx + (cell - icon_size) / 2;
+    int iy = dock_h - 12 - icon_size;
 
-    /* the pill */
-    if (focused) {
-        win_rounded(w, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd8), pal(PAL_CYAN),
-                    bx, by, bw, bh, 14);
-    } else if (c->minimized) {
-        win_rounded(w, pal_alpha(PAL_BG, 0x60), pal_alpha(PAL_FRAME, 0x80),
-                    bx, by, bw, bh, 14);
-    } else {
-        win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xa8), pal(PAL_FRAME),
-                    bx, by, bw, bh, 14);
+    if (launcher) {
+        win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
+                    ix, iy, icon_size, icon_size, icon_size / 2);
+        win_diamond(w, ix + icon_size / 2, iy + icon_size / 2,
+                    icon_size / 4, pal(PAL_CYAN));
+        return;
     }
 
-    /* the icon: 24 px, themed picture or letter tile */
-    int isz = 24;
-    int ix = bx + 10;
-    int iy = by + (bh - isz) / 2;
-    if (c->icon_pic) {
+    load_client_icon(c);
+    if (c->icon_pic && c->icon_w > 0 && c->icon_h > 0) {
+        double scale = fmin((double)icon_size / c->icon_w,
+                            (double)icon_size / c->icon_h);
+        int dw = (int)(c->icon_w * scale + 0.5);
+        int dh = (int)(c->icon_h * scale + 0.5);
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+        XTransform transform = {{
+            { XDoubleToFixed((double)c->icon_w / dw), 0, 0 },
+            { 0, XDoubleToFixed((double)c->icon_h / dh), 0 },
+            { 0, 0, XDoubleToFixed(1) },
+        }};
+        XTransform identity = {{
+            { XDoubleToFixed(1), 0, 0 },
+            { 0, XDoubleToFixed(1), 0 },
+            { 0, 0, XDoubleToFixed(1) },
+        }};
+        XRenderSetPictureFilter(dpy, c->icon_pic, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, c->icon_pic, &transform);
         XRenderComposite(dpy, PictOpOver, c->icon_pic, None, win_pic(w),
-                         0, 0, 0, 0, ix, iy, (unsigned)isz, (unsigned)isz);
+                         0, 0, 0, 0, ix + (icon_size - dw) / 2,
+                         iy + (icon_size - dh) / 2, (unsigned)dw, (unsigned)dh);
+        XRenderSetPictureTransform(dpy, c->icon_pic, &identity);
+        XRenderSetPictureFilter(dpy, c->icon_pic, FilterNearest, nullptr, 0);
     } else {
         win_rounded(w, hsl_color(fmod(index * 137.508, 360.0), 0.72, 0.58, 255),
-                    rc8(0, 0, 0, 0x30), ix, iy, isz, isz, 8);
-        char tile[8];
-        const char *p = c->name;             /* first visible character */
-        while (*p && *p == ' ')
+                    rc8(0, 0, 0, 0x30), ix, iy, icon_size, icon_size,
+                    icon_size / 4);
+        char tile[2];
+        const char *p = c->name;
+        while (*p == ' ')
             p++;
         tile[0] = (char)toupper((unsigned char)(*p ? *p : '?'));
-        tile[1] = 0;
-        XftFont *tf = font_get(FONT_LAUNCH_BOLD);
-        draw_text(w, tf, ix + isz / 2 - text_width(tf, tile) / 2,
-                  iy + isz / 2 + 5, tile, rc8(0xff, 0xff, 0xff, 0xff));
+        tile[1] = '\0';
+        XftFont *font = font_get(FONT_LAUNCH_BOLD);
+        draw_text(w, font, ix + icon_size / 2 - text_width(font, tile) / 2,
+                  iy + icon_size / 2 + 5, tile, rc8(255, 255, 255, 255));
     }
 
-    /* the title, clipped to what is left of the pill */
-    int tx = ix + isz + 8;
-    int tw = bw - (tx - bx) - 8;
-    if (tw > 16) {
-        char buf[96];
-        size_t n = strlen(c->name);
-        if (n >= sizeof buf) n = sizeof buf - 1;
-        memcpy(buf, c->name, n);
-        buf[n] = '\0';
-        XftFont *f = font_get(FONT_PANEL);
-        while (n > 1 && text_width(f, buf) > tw)
-            buf[--n] = '\0';                 /* chop until it fits */
-        draw_text(w, f, tx, by + bh / 2 + 4, buf,
-                  c->minimized ? pal_alpha(PAL_TEXT_DIM, 0xb0)
-                               : (focused ? pal(PAL_ON_PRIMARY)
-                                          : pal(PAL_TEXT_DIM)));
-    }
-
-    /* the state underline along the pill's bottom edge */
-    int uy = by + bh - 4 - TB_IND_H / 2;
-    if (focused) {                           /* active: full width */
-        win_rounded(w, pal(PAL_CYAN), rc8(0, 0, 0, 0),
-                    bx + 10, uy, bw - 20, TB_IND_H, 2);
-    } else if (!c->minimized) {              /* running: short mark */
-        win_rounded(w, pal_alpha(PAL_CYAN, 0xa0), rc8(0, 0, 0, 0),
-                    bx + 10, uy, 24, TB_IND_H, 2);
-    } else {                                 /* minimized: dim dot */
-        win_diamond(w, bx + 14, uy + 1, 2, pal(PAL_FRAME));
-    }
+    int dot = 6;
+    int dx = bx + (cell - dot) / 2;
+    int dy = dock_h - 8 - dot;
+    XRenderColor indicator = c == g_focused && !c->minimized
+        ? pal(PAL_CYAN) : (c->minimized ? pal(PAL_FRAME) : pal(PAL_TEXT_DIM));
+    win_rounded(w, indicator, rc8(0, 0, 0, 0),
+                dx, dy, dot, dot, dot / 2);
 }
 
 /*
- * taskbar_update() — repaint the whole bar.
- *
- * Glass background first (frosted: the compositor blurs the backdrop
- * behind the strip before painting it), then the window list — every
- * non-dock client of the current workspace in MRU order — laid out as
- * a centered row of equal-width buttons that shrink to fit.  The hit
- * table is rebuilt from scratch each time.
+ * taskbar_update() — resize and repaint the floating dock, keeping its
+ * fixed-size cells centered while hover magnification changes.
  */
 void taskbar_update(void)
 {
     if (!tb_win)
         return;
     Window w = tb_win;
-    int H = taskbar_height();
+    int dock_h = taskbar_height() - TB_BOTTOM_GAP;
 
-    /* the frosted glass background */
-    win_fill(w, pal_alpha(PAL_PANEL, 0xd8), 0, 0, sw, H);
-    win_fill(w, pal_alpha(PAL_TEXT, 0x14), 0, H - 1, sw, 1);
-
-    /* the window list of the current workspace, MRU order */
-    Client *list[TB_MAX];
-    int n = 0;
-    for (Client *c = g_clients; c && n < TB_MAX; c = c->next)
+    Client *list[TB_MAX_CLIENTS];
+    int n_clients = 0;
+    for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next)
         if (c->ws == ws_current && !c->dock)
-            list[n++] = c;
-    if (!n) {
-        s_btn_n = 0;
-        return;                              /* empty bar */
+            list[n_clients++] = c;
+
+    int item_count = n_clients + 1;          /* launcher stays available */
+    int max_width = sw - 24;
+    if (max_width < 1)
+        max_width = sw;
+    int cell_space = max_width - 2 * TB_PAD - (item_count - 1) * TB_GAP;
+    if (cell_space < item_count)
+        cell_space = item_count;
+    int cell = cell_space / item_count;
+    if (cell > TB_CELL)
+        cell = TB_CELL;
+    if (cell < 1)
+        cell = 1;
+    tb_w = 2 * TB_PAD + item_count * cell + (item_count - 1) * TB_GAP;
+    tb_h = dock_h;
+    tb_x = (sw - tb_w) / 2;
+    tb_y = sh - taskbar_height();
+    XMoveResizeWindow(dpy, w, tb_x, tb_y, (unsigned)tb_w, (unsigned)tb_h);
+
+    win_fill(w, rc8(0, 0, 0, 0), 0, 0, tb_w, tb_h);
+    if (g_composite && g_have_argb) {
+        win_rounded(w, pal_alpha(PAL_PANEL, 0xe0), pal_alpha(PAL_FRAME, 0x90),
+                    0, 0, tb_w, tb_h, tb_h / 2);
+    } else {
+        win_fill(w, pal(PAL_PANEL), 0, 0, tb_w, tb_h);
     }
 
-    /* equal-width buttons that shrink to fit the screen */
-    int bw = (sw - 2 * TB_PAD - (n - 1) * TB_GAP) / n;
-    if (bw > TB_BTN_MAX) bw = TB_BTN_MAX;
-    if (bw < TB_BTN_MIN) bw = TB_BTN_MIN;
-    int total = n * bw + (n - 1) * TB_GAP;
-    int x = (sw - total) / 2;
+    s_btn_n = item_count;
+    if (s_hovered >= s_btn_n)
+        s_hovered = -1;
+    int x = TB_PAD;
+    s_btn[0].c = nullptr;
+    s_btn[0].launcher = true;
+    s_btn[0].x = x;
+    s_btn[0].w = cell;
+    draw_button(w, nullptr, true, x, cell, tb_h, 0);
+    x += cell + TB_GAP;
 
-    s_btn_n = n;
-    for (int i = 0; i < n; i++) {
-        draw_button(w, list[i], x, bw, i);
-        s_btn[i].c = list[i];
-        s_btn[i].x = x;
-        s_btn[i].w = bw;
-        x += bw + TB_GAP;
+    for (int i = 0; i < n_clients; i++) {
+        int index = i + 1;
+        s_btn[index].c = list[i];
+        s_btn[index].launcher = false;
+        s_btn[index].x = x;
+        s_btn[index].w = cell;
+        draw_button(w, list[i], false, x, cell, tb_h, index);
+        x += cell + TB_GAP;
     }
 }
 
 /*
  * taskbar_click() — a button press on the bar.
  *
- * XFCE taskbar semantics per button: a minimized window is restored
- * (genie warp out), the focused window is minimized (genie warp into
- * the button), and any other window is focused.
+ * The launcher item opens the app launcher. Window items restore a
+ * minimized client, minimize the focused client, or focus another one.
  */
 void taskbar_click(XButtonEvent *ev)
 {
     if (ev->button != 1)
         return;                              /* left button only */
-    int x = ev->x;                           /* bar-local coordinate */
+    int x = ev->x;
     for (int i = 0; i < s_btn_n; i++) {
-        if (x >= s_btn[i].x && x <= s_btn[i].x + s_btn[i].w) {
+        if (x >= s_btn[i].x && x < s_btn[i].x + s_btn[i].w) {
+            if (s_btn[i].launcher) {
+                launcher_toggle();
+                return;
+            }
             Client *c = s_btn[i].c;
+            if (!c)
+                return;
             if (c->minimized)
                 wm_restore(c);              /* pull it back out */
             else if (c == g_focused)
@@ -314,6 +345,34 @@ void taskbar_click(XButtonEvent *ev)
                 wm_focus(c);                 /* just focus it */
             return;
         }
+    }
+}
+
+void taskbar_motion(XMotionEvent *ev)
+{
+    if (!ev)
+        return;
+    int next = -1;
+    int best_distance = (TB_CELL + TB_GAP) / 2;
+    for (int i = 0; i < s_btn_n; i++) {
+        int center = s_btn[i].x + s_btn[i].w / 2;
+        int distance = abs(ev->x - center);
+        if (distance < best_distance) {
+            best_distance = distance;
+            next = i;
+        }
+    }
+    if (next != s_hovered) {
+        s_hovered = next;
+        taskbar_update();
+    }
+}
+
+void taskbar_leave(void)
+{
+    if (s_hovered >= 0) {
+        s_hovered = -1;
+        taskbar_update();
     }
 }
 
@@ -326,10 +385,10 @@ bool taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h)
 {
     for (int i = 0; i < s_btn_n; i++) {
         if (s_btn[i].c && s_btn[i].c->frame == frame) {
-            *x = s_btn[i].x;
+            *x = tb_x + s_btn[i].x;
             *w = s_btn[i].w;
-            *y = sh - taskbar_height();     /* the bar's y origin */
-            *h = taskbar_height();
+            *y = tb_y;
+            *h = tb_h;
             return true;
         }
     }

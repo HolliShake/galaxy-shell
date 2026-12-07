@@ -21,8 +21,8 @@
  *   Panel/           the top panel bar (window + layout container)
  *   Applets/         the individual panel applets (logo, pills, title,
  *                    tray, clock) and their registry
- *   Taskbar/         the XFCE-style dock: window buttons, icons,
- *                    minimize/restore with the Compiz-style genie warp
+ *   Taskbar/         floating Material dock: app icons, hover scaling,
+ *                    running indicators, minimize/restore animation
  *   Launcher/        .desktop scanner + full-screen run dialog
  *   OSD/             notification bubbles, workspace/alt-tab pills
  *   tools/           xshot (screenshots), galaxy-test (test harness)
@@ -326,14 +326,17 @@ extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
 
 /* ------------------------------------------------------------------ */
-/* Taskbar (Taskbar/taskbar.c) — the XFCE-style dock                     */
+/* Taskbar (Taskbar/taskbar.c) — the floating Material dock              */
 /* ------------------------------------------------------------------ */
 
-void  taskbar_init(void);        /* create + map the bottom bar            */
-void  taskbar_update(void);     /* repaint buttons (call on any change)   */
-void  taskbar_click(XButtonEvent *ev);  /* a press on the bar             */
-Window taskbar_window(void);    /* the bar's window (None before init)    */
-int   taskbar_height(void);     /* configured bar height in px            */
+void  taskbar_init(void);        /* create + map the floating dock         */
+void  taskbar_update(void);     /* redraw dock items (call on any change) */
+void  taskbar_click(XButtonEvent *ev);
+void  taskbar_motion(XMotionEvent *ev);
+void  taskbar_leave(void);
+Window taskbar_window(void);    /* dock window (None before init)         */
+int   taskbar_height(void);     /* bottom work-area reservation           */
+bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
 void  taskbar_icon_free(Client *c);   /* free the cached icon picture     */
@@ -440,6 +443,7 @@ void osd_alt_tab(const char *title, int idx, int total);
 void osd_alt_tab_clear(void);
 void osd_clock_popup(void);
 void osd_tick(void);                         /* timers: expire, fade, kill  */
+bool osd_is_window(Window w);
 void osd_expose(Window w);
 
 #endif /* GALAXY_GALAXY_H */
