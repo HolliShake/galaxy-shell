@@ -14,6 +14,7 @@
  */
 #include "galaxy/galaxy.h"
 #include <dlfcn.h>
+#include <X11/extensions/Xrandr.h>
 
 /* ------------------------------------------------------------------ */
 /* Runtime-loaded XComposite entry points                               */
@@ -58,6 +59,7 @@ typedef struct Top {
     Window   w;
     Pixmap   pm;            /* named window pixmap (aliases live buffer) */
     Picture  pic;           /* picture wrapping pm                        */
+    Picture  clip_pic;      /* scene destination with this window's clip  */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
     Pixmap   shadow_pm;
@@ -76,6 +78,12 @@ static Top *tops        = nullptr;   /* every tracked toplevel, LIFO list */
 static Pixmap scene_pm = None;       /* offscreen backing for one frame   */
 static Picture root_pic = None;      /* completed scene, rendered offscreen */
 static Picture screen_pic = None;   /* visible root window                */
+static int randr_event_base = -1;
+static bool randr_available;
+static int refresh_rate_hz = 60;
+static unsigned long long frame_interval_us = 16667;
+static bool refresh_rate_detected;
+static bool clip_picture_warned;
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -115,6 +123,8 @@ static void top_release_buffers(Top *t)
 {
     if (t->pic)
         XRenderFreePicture(dpy, t->pic);
+    if (t->clip_pic)
+        XRenderFreePicture(dpy, t->clip_pic);
     if (t->pm)
         XFreePixmap(dpy, t->pm);
     if (t->fade_pic)
@@ -125,7 +135,7 @@ static void top_release_buffers(Top *t)
         XRenderFreePicture(dpy, t->shadow_pic);
     if (t->shadow_pm)
         XFreePixmap(dpy, t->shadow_pm);
-    t->pic = t->fade_pic = None;
+    t->pic = t->clip_pic = t->fade_pic = None;
     t->pm = t->fade_pm = None;
     t->shadow_pic = None;
     t->shadow_pm = None;
@@ -147,12 +157,13 @@ static double rounded_rect_distance(double px, double py,
 
 static int top_shadow_margin(Top *t)
 {
-    return t->w == taskbar_window() ? 20 : 34;
+    (void)t;
+    return 14;
 }
 
 static bool top_shadow_create(Top *t, int w, int h)
 {
-    enum { scale = 4 };
+    enum { scale = 2 };
     bool dock = t->w == taskbar_window();
     int margin = top_shadow_margin(t);
     if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h)
@@ -176,14 +187,14 @@ static bool top_shadow_create(Top *t, int w, int h)
     uint32_t *pixels = xmalloc(count * sizeof *pixels);
     memset(pixels, 0, count * sizeof *pixels);
 
-    double radius = dock ? h / 2.0 : 16.0;
+    double radius = dock ? taskbar_corner_radius() : frame_corner_radius();
     double max_radius = fmin(w, h) / 2.0;
     if (radius > max_radius)
         radius = max_radius;
-    double cx = margin + (dock ? 2.0 : 6.0) + w / 2.0;
-    double cy = margin + (dock ? 4.0 : 10.0) + h / 2.0;
-    double sigma = dock ? 7.0 : 12.0;
-    double strength = dock ? 0.36 : 0.24;
+    double cx = margin + 1.0 + w / 2.0;
+    double cy = margin + 2.0 + h / 2.0;
+    double sigma = 4.0;
+    double strength = dock ? 0.12 : 0.08;
     for (int sy = 0; sy < src_h; sy++) {
         double py = ((double)sy + 0.5) * canvas_h / src_h;
         for (int sx = 0; sx < src_w; sx++) {
@@ -260,19 +271,70 @@ static void top_destroy(Window w)
 /* Frame rate / animation                                               */
 /* ------------------------------------------------------------------ */
 
-/* Keep scene animation and pointer movement close to display refresh. */
-#define GALAXY_FPS 60
-#define GALAXY_FRAME_MS (1000 / GALAXY_FPS)
 #define FADE_SECONDS 0.20
 #define FADE_REMAINDER 0.02
 static double fade_step;
 
-/*
- * compositor_frame_ms() — the frame interval main.c schedules around.
- */
-int compositor_frame_ms(void)
+static void compositor_update_refresh_rate(void)
 {
-    return GALAXY_FRAME_MS;
+    XRRScreenConfiguration *config = XRRGetScreenInfo(dpy, root);
+    if (!config)
+        return;
+    short rate = XRRConfigCurrentRate(config);
+    XRRFreeScreenConfigInfo(config);
+    if (rate < 10 || rate > 1000)
+        return;
+    if (!refresh_rate_detected || refresh_rate_hz != rate)
+        fprintf(stderr, GALAXY_NAME ": display refresh rate: %d Hz\n", rate);
+    refresh_rate_hz = rate;
+    frame_interval_us = (1000000ULL + (unsigned long long)rate / 2) /
+                        (unsigned long long)rate;
+    refresh_rate_detected = true;
+}
+
+static void compositor_init_refresh_rate(void)
+{
+    int error_base, major = 1, minor = 0;
+    if (!XRRQueryExtension(dpy, &randr_event_base, &error_base)) {
+        fprintf(stderr, GALAXY_NAME
+                ": RandR refresh rate unavailable; using 60 fps\n");
+        return;
+    }
+    randr_available = true;
+    long event_mask = RRScreenChangeNotifyMask;
+    if (XRRQueryVersion(dpy, &major, &minor) &&
+            (major > 1 || (major == 1 && minor >= 2)))
+        event_mask |= RRCrtcChangeNotifyMask | RROutputChangeNotifyMask;
+    XRRSelectInput(dpy, root, event_mask);
+    compositor_update_refresh_rate();
+    if (!refresh_rate_detected)
+        fprintf(stderr, GALAXY_NAME
+                ": display refresh rate unavailable; using 60 fps\n");
+}
+
+unsigned long long compositor_frame_interval_us(void)
+{
+    return frame_interval_us;
+}
+
+int compositor_refresh_rate_hz(void)
+{
+    return refresh_rate_hz;
+}
+
+void compositor_handle_event(XEvent *e)
+{
+    if (!randr_available)
+        return;
+    if (e->type == randr_event_base + RRScreenChangeNotify) {
+        XRRUpdateConfiguration(e);
+        compositor_update_refresh_rate();
+    } else if (e->type == randr_event_base + RRNotify) {
+        XRRNotifyEvent *notify = (XRRNotifyEvent *)e;
+        if (notify->subtype == RRNotify_CrtcChange ||
+                notify->subtype == RRNotify_OutputChange)
+            compositor_update_refresh_rate();
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -385,8 +447,10 @@ void compositor_init(bool force_off)
         /* Software path: the wallpaper becomes the root background. */
         wallpaper_install_root_background();
     } else {
+        compositor_init_refresh_rate();
         fprintf(stderr, GALAXY_NAME ": compositor active "
-                        "(Manual redirect, %d fps animation)\n", GALAXY_FPS);
+                        "(Manual redirect, %d fps refresh target)\n",
+                compositor_refresh_rate_hz());
     }
 }
 
@@ -515,8 +579,9 @@ static bool blur_enabled(void)
 {
     static int enabled = -1;
     if (enabled < 0)
-        enabled = cfg_bool("material.blur", true) &&
-                  cfg_int("material.blur_strength", 12, 0, 16) >= 2;
+        enabled = cfg_bool("material.blur", DEFAULT_CONFIG_MATERIAL_BLUR) &&
+                  cfg_int("material.blur_strength",
+                          DEFAULT_CONFIG_MATERIAL_BLUR_STRENGTH, 0, 16) >= 2;
     return enabled != 0;
 }
 
@@ -542,7 +607,8 @@ static void blur_region(int x, int y, int w, int h)
     if (w < 8 || h < 8)
         return;                              /* too small to matter */
 
-    int s = cfg_int("material.blur_strength", 12, 0, 16);
+    int s = cfg_int("material.blur_strength",
+                    DEFAULT_CONFIG_MATERIAL_BLUR_STRENGTH, 0, 16);
     int f = s / 3;                           /* downscale factor       */
     if (f < 2) f = 2;
     if (f > 5) f = 5;
@@ -628,7 +694,7 @@ typedef struct Warp {
 } Warp;
 
 static Warp *warps = nullptr;            /* active genie animations      */
-#define WARP_SECONDS 0.52                /* one funnel run's duration    */
+#define WARP_SECONDS 0.28                /* one funnel run's duration    */
 #define WARP_STRIPS  96                  /* fine-grained horizontal bands */
 
 /*
@@ -807,6 +873,8 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
     (void)x;
     if (t->alpha < 0.4)
         return false;
+    if (t->w == tray_window())
+        return false;
     if (osd_is_window(t->w))
         return false;
     if (h <= GALAXY_PANEL_H + 4 && y <= 2)          /* the panel             */
@@ -927,9 +995,34 @@ static void draw_top(Top *t)
         XRenderSetPictureFilter(dpy, t->shadow_pic, FilterNearest, nullptr, 0);
     }
 
+    XRectangle clip_rects[49];
+    Client *framed_client = wm_find_frame(t->w);
+    int clip_count = framed_client && !framed_client->fullscreen
+        ? frame_shape_rectangles(w, h, clip_rects, 49) : 0;
+    Picture destination = root_pic;
+    if (clip_count > 0) {
+        if (!t->clip_pic) {
+            XRenderPictFormat *root_format =
+                XRenderFindVisualFormat(dpy, DefaultVisual(dpy, nscreen));
+            if (root_format)
+                t->clip_pic = XRenderCreatePicture(dpy, scene_pm,
+                                                    root_format, 0, nullptr);
+            if (!t->clip_pic && !clip_picture_warned) {
+                fprintf(stderr, GALAXY_NAME
+                        ": could not create rounded-window clip picture\n");
+                clip_picture_warned = true;
+            }
+        }
+        if (t->clip_pic) {
+            XRenderSetPictureClipRectangles(dpy, t->clip_pic, x, y,
+                                            clip_rects, clip_count);
+            destination = t->clip_pic;
+        }
+    }
+
     if (t->alpha >= 0.999) {
         /* fully opaque: draw the window directly over the scene */
-        XRenderComposite(dpy, PictOpOver, t->pic, None, root_pic,
+        XRenderComposite(dpy, PictOpOver, t->pic, None, destination,
                          0, 0, 0, 0, x, y, w, h);
     } else if (t->alpha > 0.01) {
         /* fading: composite the window through an alpha mask.  The
@@ -947,7 +1040,7 @@ static void draw_top(Top *t)
             XRenderColor m = { 0, 0, 0, a };      /* solid alpha mask */
             XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
                                  0, 0, (unsigned)w, (unsigned)h);
-            XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic, root_pic,
+            XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic, destination,
                              0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
         }
     }
@@ -1048,7 +1141,8 @@ void compositor_paint(double t)
 
     static double previous_paint;
     double elapsed = previous_paint > 0.0
-        ? t - previous_paint : (double)GALAXY_FRAME_MS / 1000.0;
+        ? t - previous_paint
+        : (double)compositor_frame_interval_us() / 1000000.0;
     previous_paint = t;
     if (elapsed < 0.0)
         elapsed = 0.0;

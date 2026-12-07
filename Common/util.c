@@ -54,15 +54,22 @@ char *xstrdup(const char *s)
 }
 
 /*
- * now_ms() — monotonic wall clock in milliseconds.
- * Used for the compositor frame rate, OSD expiry and fade timing;
- * CLOCK_MONOTONIC is immune to system time jumps (NTP steps, suspend).
+ * now_ms() — monotonic wall clock in milliseconds for UI timers.
  */
 unsigned long now_ms(void)
 {
+    return (unsigned long)(now_us() / 1000ULL);
+}
+
+/*
+ * now_us() — high-resolution monotonic timestamp for frame pacing.
+ */
+unsigned long long now_us(void)
+{
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (unsigned long)(ts.tv_sec * 1000UL + ts.tv_nsec / 1000000UL);
+    return (unsigned long long)ts.tv_sec * 1000000ULL +
+           (unsigned long long)ts.tv_nsec / 1000ULL;
 }
 
 /*
@@ -89,6 +96,23 @@ void spawn(const char *cmd)
     if (pid == 0) {                          /* intermediate child */
         setsid();                            /* detach: own session */
         if (fork() == 0) {                    /* the actual app */
+            const char *display_name = DisplayString(dpy);
+            if (!display_name || !*display_name) {
+                fputs(GALAXY_NAME ": cannot determine the X display for a launched app\n",
+                      stderr);
+                _exit(126);
+            }
+            if (setenv("DISPLAY", display_name, 1) != 0 ||
+                    setenv("XDG_SESSION_TYPE", "x11", 1) != 0 ||
+                    setenv("GDK_BACKEND", "x11", 1) != 0 ||
+                    setenv("QT_QPA_PLATFORM", "xcb", 1) != 0 ||
+                    setenv("SDL_VIDEODRIVER", "x11", 1) != 0 ||
+                    setenv("MOZ_ENABLE_WAYLAND", "0", 1) != 0 ||
+                    unsetenv("WAYLAND_DISPLAY") != 0 ||
+                    unsetenv("WAYLAND_SOCKET") != 0) {
+                perror(GALAXY_NAME ": configure X11 environment for launched app");
+                _exit(126);
+            }
             int devnull = open("/dev/null", O_RDWR);
             if (devnull >= 0) {
                 dup2(devnull, STDIN_FILENO);  /* swallow stdio */

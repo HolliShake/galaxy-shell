@@ -769,9 +769,9 @@ static const char *icon_find(const char *name, int size)
 void icons_init(void)
 {
     /* theme + size come from galaxy.conf ([icons] theme =, size =) */
-    const char *t = cfg_str("icons.theme", "hicolor");
+    const char *t = cfg_str("icons.theme", DEFAULT_CONFIG_ICONS_THEME);
     snprintf(icon_theme, sizeof icon_theme, "%s", t);
-    icon_cfg_size = cfg_int("icons.size", 24, 16, 48);
+    icon_cfg_size = cfg_int("icons.size", DEFAULT_CONFIG_ICONS_SIZE, 16, 48);
 
     n_search_paths = 0;
     const char *home = getenv("HOME");

@@ -44,7 +44,7 @@ static XRenderColor gruvbox_rgb(uint32_t hex)
  */
 static void gruvbox_palette(void)
 {
-    bool dark = cfg_bool("theme.dark", true);
+    bool dark = cfg_bool("theme.dark", DEFAULT_CONFIG_THEME_DARK);
 
     palette[PAL_BG]        = gruvbox_rgb(dark ? 0x282828 : 0xfbf1c7);
     palette[PAL_PANEL]     = gruvbox_rgb(dark ? 0x32302f : 0xf2e5bc);
@@ -149,9 +149,10 @@ static char font_pats[FONT_COUNT][96];
  */
 static void build_font_patterns(void)
 {
-    const char *fam = cfg_str("fonts.family", "DejaVu Sans");
-    const char *mono = cfg_str("fonts.mono_family", "DejaVu Sans Mono");
-    int sz = cfg_int("fonts.size", 10, 8, 24);   /* base size */
+    const char *fam = cfg_str("fonts.family", DEFAULT_CONFIG_FONTS_FAMILY);
+    const char *mono = cfg_str("fonts.mono_family",
+                               DEFAULT_CONFIG_FONTS_MONO_FAMILY);
+    int sz = cfg_int("fonts.size", DEFAULT_CONFIG_FONTS_SIZE, 8, 24);
 
     snprintf(font_pats[FONT_PANEL_BOLD],  96, "%s:weight=bold:size=%d", fam, sz);
     snprintf(font_pats[FONT_PANEL],       96, "%s:size=%d", fam, sz);

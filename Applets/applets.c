@@ -8,7 +8,7 @@
  *   logo   the GALAXY wordmark / launcher button (leftmost)
  *   pills  one workspace pill per desktop
  *   title  the focused window's title, centered (display only)
- *   tray   three decorative stars near the right edge (display only)
+ *   tray   XEmbed system-tray icons near the right edge
  *   clock  weekday + time, rightmost
  */
 #include "applets.h"

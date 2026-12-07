@@ -50,6 +50,8 @@
 #include <signal.h>
 #include <sys/wait.h>
 
+#include "default_config_value.h"
+
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
@@ -184,6 +186,7 @@ void *xmalloc(size_t n);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
 unsigned long now_ms(void);
+unsigned long long now_us(void);
 void spawn(const char *cmd);                 /* run via /bin/sh -c          */
 
 /* ICCCM/EWMH text property reader (UTF8 or COMPOUND_TEXT); malloc'd. */
@@ -293,6 +296,9 @@ void wm_restack_panel(void);
 /* Frame decoration and pointer operations (frames.c)                    */
 void frame_create(Client *c, XWindowAttributes *wa);
 void frame_destroy(Client *c);
+int  frame_corner_radius(void);
+int  frame_shape_rectangles(int width, int height,
+                            XRectangle *rects, int capacity);
 void frame_draw(Client *c);
 void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
@@ -329,7 +335,8 @@ void  taskbar_motion(XMotionEvent *ev);
 void  taskbar_leave(void);
 void  taskbar_tick(void);
 Window taskbar_window(void);    /* dock window (None before init)         */
-int   taskbar_height(void);     /* dock extent including bottom clearance  */
+int   taskbar_height(void);     /* automatic dock extent from icon + padding */
+int   taskbar_corner_radius(void);
 int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
@@ -342,7 +349,9 @@ void  taskbar_icon_free(Client *c);   /* free the cached icon picture     */
 
 void compositor_init(bool force_off);
 bool compositor_active(void);
-int  compositor_frame_ms(void);
+unsigned long long compositor_frame_interval_us(void);
+int  compositor_refresh_rate_hz(void);
+void compositor_handle_event(XEvent *e);
 void compositor_paint(double t);             /* full-scene repaint        */
 void compositor_track_create(Window w, bool override_redirect);
 void compositor_track_map(Window w);
@@ -377,6 +386,11 @@ void panel_init(void);
 void panel_update(void);                     /* redraw                      */
 void panel_click(XButtonEvent *b);
 extern Window g_panel_win;
+void tray_init(void);
+void tray_shutdown(void);
+void tray_dispatch(XEvent *e);
+void tray_panel_update(void);
+Window tray_window(void);
 
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out left-to-right by Panel/panel.c)    */

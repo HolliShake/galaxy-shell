@@ -1,6 +1,7 @@
 # GalaxyShell — a galaxy-themed X11 desktop shell in C23
 #
-# Plain Make, no build system dependencies beyond X11 + Xrender + Xft.
+# Plain Make; rendering, Shape clipping and RandR detection use X11,
+# Xrender, Xft, Xext and Xrandr.
 # Xcomposite / Xfixes / Xdamage are not needed at build time: the
 # compositor dlopens libXcomposite.so.1 and libXfixes.so.3 at runtime.
 
@@ -8,8 +9,8 @@ CC        ?= gcc                 # any C23-capable compiler works
 
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
-INCLUDES  := $(shell pkg-config --cflags x11 xrender xft)
-LIBS      := $(shell pkg-config --libs x11 xrender xft) -lm -ldl
+INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr)
+LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr) -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -63,11 +64,12 @@ tools/galaxy-test: tools/galaxy-test.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxy-test.o $(LIBS)
 
 # Every object rebuilds when the shared header changes.
-%.o: %.c include/galaxy/galaxy.h
+%.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 Components/%.o: Components/%.c Components/components_internal.h \
-                 include/galaxy/components.h include/galaxy/galaxy.h
+                 include/galaxy/components.h include/galaxy/galaxy.h \
+                 include/galaxy/default_config_value.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # End-to-end run: builds everything, then drives the shell in Xvfb.

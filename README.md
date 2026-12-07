@@ -27,7 +27,7 @@ where it is defined.
 
 ## Build
 
-Requires X11 dev headers plus Xrender and Xft (and pkg-config).  Xcomposite /
+Requires X11 dev headers plus Xrender, Xft, Xext and Xrandr (and pkg-config). Xcomposite /
 Xfixes / Xdamage / zlib are **not** required at build time: the compositor
 dlopens `libXcomposite.so.1` and `libXfixes.so.3`, and the icon loader dlopens
 `libz.so.1` at runtime.
@@ -62,8 +62,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 | `[material] corner_radius` | `16` | window border radius in px (0–24) |
 | `[icons] theme` | `hicolor` | icon theme per the Icon Theme Specification |
 | `[icons] size` | `24` | launcher icon size in px (16–48) |
-| `[taskbar] height` | `88` | dock height including bottom clearance (72–128 px; expands for large icons) |
-| `[taskbar] icon_size` | `32` | base dock icon size in px (25–100; hover size capped at 100) |
+| `[taskbar] icon_size` | `48` | base dock icon size in px (25–100; hover size capped at 100); dock height is automatic, based on icon size and padding |
 
 ## Features
 
@@ -85,7 +84,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 - **Taskbar**: a centered, floating Material glass dock with a persistent
   GalaxyShell launcher icon and app icons for current-workspace windows.
   The menu uses a hand-drawn 3×3 grid; app icons sit in rounded-square
-  wrappers inside a strongly rounded capsule dock. Icon size is configurable.
+  wrappers inside a moderately rounded dock. Icon size is configurable.
   Icons magnify smoothly under the pointer; a small centered dot below each
   running app mirrors the macOS Dock indicator. Clicking the launcher opens
   the app menu; clicking an app focuses, minimizes or restores it with the genie animation. The dock
@@ -101,7 +100,8 @@ GalaxyShell reads INI-style config from the XDG locations —
   the software fallback minimizes without the animation.
 - **Compositor**: manual-redirect compositing, procedurally generated nebula
   (gradient + gaussian clouds + milky-way band + glow stars), two animated
-  aurora curtains and ~170 twinkling stars at 60 fps, soft radial shadows
+  aurora curtains and ~170 twinkling stars at the detected display refresh
+  rate, minimal close-set shadows
   under windows (Material elevation), alpha fade-ins; software fallback
   installs the wallpaper as the root background.
 - **Window manager**: reparenting frames with shell-owned Material chrome
@@ -115,7 +115,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 - **Panel**: a thin bar that owns the window and the glass background,
   while every piece of content lives in its own **applet** under
   `Applets/` — logo/launcher button, workspace pills (click to switch),
-  the focused window's title, a decorative tray, and the date + clock
+  the focused window's title, an XEmbed system tray, and the date + clock
   (click → full-date OSD).  The applets register themselves in
   `Applets/applets.c`; `Panel/panel.c` lays them out left-to-right and
   routes clicks back to whichever applet was hit.
@@ -123,9 +123,11 @@ GalaxyShell reads INI-style config from the XDG locations —
   `/usr/share/applications` and `~/.local/share/applications`, arrow-key
   navigation, themed app icons, plus a "Run: ..." row that executes
   arbitrary shell commands (spawned via `/bin/sh -c`, detached with setsid
-  rather than tied to the shell process). Managed app windows are asked to
-  close when GalaxyShell exits. `Terminal=true` entries use
-  `x-terminal-emulator -e`.
+  rather than tied to the shell process). Launched applications are pinned
+  to GalaxyShell's X display and common toolkits are forced to X11, so they
+  stay inside Xephyr instead of opening on an inherited host Wayland display.
+  Managed app windows are asked to close when GalaxyShell exits.
+  `Terminal=true` entries use `x-terminal-emulator -e`.
 - **OSD**: fade-in/out notification bubbles (bottom right), workspace pill
   with dot indicator, alt-tab pill, full-date clock popup.
 - **Reusable components**: `Components/` provides themed filled, tonal,
@@ -171,8 +173,10 @@ stay managed.
 
 ## Known limitations
 
-- Single monitor, fixed screen size at startup (no RandR handling yet).
-- The compositor repaints the full scene at up to 60 fps; client updates appear on
+- Single monitor, fixed screen size at startup (refresh-rate changes are
+  detected through RandR, but screen-size changes are not applied yet).
+- The compositor repaints the full scene at the detected display refresh rate;
+  client updates appear on
   the next frame.  Blur, rounded corners and the minimize genie apply in
   composited mode only (the software fallback renders square, unblurred
   surfaces and minimizes without animation).

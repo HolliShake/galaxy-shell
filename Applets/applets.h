@@ -24,7 +24,7 @@ void applet_pills_click(void);
 /* Applets/title.c — centered focused-window title (display only). */
 int  applet_title_draw(Window w, int x);
 
-/* Applets/tray.c — decorative tray stars (display only). */
+/* Applets/tray.c — XEmbed system-tray host. */
 int  applet_tray_draw(Window w, int x);
 
 /* Applets/clock.c — date + clock, click for a full-date OSD popup. */

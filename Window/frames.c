@@ -13,6 +13,7 @@
  * they render opaque and square.
  */
 #include "galaxy/galaxy.h"
+#include <X11/extensions/shape.h>
 
 /* What an in-progress pointer drag is doing to a client. */
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
@@ -54,11 +55,99 @@ static int frame_radius(void)
 {
     static int r = -1;
     if (r < 0) {
-        r = cfg_int("material.corner_radius", 16, 0, 24);
+        r = cfg_int("material.corner_radius",
+                    DEFAULT_CONFIG_MATERIAL_CORNER_RADIUS, 0, 24);
         if (!(g_composite && g_have_argb))
             r = 0;                          /* no alpha: square corners */
     }
     return r;
+}
+
+int frame_corner_radius(void)
+{
+    return frame_radius();
+}
+
+static bool frame_shape_available(void)
+{
+    static int available = -1;
+    if (available < 0) {
+        int event_base, error_base;
+        available = XShapeQueryExtension(dpy, &event_base, &error_base);
+        if (!available)
+            fprintf(stderr, GALAXY_NAME ": X Shape extension unavailable; "
+                    "client corners cannot be clipped\n");
+    }
+    return available != 0;
+}
+
+static int rounded_corner_inset(int radius, int row)
+{
+    double dy = radius - row - 0.5;
+    double inside = sqrt(radius * radius - dy * dy);
+    int inset = (int)ceil(radius - inside - 0.5);
+    return inset > 0 ? inset : 0;
+}
+
+int frame_shape_rectangles(int width, int height,
+                           XRectangle *rects, int capacity)
+{
+    int radius = frame_corner_radius();
+    if (radius < 1 || width < 2 || height < 2)
+        return 0;
+    if (radius > width / 2)
+        radius = width / 2;
+    if (radius > height / 2)
+        radius = height / 2;
+    if (radius < 1 || capacity < 2 * radius + 1)
+        return 0;
+
+    int count = 0;
+    for (int row = 0; row < radius; row++) {
+        int inset = rounded_corner_inset(radius, row);
+        rects[count++] = (XRectangle){
+            .x = (short)inset,
+            .y = (short)row,
+            .width = (unsigned short)(width - 2 * inset),
+            .height = 1
+        };
+    }
+    int middle_height = height - 2 * radius;
+    if (middle_height > 0)
+        rects[count++] = (XRectangle){ .x = 0, .y = (short)radius,
+            .width = (unsigned short)width,
+            .height = (unsigned short)middle_height };
+    for (int row = 0; row < radius; row++) {
+        int inset = rounded_corner_inset(radius, radius - 1 - row);
+        rects[count++] = (XRectangle){
+            .x = (short)inset,
+            .y = (short)(height - radius + row),
+            .width = (unsigned short)(width - 2 * inset),
+            .height = 1
+        };
+    }
+    return count;
+}
+
+static void frame_apply_shape(Client *c)
+{
+    if (!frame_shape_available())
+        return;
+    XRectangle rects[49];
+    int count = c->fullscreen || c->dock ? 0
+        : frame_shape_rectangles(c->w, c->h, rects, 49);
+    if (count > 0) {
+        /* Bound the frame and clip its client child to the same rounded shape. */
+        XShapeCombineRectangles(dpy, c->frame, ShapeBounding, 0, 0,
+                                rects, count, ShapeSet, YXBanded);
+        XShapeCombineRectangles(dpy, c->frame, ShapeClip, 0, 0,
+                                rects, count, ShapeSet, YXBanded);
+    } else {
+        XShapeCombineMask(dpy, c->frame, ShapeBounding, 0, 0,
+                          None, ShapeSet);
+        XShapeCombineMask(dpy, c->frame, ShapeClip, 0, 0,
+                          None, ShapeSet);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -79,16 +168,13 @@ static int frame_radius(void)
  */
 void frame_create(Client *c, XWindowAttributes *wa)
 {
-    int R = frame_radius();      /* the Material corner radius        */
-
     /* All non-dock windows use shell-owned title bars and borders. */
     if (c->dock) {
         c->decw = 0;  c->dech = 0;
         c->offx = 0;  c->offy = 0;
     } else {
-        int bb = GALAXY_BORDER > R ? GALAXY_BORDER : R;   /* bottom band */
         c->decw = 2 * GALAXY_BORDER;
-        c->dech = GALAXY_TITLE_H + bb;
+        c->dech = GALAXY_TITLE_H + GALAXY_BORDER;
         c->offx = GALAXY_BORDER;
         c->offy = GALAXY_TITLE_H;
     }
@@ -136,7 +222,9 @@ void frame_create(Client *c, XWindowAttributes *wa)
     }
     c->frame = f;
 
+    frame_apply_shape(c);
     XReparentWindow(dpy, c->win, f, c->offx, c->offy);
+    frame_sync_client(c);
 }
 
 /*
@@ -195,8 +283,10 @@ void frame_sync_client(Client *c)
         XMoveResizeWindow(dpy, c->win, 0, 0, (unsigned)c->w, (unsigned)c->h);
         return;
     }
+    int width = c->w - c->decw;
+    int height = c->h - c->dech;
     XMoveResizeWindow(dpy, c->win, c->offx, c->offy,
-                      (unsigned)(c->w - c->decw), (unsigned)(c->h - c->dech));
+                      (unsigned)width, (unsigned)height);
 }
 
 /*
@@ -235,10 +325,13 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
         if (x + w > sw && x > 4) x = (w < sw) ? sw - w : 0;
         if (x < 0) x = 0;
     }
-    if (c->x == x && c->y == y && c->w == w && c->h == h)
+    if (c->x == x && c->y == y && c->w == w && c->h == h) {
+        frame_apply_shape(c);
         return;                                /* no change, no round trip */
+    }
     c->x = x; c->y = y; c->w = w; c->h = h;
     XMoveResizeWindow(dpy, c->frame, x, y, (unsigned)w, (unsigned)h);
+    frame_apply_shape(c);
     frame_sync_client(c);
 }
 

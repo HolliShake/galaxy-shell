@@ -37,6 +37,7 @@ static void on_signal(int sig)
  */
 static void dispatch(XEvent *e)
 {
+    compositor_handle_event(e);
     switch (e->type) {
     case CreateNotify:
         if (e->xcreatewindow.parent == root &&
@@ -56,9 +57,18 @@ static void dispatch(XEvent *e)
         if (!wm_find_client(e->xdestroywindow.window))
             compositor_track_destroy(e->xdestroywindow.window);
         break;
+    case ReparentNotify:
+        if (e->xreparent.event == root) {
+            if (e->xreparent.parent == root)
+                compositor_track_create(e->xreparent.window, false);
+            else
+                compositor_track_destroy(e->xreparent.window);
+        }
+        break;
     default:
         break;
     }
+    tray_dispatch(e);
     wm_dispatch(e);
 }
 
@@ -127,6 +137,7 @@ static void shutdown_shell(void)
     }
     free(closing);
     XSync(dpy, False);
+    tray_shutdown();
     compositor_shutdown();
     icons_shutdown();                        /* free the icon cache */
     XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
@@ -183,6 +194,7 @@ int main(void)
     compositor_init(false);         /* redirect (or fallback)  */
     wm_init();                      /* claim the WM role       */
     panel_init();                   /* top bar + its applets   */
+    tray_init();                    /* XEmbed system tray host */
     taskbar_init();                 /* bottom dock + buttons   */
     launcher_init();                /* .desktop scan + overlay */
     osd_init();                      /* bubbles, created later  */
@@ -191,7 +203,7 @@ int main(void)
                 "Super+Space launcher · Super+T tiling · Super+Q close");
     XSync(dpy, False);
 
-    unsigned long last_paint = 0;              /* when the scene was painted */
+    unsigned long long last_paint_us = 0;      /* monotonic frame timestamp */
     unsigned long next_second = now_ms() + 1000;   /* next panel clock tick */
     int xfd = ConnectionNumber(dpy);           /* X socket for select()      */
 
@@ -209,13 +221,13 @@ int main(void)
         osd_tick();                            /* expire/fade notifications */
         taskbar_tick();                        /* intellihide + slide animation */
 
-        /* Repaint the composited scene at the animation rate; drags
-         * (frame_dragging) force immediate paints for smooth tracking. */
+        /* Cap scene paints at the detected display refresh rate. */
+        unsigned long long frame_now_us = now_us();
+        unsigned long long frame_interval = compositor_frame_interval_us();
         if (g_composite &&
-                (now - last_paint >= (unsigned long)compositor_frame_ms() ||
-                 frame_dragging())) {
-            compositor_paint((double)now / 1000.0);
-            last_paint = now;
+                (!last_paint_us || frame_now_us - last_paint_us >= frame_interval)) {
+            compositor_paint((double)frame_now_us / 1000000.0);
+            last_paint_us = frame_now_us;
         }
 
         /* Once per second: refresh the clock/date on the panel. */
@@ -224,18 +236,24 @@ int main(void)
             next_second = now + 1000;
         }
 
-        /* Sleep until the next X event or the next tick.  The wait is
-         * one compositor frame (200 ms without a compositor), clamped
-         * to the next second tick so the clock never runs late. */
-        unsigned long wait = g_composite
-            ? (unsigned long)compositor_frame_ms() : 200;
-        if (next_second > now && next_second - now < wait)
-            wait = next_second - now;
-        if (!g_composite && wait > 40)
-            wait = 40;                         /* responsive dock edge reveal */
+        /* Sleep until the next frame, X event or panel second tick. */
+        unsigned long long wait_us = g_composite
+            ? frame_interval : 200000ULL;
+        if (g_composite) {
+            unsigned long long elapsed = now_us() - last_paint_us;
+            wait_us = elapsed < frame_interval ? frame_interval - elapsed : 0;
+        }
+        if (next_second > now) {
+            unsigned long long clock_wait =
+                (unsigned long long)(next_second - now) * 1000ULL;
+            if (clock_wait < wait_us)
+                wait_us = clock_wait;
+        }
+        if (!g_composite && wait_us > 40000ULL)
+            wait_us = 40000ULL;               /* responsive dock edge reveal */
         struct timeval tv;
-        tv.tv_sec = (time_t)(wait / 1000);
-        tv.tv_usec = (suseconds_t)((wait % 1000) * 1000);
+        tv.tv_sec = (time_t)(wait_us / 1000000ULL);
+        tv.tv_usec = (suseconds_t)(wait_us % 1000000ULL);
 
         fd_set fds;
         FD_ZERO(&fds);

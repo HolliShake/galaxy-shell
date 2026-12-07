@@ -15,13 +15,14 @@
 /* Dock geometry constants (px). */
 #define TB_PAD          10
 #define TB_GAP           8
-#define TB_ICON_MIN     25
+#define TB_ICON_MIN     35
 #define TB_ICON_MAX    100
 #define TB_ICON_HOVER_DELTA 16
 #define TB_ICON_DOT      4
 #define TB_ICON_DOT_GAP  4
 #define TB_ICON_VPAD     8
 #define TB_BOTTOM_GAP   12
+#define TB_CORNER_RADIUS 18
 #define TB_MAX_CLIENTS 128
 #define TB_MAX_BUTTONS (TB_MAX_CLIENTS + 1)
 
@@ -50,7 +51,8 @@ static int taskbar_icon_size(void)
 {
     static int size = 0;
     if (!size)
-        size = cfg_int("taskbar.icon_size", 32, TB_ICON_MIN, TB_ICON_MAX);
+        size = cfg_int("taskbar.icon_size", DEFAULT_CONFIG_TASKBAR_ICON_SIZE,
+                       TB_ICON_MIN, TB_ICON_MAX);
     return size;
 }
 
@@ -58,6 +60,11 @@ static int taskbar_max_icon_size(void)
 {
     int size = taskbar_icon_size() + TB_ICON_HOVER_DELTA;
     return size > TB_ICON_MAX ? TB_ICON_MAX : size;
+}
+
+static int taskbar_icon_area_height(void)
+{
+    return taskbar_max_icon_size() + TB_ICON_DOT_GAP + TB_ICON_DOT;
 }
 
 static void taskbar_update_targets(void)
@@ -92,20 +99,18 @@ static void taskbar_set_button(int index, Client *c, bool launcher,
 }
 
 /*
- * taskbar_height() — the dock's vertical extent, including bottom
- * clearance. The floating intellihide dock does not reserve work area.
+ * taskbar_height() — derive the dock extent from its largest icon,
+ * indicator, vertical padding, and bottom clearance. The floating
+ * intellihide dock does not reserve work area.
  */
 int taskbar_height(void)
 {
-    static int h = -1;
-    if (h < 0) {
-        h = cfg_int("taskbar.height", 88, 72, 128);
-        int needed = taskbar_max_icon_size() + TB_ICON_DOT_GAP +
-                     TB_ICON_DOT + 2 * TB_ICON_VPAD + TB_BOTTOM_GAP;
-        if (h < needed)
-            h = needed;
-    }
-    return h;
+    return taskbar_icon_area_height() + 2 * TB_ICON_VPAD + TB_BOTTOM_GAP;
+}
+
+int taskbar_corner_radius(void)
+{
+    return TB_CORNER_RADIUS;
 }
 
 int taskbar_workarea_height(void)
@@ -255,11 +260,9 @@ static void draw_button(Window w, Client *c, bool launcher,
 
     int center_x = bx + cell / 2;
     int ix = center_x - icon_size / 2;
-    int icon_area_h = taskbar_max_icon_size() + TB_ICON_DOT_GAP +
-                      TB_ICON_DOT;
-    int icon_area_y = (dock_h - icon_area_h) / 2;
-    int icon_bottom = icon_area_y + taskbar_max_icon_size();
-    int iy = icon_bottom - icon_size;
+    int max_icon_size = taskbar_max_icon_size();
+    int max_icon_y = (dock_h - max_icon_size) / 2;
+    int iy = max_icon_y + (max_icon_size - icon_size) / 2;
     int radius = icon_size / 4;
 
     if (launcher) {
@@ -289,9 +292,9 @@ static void draw_button(Window w, Client *c, bool launcher,
         return;
     }
 
-    int inset = icon_size / 12;
-    if (inset < 2)
-        inset = 2;
+    int inset = icon_size / 8;
+    if (inset < 3)
+        inset = 3;
     if (2 * inset >= icon_size)
         inset = (icon_size - 1) / 2;
     int inner_size = icon_size - 2 * inset;
@@ -347,7 +350,7 @@ static void draw_button(Window w, Client *c, bool launcher,
     }
 
     int dx = center_x - TB_ICON_DOT / 2;
-    int dy = icon_area_y + taskbar_max_icon_size() + TB_ICON_DOT_GAP;
+    int dy = max_icon_y + max_icon_size + TB_ICON_DOT_GAP;
     win_rounded(w, pal(PAL_TEXT_DIM), rc8(0, 0, 0, 0),
                 dx, dy, TB_ICON_DOT, TB_ICON_DOT, TB_ICON_DOT / 2);
 }
@@ -408,7 +411,7 @@ void taskbar_update(void)
     win_fill(w, rc8(0, 0, 0, 0), 0, 0, tb_w, tb_h);
     if (g_composite && g_have_argb) {
         win_rounded(w, pal_alpha(PAL_PANEL, 0xe0), pal_alpha(PAL_FRAME, 0x90),
-                    0, 0, tb_w, tb_h, tb_h / 2);
+                    0, 0, tb_w, tb_h, taskbar_corner_radius());
     } else {
         win_fill(w, pal(PAL_PANEL), 0, 0, tb_w, tb_h);
     }

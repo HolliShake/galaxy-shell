@@ -1,30 +1,360 @@
 /*
- * tray.c — the decorative tray applet (Applets/).
+ * tray.c — the XEmbed system-tray host (Applets/).
  *
- * A stand-in for a system tray: three tiny stars (violet, cyan, pink)
- * at the right end of the panel, just left of the clock.  Purely
- * decorative — no hit/click, no functionality yet.
+ * Owns the screen's _NET_SYSTEM_TRAY selection and embeds legacy
+ * XEmbed notification icons into a small transparent panel-side window.
  */
 #include "applets.h"
 
-/* Star radius in pixels; matches the historic TRAY_DOT_R constant. */
-#define TRAY_DOT_R 3
+#define TRAY_ICON_SIZE 22
+#define TRAY_ICON_GAP   4
+#define TRAY_MAX_ICONS 32
+
+enum { SYSTEM_TRAY_REQUEST_DOCK = 0, XEMBED_EMBEDDED_NOTIFY = 0,
+       XEMBED_MAPPED = 1 };
+
+typedef struct {
+    Window win;
+    bool mapped;
+} TrayIcon;
+
+static Window s_traywin;
+static Atom s_selection, s_manager, s_opcode, s_orientation;
+static Atom s_visual, s_xembed, s_xembed_info;
+static TrayIcon s_icons[TRAY_MAX_ICONS];
+static int s_icon_count;
+static bool s_selection_owned;
+
+static TrayIcon *tray_find_icon(Window w)
+{
+    for (int i = 0; i < s_icon_count; i++)
+        if (s_icons[i].win == w)
+            return &s_icons[i];
+    return nullptr;
+}
+
+static bool tray_icon_mapped(Window w)
+{
+    Atom type;
+    int format;
+    unsigned long nitems, bytes_after;
+    unsigned char *data = nullptr;
+    bool mapped = true;
+    if (XGetWindowProperty(dpy, w, s_xembed_info, 0, 2, False,
+                           s_xembed_info, &type, &format, &nitems,
+                           &bytes_after, &data) == Success &&
+            data && format == 32 && nitems >= 2) {
+        unsigned long *info = (unsigned long *)data;
+        mapped = (info[1] & XEMBED_MAPPED) != 0;
+    }
+    if (data)
+        XFree(data);
+    return mapped;
+}
+
+static void tray_layout(void)
+{
+    if (!s_traywin || !s_selection_owned)
+        return;
+
+    int visible = 0;
+    for (int i = 0; i < s_icon_count; i++)
+        if (s_icons[i].mapped)
+            visible++;
+
+    int width = visible
+        ? visible * TRAY_ICON_SIZE + (visible + 1) * TRAY_ICON_GAP
+        : 1;
+    int x = sw - 150 - width;
+    if (x < 0)
+        x = 0;
+    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
+                      GALAXY_PANEL_H);
+
+    int slot = 0;
+    for (int i = 0; i < s_icon_count; i++) {
+        if (!s_icons[i].mapped)
+            continue;
+        int ix = TRAY_ICON_GAP + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+        int iy = (GALAXY_PANEL_H - TRAY_ICON_SIZE) / 2;
+        XMoveResizeWindow(dpy, s_icons[i].win, ix, iy,
+                          TRAY_ICON_SIZE, TRAY_ICON_SIZE);
+        slot++;
+    }
+
+    if (visible)
+        XMapWindow(dpy, s_traywin);
+    else
+        XUnmapWindow(dpy, s_traywin);
+}
+
+static void tray_remove_icon(Window w, bool reparent)
+{
+    int index = -1;
+    for (int i = 0; i < s_icon_count; i++)
+        if (s_icons[i].win == w) {
+            index = i;
+            break;
+        }
+    if (index < 0)
+        return;
+
+    if (reparent) {
+        XUnmapWindow(dpy, w);
+        XReparentWindow(dpy, w, root, 0, 0);
+        XRemoveFromSaveSet(dpy, w);
+    }
+    for (int i = index; i + 1 < s_icon_count; i++)
+        s_icons[i] = s_icons[i + 1];
+    s_icon_count--;
+    tray_layout();
+}
+
+static void tray_dock_icon(Window w)
+{
+    if (tray_find_icon(w) || s_icon_count >= TRAY_MAX_ICONS)
+        return;
+
+    XWindowAttributes wa;
+    if (!XGetWindowAttributes(dpy, w, &wa) || wa.class != InputOutput)
+        return;
+
+    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask);
+    XAddToSaveSet(dpy, w);
+    XSetWindowBorderWidth(dpy, w, 0);
+    XReparentWindow(dpy, w, s_traywin, 0, 0);
+
+    TrayIcon *icon = &s_icons[s_icon_count++];
+    icon->win = w;
+    icon->mapped = tray_icon_mapped(w);
+
+    XEvent embedded = {0};
+    embedded.xclient.type = ClientMessage;
+    embedded.xclient.display = dpy;
+    embedded.xclient.window = w;
+    embedded.xclient.message_type = s_xembed;
+    embedded.xclient.format = 32;
+    embedded.xclient.data.l[0] = CurrentTime;
+    embedded.xclient.data.l[1] = XEMBED_EMBEDDED_NOTIFY;
+    embedded.xclient.data.l[2] = 0;
+    embedded.xclient.data.l[3] = s_traywin;
+    embedded.xclient.data.l[4] = 0;
+    XSendEvent(dpy, w, False, NoEventMask, &embedded);
+
+    if (icon->mapped)
+        XMapWindow(dpy, w);
+    else
+        XUnmapWindow(dpy, w);
+    tray_layout();
+}
+
+static void tray_update_icon(Window w)
+{
+    TrayIcon *icon = tray_find_icon(w);
+    if (!icon)
+        return;
+    icon->mapped = tray_icon_mapped(w);
+    if (icon->mapped)
+        XMapWindow(dpy, w);
+    else
+        XUnmapWindow(dpy, w);
+    tray_layout();
+}
 
 /*
- * applet_tray_draw() — paint the three tray stars.
- *
- * Right-aligned: the group is pinned at (screen width - 176), a fixed
- * offset that leaves room for the clock to its right.  Ignores and
- * returns the incoming cursor unchanged — the tray reserves its space
- * from the right edge, not from the left one.
+ * tray_init() — claim the per-screen tray selection and announce the
+ * XEmbed manager to clients on the root window.
+ */
+void tray_init(void)
+{
+    char name[64];
+    snprintf(name, sizeof name, "_NET_SYSTEM_TRAY_S%d", nscreen);
+    s_selection = XInternAtom(dpy, name, False);
+    s_manager = XInternAtom(dpy, "MANAGER", False);
+    s_opcode = XInternAtom(dpy, "_NET_SYSTEM_TRAY_OPCODE", False);
+    s_orientation = XInternAtom(dpy, "_NET_SYSTEM_TRAY_ORIENTATION", False);
+    s_visual = XInternAtom(dpy, "_NET_SYSTEM_TRAY_VISUAL", False);
+    s_xembed = XInternAtom(dpy, "_XEMBED", False);
+    s_xembed_info = XInternAtom(dpy, "_XEMBED_INFO", False);
+
+    XSetWindowAttributes attrs = {0};
+    attrs.override_redirect = True;
+    attrs.event_mask = SubstructureRedirectMask | SubstructureNotifyMask |
+                       StructureNotifyMask | PropertyChangeMask;
+    attrs.background_pixmap = None;
+    attrs.colormap = g_argb_cmap;
+    attrs.border_pixel = 0;
+
+    if (g_composite && g_have_argb) {
+        s_traywin = XCreateWindow(dpy, root, sw - 151, 0, 1,
+                                  GALAXY_PANEL_H, 0, 32, InputOutput,
+                                  g_argb_visual,
+                                  CWEventMask | CWBackPixmap |
+                                  CWOverrideRedirect | CWColormap |
+                                  CWBorderPixel, &attrs);
+    } else {
+        XRenderColor bg = pal(PAL_PANEL);
+        XColor color = { .red = bg.red, .green = bg.green, .blue = bg.blue,
+                         .flags = DoRed | DoGreen | DoBlue };
+        if (!XAllocColor(dpy, DefaultColormap(dpy, nscreen), &color))
+            color.pixel = BlackPixel(dpy, nscreen);
+        attrs.background_pixel = color.pixel;
+        s_traywin = XCreateWindow(dpy, root, sw - 151, 0, 1,
+                                  GALAXY_PANEL_H, 0, CopyFromParent,
+                                  InputOutput, CopyFromParent,
+                                  CWEventMask | CWBackPixel |
+                                  CWOverrideRedirect, &attrs);
+    }
+
+    XSetSelectionOwner(dpy, s_selection, s_traywin, CurrentTime);
+    XSync(dpy, False);
+    if (XGetSelectionOwner(dpy, s_selection) != s_traywin) {
+        fprintf(stderr, GALAXY_NAME ": system tray selection is already owned\n");
+        XDestroyWindow(dpy, s_traywin);
+        s_traywin = None;
+        return;
+    }
+    s_selection_owned = true;
+
+    unsigned long orientation = 0;
+    XChangeProperty(dpy, s_traywin, s_orientation, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&orientation, 1);
+    unsigned long visual_id = XVisualIDFromVisual(
+        g_composite && g_have_argb ? g_argb_visual : DefaultVisual(dpy, nscreen));
+    XChangeProperty(dpy, s_traywin, s_visual,
+                    XInternAtom(dpy, "VISUALID", False), 32,
+                    PropModeReplace, (unsigned char *)&visual_id, 1);
+
+    XEvent announce = {0};
+    announce.xclient.type = ClientMessage;
+    announce.xclient.display = dpy;
+    announce.xclient.window = root;
+    announce.xclient.message_type = s_manager;
+    announce.xclient.format = 32;
+    announce.xclient.data.l[0] = CurrentTime;
+    announce.xclient.data.l[1] = s_selection;
+    announce.xclient.data.l[2] = s_traywin;
+    XSendEvent(dpy, root, False, StructureNotifyMask, &announce);
+    tray_layout();
+}
+
+/*
+ * tray_panel_update() — keep the separate tray host aligned with the
+ * clock and vertically centered in the panel.
+ */
+void tray_panel_update(void)
+{
+    tray_layout();
+}
+
+/*
+ * tray_window() — return the root child used to host embedded icons.
+ */
+Window tray_window(void)
+{
+    return s_traywin;
+}
+
+/*
+ * tray_dispatch() — handle XEmbed dock requests and the embedded
+ * clients' map, size, property, reparent and destruction events.
+ */
+void tray_dispatch(XEvent *e)
+{
+    if (!s_traywin)
+        return;
+
+    switch (e->type) {
+    case ClientMessage:
+        if (e->xclient.window == s_traywin &&
+                e->xclient.message_type == s_opcode &&
+                e->xclient.format == 32 &&
+                e->xclient.data.l[1] == SYSTEM_TRAY_REQUEST_DOCK)
+            tray_dock_icon((Window)e->xclient.data.l[2]);
+        break;
+
+    case MapRequest:
+        if (e->xmaprequest.parent == s_traywin) {
+            TrayIcon *icon = tray_find_icon(e->xmaprequest.window);
+            if (icon) {
+                icon->mapped = true;
+                XMapWindow(dpy, icon->win);
+                tray_layout();
+            }
+        }
+        break;
+
+    case ConfigureRequest:
+        if (e->xconfigurerequest.parent == s_traywin) {
+            TrayIcon *icon = tray_find_icon(e->xconfigurerequest.window);
+            if (icon) {
+                icon->mapped = tray_icon_mapped(icon->win);
+                tray_layout();
+            }
+        }
+        break;
+
+    case PropertyNotify:
+        if (e->xproperty.atom == s_xembed_info)
+            tray_update_icon(e->xproperty.window);
+        break;
+
+    case UnmapNotify: {
+        TrayIcon *icon = tray_find_icon(e->xunmap.window);
+        if (icon) {
+            icon->mapped = false;
+            tray_layout();
+        }
+        break;
+    }
+
+    case DestroyNotify:
+        tray_remove_icon(e->xdestroywindow.window, false);
+        break;
+
+    case ReparentNotify:
+        if (e->xreparent.window != s_traywin &&
+                e->xreparent.parent != s_traywin)
+            tray_remove_icon(e->xreparent.window, false);
+        break;
+
+    case SelectionClear:
+        if (e->xselectionclear.selection == s_selection) {
+            s_selection_owned = false;
+            tray_layout();
+        }
+        break;
+    }
+}
+
+/*
+ * tray_shutdown() — release the tray selection and return icon windows
+ * to the root so their owning applications survive shell shutdown.
+ */
+void tray_shutdown(void)
+{
+    if (!s_traywin)
+        return;
+    for (int i = 0; i < s_icon_count; i++) {
+        XUnmapWindow(dpy, s_icons[i].win);
+        XReparentWindow(dpy, s_icons[i].win, root, 0, 0);
+        XRemoveFromSaveSet(dpy, s_icons[i].win);
+    }
+    if (XGetSelectionOwner(dpy, s_selection) == s_traywin)
+        XSetSelectionOwner(dpy, s_selection, None, CurrentTime);
+    XDestroyWindow(dpy, s_traywin);
+    s_traywin = None;
+    s_icon_count = 0;
+    s_selection_owned = false;
+}
+
+/*
+ * applet_tray_draw() — position the host; icons paint themselves as
+ * child windows, so the applet does not draw decorative placeholders.
  */
 int applet_tray_draw(Window w, int x)
 {
-    int H = GALAXY_PANEL_H;                  /* panel height, for centering */
-
-    int dx = sw - 176;                       /* group anchor near right edge */
-    win_diamond(w, dx, H / 2, TRAY_DOT_R, pal(PAL_SECONDARY));
-    win_diamond(w, dx + 12, H / 2, TRAY_DOT_R, pal(PAL_PRIMARY));
-    win_diamond(w, dx + 24, H / 2, TRAY_DOT_R, pal(PAL_TERTIARY));
-    return x;                                /* consumes no left-side space */
+    (void)w;
+    tray_panel_update();
+    return x;
 }
