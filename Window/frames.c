@@ -4,7 +4,7 @@
  * controls — plus pointer-driven move/resize, double-click maximize.
  *
  * Every managed client is reparented into a frame window we own.  The
- * frame carries all decoration (title strip, controls)
+ * frame carries all decoration (title strip, borders, controls)
  * and all pointer interaction (drag-move from the
  * title strip, edge/corner resize, Super+drag anywhere).  The corner
  * radius comes from galaxy.conf ([material] corner_radius).  When the
@@ -153,8 +153,8 @@ static void frame_apply_shape(Client *c)
 /*
  * frame_create() — build the frame around a new client.
  *
- * Computes the decoration extents (how much the frame adds around the
- * client: full title bar + borders for non-docks, nothing for docks),
+ * Computes the decoration extents (title bar and borders for
+ * non-docks; nothing for docks),
  * picks a sensible initial position
  * (the app's USPosition if it gave one, otherwise a small cascade so
  * successive windows don't stack exactly) and clamps it on screen and
@@ -269,9 +269,8 @@ void frame_hide(Client *c)
 /* ------------------------------------------------------------------ */
 
 /*
- * frame_sync_client() — resize/move the client window so it exactly
- * fills the interior of its frame.  Fullscreen clients cover the whole
- * frame (no decoration insets).
+ * frame_sync_client() — resize/move the client window to its exact
+ * frame interior. Fullscreen clients cover the whole frame.
  */
 void frame_sync_client(Client *c)
 {

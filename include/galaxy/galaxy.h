@@ -243,7 +243,7 @@ struct Client {
     int      base_w, base_h, inc_w, inc_h;
     unsigned hint_flags;
     int      offx, offy;        /* client offset inside the frame          */
-    int      decw, dech;        /* total frame extra (borders + titlebar)  */
+    int      decw, dech;        /* frame insets: borders and title bar     */
     int      ws;
     bool     floating;
     bool     transient;

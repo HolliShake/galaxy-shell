@@ -68,8 +68,9 @@ GalaxyShell reads INI-style config from the XDG locations —
 
 - **Gruvbox theming**: fixed dark and light palettes provide orange, purple,
   yellow, aqua, red, and coordinated surface/text tones. Windows are rounded
-  "cards" (configurable corner radius) with solid, surface-matched decoration
-  and full-round close buttons; selected rows use primaryContainer; panel and window-decoration
+  "cards" (configurable corner radius) with solid, surface-matched decoration,
+  app content clipped to the rounded frame, and full-round close buttons;
+  selected rows use primaryContainer; panel and window-decoration
   surfaces are opaque, while the launcher dialog uses backdrop **blur**
   (composited mode).  Fonts are configurable
   family + size with a Material-style type ramp.
