@@ -7,10 +7,9 @@
  * index.theme parsing (Directories, Inherits, per-directory Size /
  * Type / Threshold / MinSize / MaxSize), inheritance chains ending at
  * hicolor, and the unthemed fallback paths.  Raster formats are
- * decoded in-process: PNG through a runtime-loaded zlib (no build
- * dependency — same pattern as the compositor's libXcomposite) and
- * XPM natively.  SVG matches are recognized by the lookup but cannot
- * be rasterized here, so they lose to any PNG/XPM of the same size.
+ * decoded in-process: PNG through runtime-loaded zlib, XPM natively,
+ * and other formats (including SVG) through optional runtime-loaded
+ * GdkPixbuf. None adds a build dependency.
  *
  * Every decoded icon is cached as an XRender picture keyed by
  * "name:size", so the launcher's repaints cost nothing extra.
@@ -45,6 +44,22 @@ static int (*f_inflate)(galaxy_zstream *, int);
 static int (*f_inflate_end)(galaxy_zstream *);
 static int (*f_inflate_init)(galaxy_zstream *, const char *, int);
 static bool zlib_tried = false;           /* dlopen attempted once */
+
+/* Optional GdkPixbuf runtime: its installed loaders also rasterize SVGs. */
+typedef void *(*FN_PixbufFromFileAtScale)(const char *, int, int, int, void **);
+typedef int (*FN_PixbufDimension)(const void *);
+typedef int (*FN_PixbufChannels)(const void *);
+typedef int (*FN_PixbufRowstride)(const void *);
+typedef unsigned char *(*FN_PixbufPixels)(const void *);
+typedef void (*FN_ObjectUnref)(void *);
+
+static FN_PixbufFromFileAtScale f_pixbuf_from_file_at_scale;
+static FN_PixbufDimension f_pixbuf_width, f_pixbuf_height;
+static FN_PixbufChannels f_pixbuf_channels;
+static FN_PixbufRowstride f_pixbuf_rowstride;
+static FN_PixbufPixels f_pixbuf_pixels;
+static FN_ObjectUnref f_object_unref;
+static bool pixbuf_tried;
 
 /*
  * zlib_load() — resolve libz.so.1's inflate entry points once.
@@ -594,8 +609,7 @@ static bool dir_matches(const ThemeDir *d, int size)
 
 /*
  * try_file() — does <base>/<dir>/<name>.<ext> exist?  Extensions are
- * tried in raster-first order: PNG, then XPM (SVG exists but cannot
- * be rasterized, so it is only used when nothing else matches).
+ * tried in raster-first order: PNG, then XPM, then SVG.
  */
 static bool try_file(const char *base, const char *dir, const char *name,
                      bool svg_ok, char *out, size_t outsz)
@@ -824,8 +838,121 @@ Picture icon_upload_argb(uint8_t *bgra, int w, int h)
 }
 
 /*
+ * pixbuf_load() — rasterize an icon with GdkPixbuf's installed image
+ * loaders, including SVG, into the decoder's BGRA buffer format.
+ */
+static bool pixbuf_load(const char *path, int size, uint8_t **bgra,
+                        int *ow, int *oh)
+{
+    if (!pixbuf_tried) {
+        pixbuf_tried = true;
+        void *pixbuf = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY | RTLD_GLOBAL);
+        void *gobject = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_GLOBAL);
+        if (pixbuf && gobject) {
+            f_pixbuf_from_file_at_scale =
+                (FN_PixbufFromFileAtScale)dlsym(pixbuf, "gdk_pixbuf_new_from_file_at_scale");
+            f_pixbuf_width =
+                (FN_PixbufDimension)dlsym(pixbuf, "gdk_pixbuf_get_width");
+            f_pixbuf_height =
+                (FN_PixbufDimension)dlsym(pixbuf, "gdk_pixbuf_get_height");
+            f_pixbuf_channels =
+                (FN_PixbufChannels)dlsym(pixbuf, "gdk_pixbuf_get_n_channels");
+            f_pixbuf_rowstride =
+                (FN_PixbufRowstride)dlsym(pixbuf, "gdk_pixbuf_get_rowstride");
+            f_pixbuf_pixels =
+                (FN_PixbufPixels)dlsym(pixbuf, "gdk_pixbuf_get_pixels");
+            f_object_unref = (FN_ObjectUnref)dlsym(gobject, "g_object_unref");
+        }
+    }
+    if (!f_pixbuf_from_file_at_scale || !f_pixbuf_width || !f_pixbuf_height ||
+            !f_pixbuf_channels || !f_pixbuf_rowstride || !f_pixbuf_pixels ||
+            !f_object_unref || size <= 0)
+        return false;
+
+    void *pixbuf = f_pixbuf_from_file_at_scale(path, size, size, 1, nullptr);
+    if (!pixbuf)
+        return false;
+    int w = f_pixbuf_width(pixbuf), h = f_pixbuf_height(pixbuf);
+    int channels = f_pixbuf_channels(pixbuf);
+    int stride = f_pixbuf_rowstride(pixbuf);
+    unsigned char *pixels = f_pixbuf_pixels(pixbuf);
+    if (w <= 0 || h <= 0 || w > size || h > size ||
+            (channels != 3 && channels != 4) || stride < w * channels || !pixels) {
+        f_object_unref(pixbuf);
+        return false;
+    }
+
+    uint8_t *out = xmalloc((size_t)w * h * 4);
+    for (int y = 0; y < h; y++) {
+        const unsigned char *src = pixels + (size_t)y * stride;
+        uint8_t *dst = out + (size_t)y * w * 4;
+        for (int x = 0; x < w; x++) {
+            dst[x * 4 + 0] = src[x * channels + 2];
+            dst[x * 4 + 1] = src[x * channels + 1];
+            dst[x * 4 + 2] = src[x * channels + 0];
+            dst[x * 4 + 3] = channels == 4 ? src[x * channels + 3] : 0xff;
+        }
+    }
+    f_object_unref(pixbuf);
+    *bgra = out;
+    *ow = w;
+    *oh = h;
+    return true;
+}
+
+/*
+ * icon_fit_picture() — normalize any decoded icon to a centered,
+ * aspect-preserving <size> square so callers can composite it directly.
+ */
+static Picture icon_fit_picture(Picture source, int w, int h, int size)
+{
+    if (w == size && h == size)
+        return source;
+
+    double scale = fmin((double)size / w, (double)size / h);
+    int fit_w = (int)(w * scale + 0.5);
+    int fit_h = (int)(h * scale + 0.5);
+    if (fit_w < 1) fit_w = 1;
+    if (fit_h < 1) fit_h = 1;
+
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)size, (unsigned)size, 32);
+    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    Picture fitted = pm && fmt
+        ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
+    if (!fitted) {
+        if (pm)
+            XFreePixmap(dpy, pm);
+        XRenderFreePicture(dpy, source);
+        return None;
+    }
+
+    XRenderColor clear = { 0, 0, 0, 0 };
+    XRenderFillRectangle(dpy, PictOpSrc, fitted, &clear, 0, 0,
+                         (unsigned)size, (unsigned)size);
+    XTransform transform = {{
+        { XDoubleToFixed((double)w / fit_w), 0, 0 },
+        { 0, XDoubleToFixed((double)h / fit_h), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XRenderSetPictureFilter(dpy, source, FilterBest, nullptr, 0);
+    XRenderSetPictureTransform(dpy, source, &transform);
+    XRenderComposite(dpy, PictOpSrc, source, None, fitted,
+                     0, 0, 0, 0, (size - fit_w) / 2, (size - fit_h) / 2,
+                     (unsigned)fit_w, (unsigned)fit_h);
+    XTransform identity = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XRenderSetPictureTransform(dpy, source, &identity);
+    XRenderFreePicture(dpy, source);
+    XFreePixmap(dpy, pm);
+    return fitted;
+}
+
+/*
  * icon_get() — fetch an icon by name at <size> as a composite-ready
- * picture (scaled nicely at draw time).  Returns None when no file
+ * square picture. Returns None when no file
  * exists, nothing decodes, or the name is empty.  Results are cached
  * by "name:size"; the caller must not free the picture.
  */
@@ -849,8 +976,13 @@ Picture icon_get(const char *name, int size)
     if (!ok)
         ok = xpm_load(path, &bgra, &w, &h);
     if (!ok)
+        ok = pixbuf_load(path, size, &bgra, &w, &h);
+    if (!ok)
         return None;
     Picture pic = icon_upload_argb(bgra, w, h);
+    if (!pic)
+        return None;
+    pic = icon_fit_picture(pic, w, h, size);
     if (!pic)
         return None;
 

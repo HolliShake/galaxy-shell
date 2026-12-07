@@ -1,9 +1,8 @@
 # GalaxyShell — a galaxy-themed X11 desktop shell in C23
 #
 # Plain Make, no build system dependencies beyond X11 + Xrender + Xft.
-# Xcomposite / Xdamage are not needed at build time: the compositor
-# dlopens libXcomposite.so.1 at runtime and degrades gracefully when
-# absent (see Compositor/compositor.c).
+# Xcomposite / Xfixes / Xdamage are not needed at build time: the
+# compositor dlopens libXcomposite.so.1 and libXfixes.so.3 at runtime.
 
 CC        ?= gcc                 # any C23-capable compiler works
 
@@ -15,6 +14,7 @@ CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
 # applets that Applets/applets.c registers for Panel/panel.c to lay out.
+# Components/ contains reusable Material controls for shell-owned windows.
 # config.c (galaxy.conf) and icontheme.c (Icon Theme Specification) are
 # the Material theming layer of Common/; icontheme.c dlopens libz.so.1
 # at runtime for PNG icons, so zlib stays a runtime-only dependency.
@@ -39,6 +39,7 @@ GALAXY_SRC  := main.c \
              Applets/tray.c \
              Applets/clock.c \
              Launcher/launcher.c \
+             Components/components.c \
              OSD/osd.c
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
@@ -61,6 +62,8 @@ tools/galaxy-test: tools/galaxy-test.o
 # Every object rebuilds when the shared header changes.
 %.o: %.c include/galaxy/galaxy.h
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+Components/components.o: include/galaxy/components.h
 
 # End-to-end run: builds everything, then drives the shell in Xvfb.
 test: galaxy tools

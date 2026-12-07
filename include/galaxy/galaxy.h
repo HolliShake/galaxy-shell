@@ -249,7 +249,6 @@ struct Client {
     int      ws;
     bool     floating;
     bool     transient;
-    bool     no_decor;           /* MOTIF hint / dialog: no title-bar      */
     bool     dock;               /* _NET_WM_WINDOW_TYPE_DOCK: unframed     */
     bool     fullscreen;
     bool     maximized;
@@ -321,7 +320,6 @@ void ewmh_client_message(XClientMessageEvent *e);
 void ewmh_set_client_states(Client *c);
 void icccm_set_state(Client *c, int state);
 bool ewmh_is_dock(Window w);
-bool ewmh_no_decor_hint(Window w);
 
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;

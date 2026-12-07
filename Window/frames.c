@@ -1,11 +1,11 @@
 /*
  * frames.c — frame windows (Window/): Material chrome — rounded cards
- * with a tonal title strip, outline rings and full-round close
- * buttons — plus pointer-driven move/resize, double-click maximize.
+ * with a tonal title strip, outline rings and Mac-style traffic-light
+ * controls — plus pointer-driven move/resize, double-click maximize.
  *
  * Every managed client is reparented into a frame window we own.  The
- * frame carries all decoration (title strip, aurora hairline, outline
- * ring, close button) and all pointer interaction (drag-move from the
+ * frame carries all decoration (title strip, outline ring, controls)
+ * and all pointer interaction (drag-move from the
  * title strip, edge/corner resize, Super+drag anywhere).  The corner
  * radius comes from galaxy.conf ([material] corner_radius).  When the
  * compositor is active the frames are 32-bit ARGB windows, which
@@ -18,6 +18,8 @@
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
 /* Which edges a resize drag pulls, as a bitmask (EDGE_T|EDGE_L etc.). */
 enum { EDGE_T = 1, EDGE_B = 2, EDGE_L = 4, EDGE_R = 8 };
+enum { CONTROL_CLOSE_X = 18, CONTROL_MINIMIZE_X = 40,
+       CONTROL_MAXIMIZE_X = 62, CONTROL_RADIUS = 7 };
 
 /*
  * drag — state of the pointer drag currently in progress (at most one
@@ -44,7 +46,7 @@ bool frame_dragging(void)
 
 /*
  * frame_radius() — the configured window corner radius (galaxy.conf
- * [material] corner_radius, 0..24, default 12), read once.  Rounded
+ * [material] corner_radius, 0..24, default 16), read once.  Rounded
  * corners need the ARGB frame only the composited mode provides, so
  * the software fallback renders square windows.
  */
@@ -52,7 +54,7 @@ static int frame_radius(void)
 {
     static int r = -1;
     if (r < 0) {
-        r = cfg_int("material.corner_radius", 12, 0, 24);
+        r = cfg_int("material.corner_radius", 16, 0, 24);
         if (!(g_composite && g_have_argb))
             r = 0;                          /* no alpha: square corners */
     }
@@ -85,8 +87,8 @@ static XRenderColor mix(XRenderColor a, XRenderColor b, double t)
  * frame_create() — build the frame around a new client.
  *
  * Computes the decoration extents (how much the frame adds around the
- * client: full title bar + borders for normal windows, borders only
- * for dialogs, nothing for docks), picks a sensible initial position
+ * client: full title bar + borders for non-docks, nothing for docks),
+ * picks a sensible initial position
  * (the app's USPosition if it gave one, otherwise a small cascade so
  * successive windows don't stack exactly) and clamps it on screen and
  * below the panel.  Then creates the frame window — ARGB when the
@@ -97,21 +99,10 @@ void frame_create(Client *c, XWindowAttributes *wa)
 {
     int R = frame_radius();      /* the Material corner radius        */
 
-    /* Decoration extents per window kind: docks none; dialogs a modest
-     * ring (border ≥ ring radius, so the client's square corners stay
-     * inside the rounded frame); normal windows a title bar, 1-px
-     * sides and a bottom band as tall as the corner radius (again
-     * keeping the client clear of the bottom corner arcs). */
+    /* All non-dock windows use shell-owned title bars and borders. */
     if (c->dock) {
         c->decw = 0;  c->dech = 0;
         c->offx = 0;  c->offy = 0;
-    } else if (c->no_decor) {
-        int rnd = R < 4 ? R : 4;             /* dialogs: subtle radius  */
-        int b = GALAXY_BORDER > rnd ? GALAXY_BORDER : rnd;
-        c->decw = 2 * b;
-        c->dech = 2 * b;
-        c->offx = b;
-        c->offy = b;
     } else {
         int bb = GALAXY_BORDER > R ? GALAXY_BORDER : R;   /* bottom band */
         c->decw = 2 * GALAXY_BORDER;
@@ -310,12 +301,10 @@ static void draw_text_clipped(Window w, XftFont *f, int x, int y,
  * The decorated frame is one rounded "card" (corner radius from
  * galaxy.conf [material] corner_radius): a 1-px outline ring (primary
  * when active, outlineVariant when not) around a surfaceContainerHigh
- * glass fill, an elevated tonal title strip across the top, the aurora
- * hairline under it (primary→secondary when active), the star glyph +
- * clipped title, and a full-round close button.  The client window
- * covers everything between the title strip and the bottom band.
- * Fullscreen clients draw nothing; docks draw nothing; no-decor
- * windows get a minimal rounded outline.
+ * glass fill, an elevated tonal title strip, Mac-style controls and a
+ * centered clipped title. The client window covers everything between
+ * the title strip and the bottom band. Fullscreen clients and docks
+ * draw no decoration.
  */
 void frame_draw(Client *c)
 {
@@ -332,20 +321,12 @@ void frame_draw(Client *c)
     if (c->fullscreen)
         return;                          /* client covers everything */
 
-    if (c->no_decor) {
-        /* minimal rounded outline for dialogs / no-decor-hint windows */
-        int rnd = R < 4 ? R : 4;
-        XRenderColor b = active ? pal_alpha(PAL_CYAN, 0xa0) : pal(PAL_FRAME);
-        win_rounded(f, b, b, 0, 0, W, H, rnd);
-        return;
-    }
-
     int T = GALAXY_TITLE_H;                    /* title strip height */
 
     /* the Material card: 1-px outline ring + glass surface fill */
     win_rounded(f,
-                active ? pal_alpha(PAL_FRAME_BG, 0xf0) : pal_alpha(PAL_PANEL, 0xd8),
-                active ? pal_alpha(PAL_CYAN, 0xa0) : pal(PAL_FRAME),
+                active ? pal_alpha(PAL_FRAME_BG, 0xe6) : pal_alpha(PAL_PANEL, 0xd0),
+                active ? pal_alpha(PAL_CYAN, 0x70) : pal(PAL_FRAME),
                 0, 0, W, H, R);
 
     /* elevated title strip: a solid tonal band (primary-tinted when
@@ -358,29 +339,29 @@ void frame_draw(Client *c)
         win_rounded(f, band, rc8(0, 0, 0, 0), 1, 1, W - 2, T + R - 1, R - 1);
     }
 
-    /* aurora hairline at the bottom edge of the title strip.  Drawn
-     * above the client (client starts at y = T): a line at y = T would
-     * be clipped away by the child window, so it sits at T-2. */
-    win_grad(f, 0, T - 2, W, 2,
-             active ? pal(PAL_CYAN) : pal_alpha(PAL_FRAME, 0xc0),
-             active ? pal(PAL_VIOLET) : pal_alpha(PAL_FRAME, 0xc0),
-             true);
+    /* Mac-style close, minimize and maximize controls on the left. */
+    int cy = T / 2 - CONTROL_RADIUS;
+    win_rounded(f, rc8(255, 95, 86, 255), rc8(0, 0, 0, 0),
+                CONTROL_CLOSE_X - CONTROL_RADIUS, cy,
+                CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
+    win_rounded(f, rc8(255, 189, 46, 255), rc8(0, 0, 0, 0),
+                CONTROL_MINIMIZE_X - CONTROL_RADIUS, cy,
+                CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
+    win_rounded(f, rc8(39, 201, 63, 255), rc8(0, 0, 0, 0),
+                CONTROL_MAXIMIZE_X - CONTROL_RADIUS, cy,
+                CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
 
-    /* star glyph + title (onSurface / onSurfaceVariant) */
-    win_diamond(f, 16, T / 2 + 1, 5,
-                active ? pal(PAL_CYAN) : pal(PAL_TEXT_DIM));
-    draw_text_clipped(f, font_get(FONT_TITLE), 28, T / 2 + 4, c->name,
-                      W - 100, active ? pal(PAL_TEXT) : pal(PAL_TEXT_DIM));
-
-    /* close button: Material full-round shape, error-tinted */
-    int bw = 18, bh = T - 10, bx = W - GALAXY_BORDER - 6 - bw, by = 5;
-    win_rounded(f,
-                mix(pal(PAL_FRAME_BG), pal(PAL_DANGER), 0.30),
-                active ? pal_alpha(PAL_DANGER, 0xb0) : pal_alpha(PAL_FRAME, 0xa0),
-                bx, by, bw, bh, bh / 2);
-    XftFont *fnt = font_get(FONT_TITLE);
-    draw_text(f, fnt, bx + bw / 2 - text_width(fnt, "\xc3\x97") / 2,
-              by + bh / 2 + 4, "\xc3\x97", pal(PAL_DANGER));
+    XftFont *title_font = font_get(FONT_TITLE);
+    int title_w = text_width(title_font, c->name);
+    int title_x = (W - title_w) / 2;
+    int controls_end = CONTROL_MAXIMIZE_X + CONTROL_RADIUS + 12;
+    if (title_x < controls_end)
+        title_x = controls_end;
+    int title_max_w = W - title_x - 12;
+    if (title_max_w < 1)
+        title_max_w = 1;
+    draw_text_clipped(f, title_font, title_x, T / 2 + 4, c->name,
+                      title_max_w, active ? pal(PAL_TEXT) : pal(PAL_TEXT_DIM));
 }
 
 /* ------------------------------------------------------------------ */
@@ -432,7 +413,7 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
 /*
  * frame_pointer_press() — a button press landed on a frame.
  *
- * Priority order: focus the client; the close button wins; double
+ * Priority order: focus the client; titlebar controls win; double
  * click on the title toggles maximize (400 ms window, same client);
  * then, unless fullscreen/maximized: dragging a tiled window pops it
  * out of the layout, button 1 on the title bar starts a move, button
@@ -446,12 +427,26 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
     wm_focus(c);
 
     int x = ev->x, y = ev->y, W = c->w, H = c->h;
-    bool on_title = !c->no_decor && !c->fullscreen && y < GALAXY_TITLE_H;
+    bool on_title = !c->fullscreen && y < GALAXY_TITLE_H;
 
-    /* close button */
-    if (on_title && ev->button == 1 && x >= W - GALAXY_BORDER - 24 && x <= W - 6) {
-        wm_close(c);
-        return;
+    /* traffic-light controls: close, minimize, maximize */
+    if (on_title && ev->button == 1) {
+        int cy = GALAXY_TITLE_H / 2;
+        if (x >= CONTROL_CLOSE_X - 8 && x < CONTROL_CLOSE_X + 8 &&
+            y >= cy - 8 && y < cy + 8) {
+            wm_close(c);
+            return;
+        }
+        if (x >= CONTROL_MINIMIZE_X - 8 && x < CONTROL_MINIMIZE_X + 8 &&
+            y >= cy - 8 && y < cy + 8) {
+            wm_minimize(c);
+            return;
+        }
+        if (x >= CONTROL_MAXIMIZE_X - 8 && x < CONTROL_MAXIMIZE_X + 8 &&
+            y >= cy - 8 && y < cy + 8) {
+            wm_set_maximized(c, !c->maximized);
+            return;
+        }
     }
 
     /* double click on the title bar toggles maximize */
@@ -476,11 +471,6 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
         wm_arrange();
     }
 
-    if (on_title && ev->button == 1) {
-        drag_begin(c, DRAG_MOVE, 0, ev->x_root, ev->y_root);
-        return;
-    }
-
     if (ev->button == 3) {
         /* resize from the nearest corner */
         int edge = 0;
@@ -495,10 +485,9 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
     if (x < GALAXY_RESIZE_EDGE)                       edge |= EDGE_L;
     else if (x >= W - GALAXY_RESIZE_EDGE)             edge |= EDGE_R;
     if (y >= H - GALAXY_RESIZE_EDGE)                  edge |= EDGE_B;
-    else if (y < GALAXY_RESIZE_EDGE && (c->no_decor || c->fullscreen))
-        edge |= EDGE_T;
+    else if (y < GALAXY_RESIZE_EDGE && edge)          edge |= EDGE_T;
     if (!edge) {
-        if (on_title)                                 /* fallback: move  */
+        if (on_title && ev->button == 1)               /* title drag */
             drag_begin(c, DRAG_MOVE, 0, ev->x_root, ev->y_root);
         return;
     }

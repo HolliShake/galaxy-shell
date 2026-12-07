@@ -15,6 +15,7 @@ curtains and a twinkling starfield.
    Applets/      panel applets, one file each: logo, pills, title, tray, clock (+ registry)
    Taskbar/      the XFCE-style dock: window buttons, icons, minimize/restore
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
+   Components/   reusable Material button, select and combobox controls
    OSD/          notification bubbles, workspace/alt-tab pills
    Common/       theme engine, config loader, icon themes, utilities, state
    include/galaxy/  shared internal header (the module contract)
@@ -29,9 +30,9 @@ where it is defined.
 ## Build
 
 Requires X11 dev headers plus Xrender and Xft (and pkg-config).  Xcomposite /
-Xdamage / zlib are **not** required at build time: the compositor dlopens
-`libXcomposite.so.1` and the icon loader dlopens `libz.so.1` at runtime, and
-both degrade gracefully when absent.
+Xfixes / Xdamage / zlib are **not** required at build time: the compositor
+dlopens `libXcomposite.so.1` and `libXfixes.so.3`, and the icon loader dlopens
+`libz.so.1` at runtime.
 
 ```sh
 make            # builds galaxy + tools/xshot + tools/galaxy-test
@@ -61,7 +62,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 | `[theme] dark` | `true` | dark scheme (`false` = light surfaces and tones) |
 | `[material] blur` | `true` | frosted-glass blur behind the panel and the launcher dialog |
 | `[material] blur_strength` | `12` | blur radius in px (0–16) |
-| `[material] corner_radius` | `12` | window border radius in px (0–24) |
+| `[material] corner_radius` | `16` | window border radius in px (0–24) |
 | `[icons] theme` | `hicolor` | icon theme per the Icon Theme Specification |
 | `[icons] size` | `24` | launcher icon size in px (16–48) |
 | `[taskbar] height` | `56` | height of the bottom dock in px (40–96) |
@@ -80,8 +81,9 @@ GalaxyShell reads INI-style config from the XDG locations —
   (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`), per-theme
   `index.theme` parsing (Directories, Inherits chains, Size/Type/Threshold
   rules), the hicolor fallback, and unthemed fallback paths.  PNG (via
-  runtime-loaded zlib) and XPM icons decode in-process; apps without a
-  resolvable icon fall back to the letter tiles.
+  runtime-loaded zlib), XPM, and SVG icons decode in-process; SVG rendering
+  uses the optional GdkPixbuf runtime. Icons are scaled into the configured
+  launcher size; missing or unsupported icons fall back to letter tiles.
 - **Taskbar (the XFCE-style dock)**: a full-width glass strip along the
   bottom with one button per window of the current workspace, laid out
   in MRU order and sized to fit.  Each button shows the app's
@@ -101,16 +103,17 @@ GalaxyShell reads INI-style config from the XDG locations —
   the software fallback minimizes without the animation.
 - **Compositor**: manual-redirect compositing, procedurally generated nebula
   (gradient + gaussian clouds + milky-way band + glow stars), two animated
-  aurora curtains and ~170 twinkling stars at 15 fps, soft radial shadows
+  aurora curtains and ~170 twinkling stars at 60 fps, soft radial shadows
   under windows (Material elevation), alpha fade-ins; software fallback
   installs the wallpaper as the root background.
-- **Window manager**: reparenting frames with Material chrome, drag-move/
-  resize from the title strip, borders and Super+drag anywhere, double-click
-  maximize, master/stack tiling per workspace, 6 named workspaces, ICCCM
+- **Window manager**: reparenting frames with shell-owned Material chrome
+  and Mac-style close/minimize/maximize controls, drag-move/resize from the
+  title strip, borders and Super+drag anywhere, double-click maximize,
+  master/stack tiling per workspace, 6 named workspaces, ICCCM
   (WM_DELETE/WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH (_NET_SUPPORTED,
-  client lists, active window, desktop switching, fullscreen/maximize state,
-  MOTIF no-decor).  Every application window is **decorated by default**:
-  external apps get the same Material card as anything else.
+  client lists, active window, desktop switching, fullscreen/maximize state).
+  Every non-dock application window is **decorated by the shell**, regardless
+  of client decoration hints.
 - **Panel**: a thin bar that owns the window and the glass background,
   while every piece of content lives in its own **applet** under
   `Applets/` — logo/launcher button, workspace pills (click to switch),
@@ -126,6 +129,10 @@ GalaxyShell reads INI-style config from the XDG locations —
   `x-terminal-emulator -e`.
 - **OSD**: fade-in/out notification bubbles (bottom right), workspace pill
   with dot indicator, alt-tab pill, full-date clock popup.
+- **Reusable components**: `Components/` provides themed filled, tonal,
+  outlined and text buttons, single-choice selects, and editable comboboxes.
+  Controls draw into a caller-owned X window; callers route local pointer
+  coordinates and combobox key events through the component handlers.
 
 ## Key bindings (Super = Mod4)
 
@@ -166,11 +173,11 @@ stay managed.
 ## Known limitations
 
 - Single monitor, fixed screen size at startup (no RandR handling yet).
-- The compositor repaints the full scene at 15 fps; client updates appear on
+- The compositor repaints the full scene at up to 60 fps; client updates appear on
   the next frame.  Blur, rounded corners and the minimize genie apply in
   composited mode only (the software fallback renders square, unblurred
   surfaces and minimizes without animation).
-- SVG icons are recognized by the lookup but cannot be rasterized in-process;
-  PNG/XPM icons (what hicolor themes ship) are used.  NumLock/ScrollLock
+- SVG rasterization uses the optional GdkPixbuf runtime and installed SVG
+  loader.  NumLock/ScrollLock
   modifiers are not masked in key grabs.
 - `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH.

@@ -36,7 +36,6 @@ Atom a_net_wm_allowed_actions, a_net_wm_action_move, a_net_wm_action_resize;
 Atom a_net_wm_action_close, a_net_wm_action_fullscreen, a_net_wm_action_maximize;
 Atom a_net_wm_icon;
 Atom a_net_workarea;
-Atom a_motif_wm_hints;
 
 /* supported — the atom list published as _NET_SUPPORTED (what a pager
  * may rely on us understanding).  Sized for every atom we register. */
@@ -68,7 +67,7 @@ static void set_atoms(void)
         "_NET_WM_ALLOWED_ACTIONS", "_NET_WM_ACTION_MOVE",
         "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_CLOSE",
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
-        "_NET_WORKAREA", "_NET_WM_ICON", "_MOTIF_WM_HINTS",
+        "_NET_WORKAREA", "_NET_WM_ICON",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
     };
     enum { N = sizeof names / sizeof names[0] };
@@ -116,7 +115,6 @@ static void set_atoms(void)
     a_net_wm_action_maximize = atoms[i++];
     a_net_workarea        = atoms[i++];
     a_net_wm_icon         = atoms[i++];
-    a_motif_wm_hints      = atoms[i++];
 }
 
 /*
@@ -282,32 +280,6 @@ void icccm_set_state(Client *c, int state)
     long data[2] = { state, None };            /* { state, icon window } */
     XChangeProperty(dpy, c->win, a_wm_state, a_wm_state, 32,
                     PropModeReplace, (unsigned char *)data, 2);
-}
-
-/*
- * ewmh_no_decor_hint() — did the app request "no frame chrome" via
- * _MOTIF_WM_HINTS?  The decorations field (bit 1 of the flags) being
- * explicitly 0 means the window draws all of its own borders.
- */
-bool ewmh_no_decor_hint(Window w)
-{
-    Atom type;
-    int fmt;
-    unsigned long nitems, bytes;
-    unsigned char *data = nullptr;
-    bool no = false;
-    if (XGetWindowProperty(dpy, w, a_motif_wm_hints, 0, 5, False,
-                            a_motif_wm_hints, &type, &fmt, &nitems, &bytes,
-                            &data) == Success && data) {
-        if (type == a_motif_wm_hints && nitems >= 3) {
-            unsigned long *hints = (unsigned long *)data;
-            const unsigned long MWM_HINTS_DECORATIONS = 1 << 1;
-            if ((hints[0] & MWM_HINTS_DECORATIONS) && hints[2] == 0)
-                no = true;                     /* decorations := 0 */
-        }
-        XFree(data);
-    }
-    return no;
 }
 
 /*

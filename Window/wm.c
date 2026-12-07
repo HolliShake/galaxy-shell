@@ -271,7 +271,6 @@ void wm_manage(Window w)
     c->win  = w;
     c->ws   = ws_current;                     /* born on the visible desktop */
     c->dock = ewmh_is_dock(w);
-    c->no_decor = c->dock || ewmh_no_decor_hint(w);
 
     client_name(c);
 
@@ -307,7 +306,8 @@ void wm_manage(Window w)
     }
 
     /* listen for the client's own lifecycle and title changes */
-    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask | EnterWindowMask);
+    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask |
+                          EnterWindowMask | ButtonPressMask);
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */
@@ -1118,8 +1118,25 @@ void wm_dispatch(XEvent *e)
             break;
         }
         Client *fc = wm_find_frame(ev->window);
-        if (fc)                                /* title bar / border action */
+        if (fc) {                              /* title bar / border action */
             frame_pointer_press(fc, ev);
+            break;
+        }
+        Client *c = wm_find_client(ev->window);
+        if (c && (ev->button == Button1 || ev->button == Button3)) {
+            int fx = ev->x + c->offx;
+            int fy = ev->y + c->offy;
+            bool near_edge = fx < GALAXY_RESIZE_EDGE ||
+                fx >= c->w - GALAXY_RESIZE_EDGE ||
+                fy >= c->h - GALAXY_RESIZE_EDGE;
+            if (near_edge) {
+                XButtonEvent frame_event = *ev;
+                frame_event.window = c->frame;
+                frame_event.x = fx;
+                frame_event.y = fy;
+                frame_pointer_press(c, &frame_event);
+            }
+        }
         break;
     }
 

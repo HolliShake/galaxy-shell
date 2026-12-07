@@ -1,13 +1,12 @@
 /*
  * compositor.c — GalaxyShell's compositor (Compositor/).
  *
- * Loads libXcomposite at runtime via dlopen (no dev headers needed),
+ * Loads libXcomposite and libXfixes at runtime (no dev headers needed),
  * redirects all root subwindows to MANUAL mode and repaints the whole
- * scene itself: animated galaxy wallpaper (wallpaper.c), soft shadows
- * under every window and alpha fade-ins.  When the COMPOSITE extension
- * is missing (or GALAXY_NO_COMPOSITE=1) the shell falls back to
- * classic server-side rendering: the wallpaper is installed as the
- * root background pixmap and windows draw themselves.
+ * scene itself: animated galaxy wallpaper (wallpaper.c), soft shadows,
+ * alpha fade-ins and the cursor.  When the COMPOSITE extension is
+ * missing (or GALAXY_NO_COMPOSITE=1) the shell falls back to classic
+ * server-side rendering.
  *
  * The compositor repaints at the shell's animation rate (see main.c);
  * named-window pixmaps alias the server-side window buffers, so client
@@ -31,6 +30,18 @@ typedef Pixmap (*FN_NameWindowPixmap)(Display *, Window);
 static FN_RedirectSubwindows   f_redirect_subwindows;
 static FN_UnredirectSubwindows f_unredirect_subwindows;
 static FN_NameWindowPixmap     f_name_window_pixmap;
+
+typedef struct {
+    short x, y;
+    unsigned short width, height, xhot, yhot;
+    unsigned long cursor_serial;
+    unsigned long *pixels;
+} CursorImage;
+typedef CursorImage *(*FN_GetCursorImage)(Display *);
+static FN_GetCursorImage f_get_cursor_image;
+static Picture cursor_pic = None;
+static unsigned long cursor_serial;
+static bool cursor_serial_valid;
 
 /* ------------------------------------------------------------------ */
 /* Toplevel bookkeeping (direct children of the root window)            */
@@ -58,7 +69,9 @@ typedef struct Top {
 } Top;
 
 static Top *tops        = nullptr;   /* every tracked toplevel, LIFO list */
-static Picture root_pic = None;      /* the root as a render destination  */
+static Pixmap scene_pm = None;       /* offscreen backing for one frame   */
+static Picture root_pic = None;      /* completed scene, rendered offscreen */
+static Picture screen_pic = None;   /* visible root window                */
 static Picture shadow_pic = None;    /* pre-rendered radial shadow        */
 static Pixmap  shadow_pm  = None;    /* backing pixmap of shadow_pic       */
 
@@ -133,10 +146,12 @@ static void top_destroy(Window w)
 /* Frame rate / animation                                               */
 /* ------------------------------------------------------------------ */
 
-/* The animation frame rate; 15 fps is plenty for drifting auroras and
- * gentle fade-ins while keeping the software path cheap. */
-#define GALAXY_FPS 15
+/* Keep scene animation and pointer movement close to display refresh. */
+#define GALAXY_FPS 60
 #define GALAXY_FRAME_MS (1000 / GALAXY_FPS)
+#define FADE_SECONDS 0.20
+#define FADE_REMAINDER 0.02
+static double fade_step;
 
 /*
  * compositor_frame_ms() — the frame interval main.c schedules around.
@@ -182,10 +197,9 @@ static void pre_scan_existing(void)
 }
 
 /*
- * make_shadow() — pre-render the soft radial shadow once into a
- * 256x256 scratch pixmap: black center (soft, alpha 0x9c9c) fading to
- * fully transparent at the rim.  Windows then stamp this texture under
- * themselves stretched to (size + margins).
+ * make_shadow() — pre-render a soft radial shadow ring into a 256x256
+ * scratch pixmap. Its transparent center keeps the shadow from tinting
+ * translucent window surfaces when the texture is scaled to the frame.
  */
 static Picture make_shadow(void)
 {
@@ -198,12 +212,19 @@ static Picture make_shadow(void)
         .inner  = { XDoubleToFixed(128), XDoubleToFixed(128), XDoubleToFixed(4) },
         .outer  = { XDoubleToFixed(128), XDoubleToFixed(128), XDoubleToFixed(126) },
     };
-    XFixed stops[2] = { XDoubleToFixed(0.0), XDoubleToFixed(1.0) };
-    XRenderColor colors[2] = {
-        { 0x0000, 0x0000, 0x0000, 0x9c9c },   /* soft black center  */
-        { 0x0000, 0x0000, 0x0000, 0x0000 },   /* fully faded edge   */
+    XFixed stops[5] = {
+        XDoubleToFixed(0.0), XDoubleToFixed(0.86),
+        XDoubleToFixed(0.90), XDoubleToFixed(0.97),
+        XDoubleToFixed(1.0),
     };
-    Picture src = XRenderCreateRadialGradient(dpy, &grad, stops, colors, 2);
+    XRenderColor colors[5] = {
+        { 0x0000, 0x0000, 0x0000, 0x0000 },   /* clear under the window */
+        { 0x0000, 0x0000, 0x0000, 0x0000 },
+        { 0x0000, 0x0000, 0x0000, 0x5800 },   /* soft shadow band      */
+        { 0x0000, 0x0000, 0x0000, 0x5800 },
+        { 0x0000, 0x0000, 0x0000, 0x0000 },   /* fade beyond the edge  */
+    };
+    Picture src = XRenderCreateRadialGradient(dpy, &grad, stops, colors, 5);
     if (src) {
         XRenderComposite(dpy, PictOpSrc, src, None, dst, 0, 0, 0, 0, 0, 0, 256, 256);
         XRenderFreePicture(dpy, src);
@@ -216,12 +237,10 @@ static Picture make_shadow(void)
  *
  * Steps: check the Composite extension exists on this server; dlopen
  * libXcomposite and resolve the entry points; redirect all root
- * subwindows to MANUAL; create the root render picture with
- * IncludeInferiors (without it, every draw would be clipped by the
- * very windows we are compositing — same trick xcompmgr uses).  Only
- * then is g_composite true and the shadow + pre-existing windows set
- * up.  Any failure leaves the software path: the wallpaper becomes
- * the root background and windows render themselves.
+ * subwindows to MANUAL; create an offscreen scene picture and a root
+ * picture with IncludeInferiors for the final copy.  Rendering into the
+ * scene first prevents partially painted frames from reaching the
+ * display.  Any failure leaves the software path.
  */
 void compositor_init(bool force_off)
 {
@@ -239,22 +258,44 @@ void compositor_init(bool force_off)
                     f_redirect_subwindows(dpy, root, COMPOSITE_REDIRECT_MANUAL);
                     XRenderPictFormat *fmt =
                         XRenderFindVisualFormat(dpy, DefaultVisual(dpy, nscreen));
-                    if (fmt)
-                        root_pic = XRenderCreatePicture(dpy, root, fmt, 0, nullptr);
-                    if (root_pic) {
-                        /* The scene is painted through a window-backed
-                         * picture; without IncludeInferiors every draw
-                         * would be clipped by the very windows we are
-                         * compositing.  (This is what xcompmgr does too.) */
+                    if (fmt) {
+                        screen_pic = XRenderCreatePicture(dpy, root, fmt, 0, nullptr);
+                        scene_pm = XCreatePixmap(dpy, root, (unsigned)sw,
+                                                 (unsigned)sh,
+                                                 (unsigned)DefaultDepth(dpy, nscreen));
+                        if (scene_pm)
+                            root_pic = XRenderCreatePicture(dpy, scene_pm, fmt, 0, nullptr);
+                    }
+                    if (root_pic && screen_pic) {
+                        /* IncludeInferiors lets the final copy reach pixels
+                         * beneath redirected root children. */
                         XRenderPictureAttributes pa;
                         pa.subwindow_mode = IncludeInferiors;
-                        XRenderChangePicture(dpy, root_pic, CPSubwindowMode, &pa);
+                        XRenderChangePicture(dpy, screen_pic, CPSubwindowMode, &pa);
                         g_composite = true;
                         shadow_pic = make_shadow();
                         pre_scan_existing();
+                        void *fixes = dlopen("libXfixes.so.3",
+                                             RTLD_LAZY | RTLD_GLOBAL);
+                        if (fixes && XQueryExtension(dpy, "XFIXES",
+                                                     &op, &evb, &errb)) {
+                            f_get_cursor_image =
+                                (FN_GetCursorImage)dlsym(fixes, "XFixesGetCursorImage");
+                        }
+                        if (!f_get_cursor_image)
+                            fprintf(stderr, GALAXY_NAME
+                                    ": XFixes cursor image unavailable; "
+                                      "software cursors may be hidden\n");
                     } else {
-                        fprintf(stderr, GALAXY_NAME ": root picture failed, "
+                        fprintf(stderr, GALAXY_NAME ": scene picture failed, "
                                         "falling back to server rendering\n");
+                        if (root_pic) XRenderFreePicture(dpy, root_pic);
+                        if (screen_pic) XRenderFreePicture(dpy, screen_pic);
+                        if (scene_pm) XFreePixmap(dpy, scene_pm);
+                        root_pic = screen_pic = None;
+                        scene_pm = None;
+                        if (f_unredirect_subwindows)
+                            f_unredirect_subwindows(dpy, root);
                     }
                 }
             }
@@ -285,6 +326,12 @@ void compositor_shutdown(void)
         XRenderFreePicture(dpy, shadow_pic);
     if (root_pic)
         XRenderFreePicture(dpy, root_pic);
+    if (cursor_pic)
+        XRenderFreePicture(dpy, cursor_pic);
+    if (screen_pic)
+        XRenderFreePicture(dpy, screen_pic);
+    if (scene_pm)
+        XFreePixmap(dpy, scene_pm);
     if (f_unredirect_subwindows)
         f_unredirect_subwindows(dpy, root);
     while (tops) {                        /* drain the tracking list */
@@ -293,7 +340,8 @@ void compositor_shutdown(void)
         top_release_buffers(t);
         free(t);
     }
-    shadow_pic = root_pic = None;
+    shadow_pic = root_pic = screen_pic = cursor_pic = None;
+    scene_pm = None;
     g_composite = false;
 }
 
@@ -315,8 +363,7 @@ void compositor_track_create(Window w, bool override_redirect)
 
 /*
  * compositor_track_map() — a toplevel mapped: mark it visible and
- * start its fade-in (every map fades in over ~200 ms — 15 fps with
- * the 0.24 convergence step in draw_top).
+ * start its fade-in (every map fades in over ~200 ms).
  */
 void compositor_track_map(Window w)
 {
@@ -351,15 +398,19 @@ void compositor_track_destroy(Window w)
 }
 
 /*
- * compositor_track_geometry() — a toplevel resized/moved enough to
- * invalidate its named pixmap: drop the buffers so the next paint
- * re-names them at the new size.
+ * compositor_track_geometry() — invalidate a toplevel's named pixmap
+ * after a resize. Position-only ConfigureNotify events keep the current
+ * pixmap; recreating it during a move stalls the compositor needlessly.
  */
 void compositor_track_geometry(Window w)
 {
     Top *t = top_find(w);
-    if (t)
-        top_release_buffers(t);  /* size changed: refetch on next paint */
+    if (!t || !t->pic)
+        return;
+    XWindowAttributes wa;
+    if (XGetWindowAttributes(dpy, w, &wa) &&
+            (t->wd != wa.width || t->ht != wa.height))
+        top_release_buffers(t);
 }
 
 /*
@@ -436,16 +487,42 @@ static void blur_region(int x, int y, int w, int h)
     if (!tmp)
         return;
 
+    XTransform identity = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XTransform downscale = {{
+        { XDoubleToFixed((double)w / tw), 0, XDoubleToFixed(x) },
+        { 0, XDoubleToFixed((double)h / th), XDoubleToFixed(y) },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XTransform upscale = {{
+        { XDoubleToFixed((double)tw / w), 0, 0 },
+        { 0, XDoubleToFixed((double)th / h), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    /* Keep filter taps beyond either image edge from introducing dark seams. */
+    XRenderPictureAttributes pa = { .repeat = RepeatPad };
+    XRenderChangePicture(dpy, root_pic, CPRepeat, &pa);
+    XRenderChangePicture(dpy, tmp, CPRepeat, &pa);
     for (int i = 0; i < passes; i++) {       /* down, then back up     */
         XRenderSetPictureFilter(dpy, root_pic, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, root_pic, &downscale);
         XRenderComposite(dpy, PictOpSrc, root_pic, None, tmp,
-                         x, y, 0, 0, 0, 0, (unsigned)tw, (unsigned)th);
+                         0, 0, 0, 0, 0, 0, (unsigned)tw, (unsigned)th);
+        XRenderSetPictureTransform(dpy, root_pic, &identity);
         XRenderSetPictureFilter(dpy, root_pic, FilterNearest, nullptr, 0);
         XRenderSetPictureFilter(dpy, tmp, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, tmp, &upscale);
         XRenderComposite(dpy, PictOpSrc, tmp, None, root_pic,
                          0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
+        XRenderSetPictureTransform(dpy, tmp, &identity);
         XRenderSetPictureFilter(dpy, tmp, FilterNearest, nullptr, 0);
     }
+    pa.repeat = RepeatNone;
+    XRenderChangePicture(dpy, root_pic, CPRepeat, &pa);
+    XRenderChangePicture(dpy, tmp, CPRepeat, &pa);
     XRenderFreePicture(dpy, tmp);
 }
 
@@ -713,7 +790,7 @@ static void draw_top(Top *t)
     }
 
     /* advance the fade curve */
-    t->alpha += (t->target - t->alpha) * 0.24;
+    t->alpha += (t->target - t->alpha) * fade_step;
     if (fabs(t->target - t->alpha) < 0.02)
         t->alpha = t->target;
 
@@ -731,8 +808,24 @@ static void draw_top(Top *t)
 
     if (want_shadow(t, x, y, w, h)) {
         int m = 34;                            /* shadow margin */
+        unsigned shadow_w = (unsigned)(w + 2 * m);
+        unsigned shadow_h = (unsigned)(h + 2 * m);
+        XTransform identity = {{
+            { XDoubleToFixed(1), 0, 0 },
+            { 0, XDoubleToFixed(1), 0 },
+            { 0, 0, XDoubleToFixed(1) },
+        }};
+        XTransform scale = {{
+            { XDoubleToFixed(256.0 / shadow_w), 0, 0 },
+            { 0, XDoubleToFixed(256.0 / shadow_h), 0 },
+            { 0, 0, XDoubleToFixed(1) },
+        }};
+        XRenderSetPictureFilter(dpy, shadow_pic, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, shadow_pic, &scale);
         XRenderComposite(dpy, PictOpOver, shadow_pic, None, root_pic,
-                          0, 0, 0, 0, x - m + 6, y - m + 10, w + 2 * m, h + 2 * m);
+                          0, 0, 0, 0, x - m + 6, y - m + 10, shadow_w, shadow_h);
+        XRenderSetPictureTransform(dpy, shadow_pic, &identity);
+        XRenderSetPictureFilter(dpy, shadow_pic, FilterNearest, nullptr, 0);
     }
 
     if (t->alpha >= 0.999) {
@@ -762,6 +855,83 @@ static void draw_top(Top *t)
 }
 
 /*
+ * cursor_picture_create() — upload an XFixes cursor image as an ARGB
+ * picture so it can be drawn above the completed scene.
+ */
+static Picture cursor_picture_create(const CursorImage *image)
+{
+    if (!g_argb_visual || !image->pixels || !image->width || !image->height)
+        return None;
+    size_t count = (size_t)image->width * image->height;
+    if (count > SIZE_MAX / sizeof(uint32_t))
+        return None;
+
+    uint32_t *pixels = xmalloc(count * sizeof *pixels);
+    for (size_t i = 0; i < count; i++)
+        pixels[i] = (uint32_t)image->pixels[i];
+
+    XImage *ximage = XCreateImage(dpy, g_argb_visual, 32, ZPixmap, 0,
+                                  (char *)pixels, image->width, image->height,
+                                  32, 0);
+    if (!ximage) {
+        free(pixels);
+        fprintf(stderr, GALAXY_NAME ": could not create cursor image\n");
+        return None;
+    }
+
+    Pixmap pm = XCreatePixmap(dpy, root, image->width, image->height, 32);
+    if (!pm) {
+        XDestroyImage(ximage);
+        fprintf(stderr, GALAXY_NAME ": could not allocate cursor pixmap\n");
+        return None;
+    }
+    GC gc = XCreateGC(dpy, pm, 0, nullptr);
+    if (!gc) {
+        XFreePixmap(dpy, pm);
+        XDestroyImage(ximage);
+        fprintf(stderr, GALAXY_NAME ": could not create cursor graphics context\n");
+        return None;
+    }
+    XPutImage(dpy, pm, gc, ximage, 0, 0, 0, 0,
+              image->width, image->height);
+    XFreeGC(dpy, gc);
+    XDestroyImage(ximage);
+
+    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    Picture pic = fmt ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
+    XFreePixmap(dpy, pm);
+    return pic;
+}
+
+/*
+ * draw_cursor() — paint the current pointer image over the scene. The
+ * XFixes snapshot also supplies its current root-relative position.
+ */
+static void draw_cursor(void)
+{
+    if (!f_get_cursor_image)
+        return;
+    CursorImage *image = f_get_cursor_image(dpy);
+    if (!image)
+        return;
+
+    if (!cursor_serial_valid || cursor_serial != image->cursor_serial) {
+        Picture next = cursor_picture_create(image);
+        if (cursor_pic)
+            XRenderFreePicture(dpy, cursor_pic);
+        cursor_pic = next;
+        cursor_serial = image->cursor_serial;
+        cursor_serial_valid = true;
+    }
+    if (cursor_pic) {
+        XRenderComposite(dpy, PictOpOver, cursor_pic, None, root_pic,
+                         0, 0, 0, 0, image->x - image->xhot,
+                         image->y - image->yhot, image->width, image->height);
+    }
+    XFree(image);
+}
+
+/*
  * compositor_paint() — one full scene repaint (called from main.c at
  * the frame rate).
  *
@@ -769,17 +939,21 @@ static void draw_top(Top *t)
  * every current toplevel in stacking order (XQueryTree returns
  * bottom-to-top, so later children land on top).  Afterwards, Tops
  * that did not appear in the tree this frame are forgotten — they
- * left the root.  The final XSync commits the frame: some servers
- * (Xvfb notably) only make the last render requests of a burst durable
- * once the connection is synchronized, and without it the final
- * window composited in a pass can vanish from the root when the next
- * burst starts.  One round trip per frame is cheap (15/s) and makes
- * rendering stable.
+ * left the root.  The frame is flushed without a round trip, keeping
+ * the animation loop from blocking on the X server.
  */
 void compositor_paint(double t)
 {
-    if (!g_composite || !root_pic)
+    if (!g_composite || !root_pic || !screen_pic)
         return;
+
+    static double previous_paint;
+    double elapsed = previous_paint > 0.0
+        ? t - previous_paint : (double)GALAXY_FRAME_MS / 1000.0;
+    previous_paint = t;
+    if (elapsed < 0.0)
+        elapsed = 0.0;
+    fade_step = 1.0 - pow(FADE_REMAINDER, elapsed / FADE_SECONDS);
 
     Window rret, pret, *children;
     unsigned n;
@@ -797,6 +971,10 @@ void compositor_paint(double t)
     }
     XFree(children);
 
+    draw_cursor();
+    XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
+                     0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
+
     /* forget windows that left the tree */
     Top **pp = &tops;
     while (*pp) {
@@ -811,10 +989,8 @@ void compositor_paint(double t)
         }
     }
 
-    /* Commit the frame.  Some servers (Xvfb in particular) only make the
-     * last render requests of a burst durable once the connection has
-     * been synchronized; without this, the final window composited in a
-     * pass can vanish from the root when the next burst starts.  One
-     * round trip per frame is cheap (15/s) and makes rendering stable. */
-    XSync(dpy, False);
+    /* Submit the frame without waiting on a server round trip. Requests
+     * on this connection are ordered, and blocking here adds latency to
+     * every animation and pointer update. */
+    XFlush(dpy);
 }

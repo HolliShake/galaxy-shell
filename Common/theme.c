@@ -521,7 +521,7 @@ static void rounded_shape(Window w, XRenderColor c, int x, int y, int wd, int ht
         r = wd / 2;
     if (r * 2 > ht)
         r = ht / 2;
-    if (r < 1 || wd - 2 * r <= 0 || ht - 2 * r <= 0) {
+    if (r < 1 || wd - 2 * r < 0 || ht - 2 * r < 0) {
         win_fill(w, c, x, y, wd, ht);         /* too small: plain fill */
         return;
     }
@@ -530,10 +530,12 @@ static void rounded_shape(Window w, XRenderColor c, int x, int y, int wd, int ht
     if (!p)
         return;
 
-    win_fill(w, c, x + r, y, wd - 2 * r, ht);       /* vertical band   */
-    win_fill(w, c, x, y + r, wd, ht - 2 * r);       /* horizontal band */
+    if (wd - 2 * r > 0)
+        win_fill(w, c, x + r, y, wd - 2 * r, ht);   /* vertical band   */
+    if (ht - 2 * r > 0)
+        win_fill(w, c, x, y + r, wd, ht - 2 * r);   /* horizontal band */
 
-    enum { SEG = 8 };                        /* triangles per corner */
+    enum { SEG = 32 };                       /* smoother quarter-disc edges */
     XTriangle tris[4 * SEG];
     int n = 0;
     const double corners[4][4] = {

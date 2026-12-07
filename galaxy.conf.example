@@ -31,7 +31,7 @@ blur = true
 blur_strength = 12
 # Window border (corner) radius in pixels, 0..24.  Rounded corners
 # need the composited mode; the fallback renders square windows.
-corner_radius = 12
+corner_radius = 16
 
 [icons]
 # Icon theme name per the Icon Theme Specification (e.g. hicolor,

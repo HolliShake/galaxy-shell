@@ -53,9 +53,7 @@ void panel_init(void)
 /*
  * panel_update() — repaint the whole panel.
  *
- * 1. paints the glass background: translucent panel fill, the aurora
- *    hairline (cyan→violet) along the bottom edge and a subtle 1 px
- *    top highlight;
+ * 1. paints the glass background and a subtle 1 px top highlight;
  * 2. walks the applet registry in order, threading a left-to-right
  *    cursor through every draw hook (each applet returns the cursor
  *    where the next one starts).
@@ -70,8 +68,6 @@ void panel_update(void)
     /* panel glass background: translucent surfaceContainer so the
      * blurred backdrop shows through (frosted Material glass) */
     win_fill(w, pal_alpha(PAL_PANEL, 0xd8), 0, 0, sw, H);
-    /* aurora hairline under the bar */
-    win_grad(w, 0, H - 2, sw, 2, pal(PAL_CYAN), pal(PAL_VIOLET), true);
     /* faint top edge highlight (onSurface at ~8%) */
     win_fill(w, pal_alpha(PAL_TEXT, 0x14), 0, 0, sw, 1);
 

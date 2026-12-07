@@ -116,8 +116,14 @@ static void parse_desktop_file(const char *path)
             sscanf(line + 12, "%95[^\n]", a.generic);
         else if (!a.exec[0] && strncmp(line, "Exec=", 5) == 0)
             sscanf(line + 5, "%383[^\n]", a.exec);
-        else if (!a.icon[0] && strncmp(line, "Icon=", 5) == 0)
+        else if (!a.icon[0] && strncmp(line, "Icon=", 5) == 0) {
             sscanf(line + 5, "%127[^\n]", a.icon);
+            size_t icon_len = strlen(a.icon);
+            while (icon_len && (a.icon[icon_len - 1] == '\r' ||
+                                a.icon[icon_len - 1] == ' ' ||
+                                a.icon[icon_len - 1] == '\t'))
+                a.icon[--icon_len] = '\0';
+        }
         else if (strncmp(line, "NoDisplay=", 10) == 0)
             no_display = (strncmp(line + 10, "true", 4) == 0);
         else if (strncmp(line, "Hidden=", 7) == 0)
@@ -526,7 +532,7 @@ void launcher_dialog_rect(int *x, int *y, int *w, int *h)
 
 /*
  * launcher_paint() — draw the whole overlay: the dark scrim, the
- * rounded dialog with its aurora hairline, the header (prompt glyph,
+ * rounded dialog, the header (prompt glyph,
  * query text and a caret), the visible result rows (or the "no
  * matches" hint), and the footer with key hints and the match count.
  */
@@ -537,16 +543,15 @@ void launcher_paint(void)
     Window w = lwin;
 
     /* scrim: the background tone at ~37% — frosted under the blur */
-    win_fill(w, pal_alpha(PAL_BG, 0x96), 0, 0, sw, sh);
+    win_fill(w, pal_alpha(PAL_BG, 0x60), 0, 0, sw, sh);
 
     /* dialog geometry (the single source: launcher_dialog_rect) */
     int X, Y, W, bh;
     launcher_dialog_rect(&X, &Y, &W, &bh);
 
-    /* box: surfaceContainerHigh glass with a primary outline */
-    win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xf2), pal_alpha(PAL_CYAN, 0xb4),
+    /* box: surfaceContainerHigh glass with a subtle outline */
+    win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xd0), pal_alpha(PAL_FRAME, 0x80),
                 X, Y, W, bh, 16);
-    win_grad(w, X, Y + bh - 2, W, 2, pal(PAL_CYAN), pal(PAL_VIOLET), true);
 
     /* header: prompt + query + caret */
     XftFont *qf = font_get(FONT_LAUNCH_QUERY);

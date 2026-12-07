@@ -261,7 +261,6 @@ void taskbar_update(void)
 
     /* the frosted glass background */
     win_fill(w, pal_alpha(PAL_PANEL, 0xd8), 0, 0, sw, H);
-    win_grad(w, 0, 0, sw, 2, pal(PAL_VIOLET), pal(PAL_CYAN), true);
     win_fill(w, pal_alpha(PAL_TEXT, 0x14), 0, H - 1, sw, 1);
 
     /* the window list of the current workspace, MRU order */
