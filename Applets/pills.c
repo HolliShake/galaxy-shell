@@ -30,7 +30,7 @@ static int s_hit_ws = -1;
  */
 int applet_pills_draw(Window w, int x)
 {
-    int H = GALAXY_PANEL_H;                  /* panel height, for centering */
+    int H = panel_height();                  /* panel height, for centering */
 
     for (int i = 0; i < GALAXY_WS_COUNT; i++) {
         bool active = (i == ws_current);     /* is this the visible workspace? */

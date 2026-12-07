@@ -295,7 +295,7 @@ static void show_pill(const char *title, const char *marker, unsigned life_ms)
     if (pill->wd < 300) pill->wd = 300;
     pill->ht = 86;
     pill->x = sw / 2 - pill->wd / 2;
-    pill->y = GALAXY_PANEL_H + 48;
+    pill->y = panel_height() + 48;
     pill->t_die = now_ms() + life_ms;
     pill->dying = false;
 
@@ -351,6 +351,19 @@ void osd_alt_tab_clear(void)
 /* ------------------------------------------------------------------ */
 /* Timers (called from the main loop)                                   */
 /* ------------------------------------------------------------------ */
+
+/*
+ * osd_shutdown() — destroy every live bubble and the pill at exit so
+ * no OSD allocation survives the process.
+ */
+void osd_shutdown(void)
+{
+    for (int i = 0; i < OSD_MAX_MSGS; i++)
+        if (msgs[i])
+            osd_destroy(&msgs[i]);
+    if (pill)
+        osd_destroy(&pill);
+}
 
 /*
  * osd_tick() — run the OSD clocks once per loop iteration:

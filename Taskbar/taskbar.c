@@ -50,9 +50,12 @@ static bool tb_hidden;
 static int taskbar_icon_size(void)
 {
     static int size = 0;
-    if (!size)
+    static unsigned gen = 0;
+    if (!size || gen != config_generation()) {
         size = cfg_int("taskbar.icon_size", DEFAULT_CONFIG_TASKBAR_ICON_SIZE,
                        TB_ICON_MIN, TB_ICON_MAX);
+        gen = config_generation();
+    }
     return size;
 }
 
@@ -473,7 +476,6 @@ void taskbar_tick(void)
     if (elapsed > 100)
         elapsed = 100;
 
-    double icon_step = 1.0 - exp(-(double)elapsed / 55.0);
     bool redraw_icons = false;
     for (int i = 0; i < s_btn_n; i++) {
         double delta = s_btn[i].target_scale - s_btn[i].scale;
@@ -481,7 +483,8 @@ void taskbar_tick(void)
             s_btn[i].scale = s_btn[i].target_scale;
             continue;
         }
-        double next = s_btn[i].scale + delta * icon_step;
+        double next = anim_exp_approach(s_btn[i].scale, s_btn[i].target_scale,
+                                        55.0, elapsed);
         if (fabs(s_btn[i].target_scale - next) < 0.003)
             next = s_btn[i].target_scale;
         if (fabs(next - s_btn[i].scale) > 0.001)
@@ -527,8 +530,7 @@ void taskbar_tick(void)
     }
 
     double target = show ? 0.0 : (double)taskbar_height();
-    double step = 1.0 - exp(-(double)elapsed / 75.0);
-    tb_slide += (target - tb_slide) * step;
+    tb_slide = anim_exp_approach(tb_slide, target, 75.0, elapsed);
     if (fabs(target - tb_slide) < 0.5)
         tb_slide = target;
 

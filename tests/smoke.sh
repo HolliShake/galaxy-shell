@@ -15,6 +15,9 @@
 #   08-taskbar             the XFCE-style dock with icon buttons
 #   09-minimize            the minimize genie caught mid-warp — the
 #                          iconic count is asserted after it lands
+#   10-settings            the Settings GUI opened by galaxy-settings
+#                          (the standalone .desktop-launched opener) —
+#                          asserted: the dialog must actually paint
 #   07-fallback            the whole shell in software (no-compositor)
 #                          mode
 #
@@ -126,6 +129,37 @@ sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1200 18
 sleep 0.5                                 # the bubble fades in
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/06-osd.ppm"
+
+# --- settings GUI (opened by the standalone galaxy-settings app) -------
+# The .desktop entry runs tools/galaxy-settings, which asks the shell
+# over the _GALAXY_COMMAND root ClientMessage to open the dialog (the
+# same window Super+S toggles).  Asserted: the frame with the dialog
+# must differ substantially from the frame without it; Esc closes it.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.set-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-settings"
+rc=$?
+sleep 0.6                                 # the dialog paints
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/10-settings.ppm"
+if [ "$rc" = "0" ] && python3 - "$ART/.set-before.ppm" "$ART/10-settings.ppm" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+w, h = a.size
+box = (w // 4, h // 4, 3 * w // 4, 3 * h // 4)   # center: dialog region
+pa = a.crop(box).tobytes()
+pb = b.crop(box).tobytes()
+diff = sum(abs(x - y) for x, y in zip(pa, pb)) / len(pa)
+sys.exit(0 if diff > 3.0 else 1)          # >3/255 mean abs change = dialog
+PY
+then
+    echo "settings GUI:     OK (galaxy-settings opened the dialog)"
+else
+    echo "settings GUI:     FAILED (galaxy-settings rc=$rc, dialog not visible)"
+fi
+rm -f "$ART/.set-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --esc
+sleep 0.3
 
 # --- taskbar + the Compiz-style minimize genie ------------------------
 # 08: the dock at the bottom — one icon button per window of the

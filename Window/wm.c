@@ -25,6 +25,63 @@ static int  s_alttab_idx = 0;           /* which candidate is highlighted */
 static Client *s_alttab_c = nullptr;   /* that candidate's client        */
 
 /* ------------------------------------------------------------------ */
+/* Silently-dead client recovery                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Sometimes a client's window is destroyed without the WM ever
+ * receiving an UnmapNotify or DestroyNotify for it (seen in the
+ * wild with Tk applications).  The WM then keeps a Client for a
+ * window that no longer exists: it stays in _NET_CLIENT_LIST, its
+ * frame never goes away and every later touch of the window raises
+ * BadWindow.  As defense in depth, the X error handler reports every
+ * BadWindow to the WM (wm_report_dead_window); the ids queue up here
+ * and the main loop drains the queue with wm_flush_dead_windows(),
+ * unmanaging the clients outside of Xlib's error dispatch where it
+ * is safe to make X calls of our own.
+ */
+#define DEAD_QUEUE_MAX 32
+static Window s_dead_queue[DEAD_QUEUE_MAX];
+static int    s_dead_queue_n = 0;
+
+/*
+ * wm_report_dead_window() — record that X operations failed on <w>
+ * with BadWindow, i.e. <w> has been destroyed behind our back.  Only
+ * ever called from the X error handler: it must stay cheap and free
+ * of X round trips, so it just parks the id in the bounded queue.
+ */
+void wm_report_dead_window(Window w)
+{
+    if (!w || w == root)
+        return;
+    if (s_dead_queue_n >= DEAD_QUEUE_MAX)
+        return;                      /* full: later errors will requeue it */
+    for (int i = 0; i < s_dead_queue_n; i++)
+        if (s_dead_queue[i] == w)
+            return;                  /* already queued */
+    s_dead_queue[s_dead_queue_n++] = w;
+}
+
+/*
+ * wm_flush_dead_windows() — unmanage every queued dead window.
+ * Called from the main loop once per iteration, after the X event
+ * queue has been drained, so the unmanage path (which makes plenty
+ * of X calls of its own) never runs inside the error handler.
+ */
+void wm_flush_dead_windows(void)
+{
+    while (s_dead_queue_n > 0) {
+        Window w = s_dead_queue[--s_dead_queue_n];
+        Client *c = wm_find_client(w);
+        if (!c)
+            continue;                /* already gone */
+        fprintf(stderr, GALAXY_NAME ": client 0x%lx destroyed without "
+                "notification; recovering\n", (unsigned long)w);
+        wm_unmanage(c, true);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* List helpers (g_clients is MRU-ordered)                             */
 /* ------------------------------------------------------------------ */
 
@@ -152,6 +209,7 @@ static const struct { KeySym sym; unsigned mods; } s_keys[] = {
     { XK_Up,      Mod4Mask }, { XK_Down,  Mod4Mask },
     { XK_1, Mod4Mask }, { XK_2, Mod4Mask }, { XK_3, Mod4Mask },
     { XK_4, Mod4Mask }, { XK_5, Mod4Mask }, { XK_6, Mod4Mask },
+    { XK_s,     Mod4Mask },                    /* settings GUI         */
     { XK_1, Mod4Mask | ShiftMask }, { XK_2, Mod4Mask | ShiftMask },
     { XK_3, Mod4Mask | ShiftMask }, { XK_4, Mod4Mask | ShiftMask },
     { XK_5, Mod4Mask | ShiftMask }, { XK_6, Mod4Mask | ShiftMask },
@@ -185,11 +243,24 @@ void wm_init(void)
     }
     s_wm_taken = 1;
 
-    /* keyboard shortcuts */
+    /* keyboard shortcuts.  Every binding is grabbed once per lock-state
+     * variant (Num/Caps/ScrollLock): a passive grab matches the modifier
+     * mask exactly, so a plain Mod4 grab silently stops working the
+     * moment NumLock is on — the classic WM shortcut bug. */
+    static const unsigned lock_mods[] = {
+        0,
+        LockMask,                             /* CapsLock   */
+        Mod2Mask,                             /* NumLock    */
+        Mod5Mask,                             /* ScrollLock */
+        LockMask | Mod2Mask, Mod2Mask | Mod5Mask,
+        LockMask | Mod5Mask, LockMask | Mod2Mask | Mod5Mask,
+    };
     for (size_t i = 0; i < sizeof s_keys / sizeof s_keys[0]; i++) {
         KeyCode kc = XKeysymToKeycode(dpy, s_keys[i].sym);
-        if (kc)                              /* keysym exists on this layout */
-            XGrabKey(dpy, kc, s_keys[i].mods, root, False,
+        if (!kc)                              /* keysym exists on this layout */
+            continue;
+        for (size_t j = 0; j < sizeof lock_mods / sizeof lock_mods[0]; j++)
+            XGrabKey(dpy, kc, s_keys[i].mods | lock_mods[j], root, False,
                      GrabModeAsync, GrabModeAsync);
     }
 
@@ -305,9 +376,18 @@ void wm_manage(Window w)
             XFree(protos);
     }
 
-    /* listen for the client's own lifecycle and title changes */
+    /* Listen for the client's own lifecycle (StructureNotify: unmap/
+     * destroy), title/icon/hint changes (PropertyChange) and pointer
+     * entry (EnterWindow: focus follows the mouse).  ButtonPressMask
+     * is deliberately NOT selected: on some toplevels (observed with
+     * Tk) requesting it fails the whole ChangeWindowAttributes with
+     * BadAccess, leaving the WM with no mask at all — it would then
+     * never see the window's UnmapNotify/DestroyNotify and the dead
+     * client would leak in _NET_CLIENT_LIST forever.  All WM pointer
+     * interaction lives on the frame anyway; clicks inside the client
+     * belong to the application. */
     XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask |
-                          EnterWindowMask | ButtonPressMask);
+                          EnterWindowMask);
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */
@@ -699,8 +779,8 @@ void wm_set_maximized(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;
         c->save_w = c->w; c->save_h = c->h;
         c->maximized = true;
-        frame_set_geometry(c, 0, GALAXY_PANEL_H, sw,
-                           sh - GALAXY_PANEL_H - taskbar_workarea_height());
+        frame_set_geometry(c, 0, panel_height(), sw,
+                           sh - panel_height() - taskbar_workarea_height());
         if (c->ws == ws_current && !c->hidden)
             XRaiseWindow(dpy, c->frame);      /* cover the tiled windows */
     } else {
@@ -877,6 +957,8 @@ static void wm_key(XKeyEvent *e)
 {
     if (launcher_is_open() && launcher_key(e))
         return;                               /* the launcher consumed it */
+    if (settings_is_open() && settings_key(e))
+        return;                               /* the settings GUI ate it */
 
     KeySym sym = XLookupKeysym(e, (e->state & ShiftMask) ? 1 : 0);
     if (!(e->state & Mod4Mask))
@@ -910,6 +992,9 @@ static void wm_key(XKeyEvent *e)
             else
                 wm_minimize(g_focused);
         }
+        break;
+    case XK_s:                                 /* settings GUI */
+        settings_toggle();
         break;
     case XK_t:
         wm_toggle_tiling();
@@ -1097,6 +1182,10 @@ void wm_dispatch(XEvent *e)
             taskbar_click(ev);
             break;
         }
+        if (settings_is_open() && settings_is_window(ev->window)) {
+            settings_button(ev);               /* a settings row/button */
+            break;
+        }
         if (launcher_is_open()) {              /* launcher rows / scrim */
             launcher_button(ev);
             break;
@@ -1204,6 +1293,10 @@ void wm_dispatch(XEvent *e)
         }
         if (w == taskbar_window()) {
             taskbar_update();                  /* repaint the taskbar */
+            break;
+        }
+        if (settings_is_window(w)) {
+            settings_paint();                  /* redraw the dialog */
             break;
         }
         if (launcher_is_open() && launcher_is_window(w)) {

@@ -39,6 +39,18 @@
  * The shell's root grabs pick these up; a 30 ms gap between keys (the
  * caller sleeps) mimics human typing so the launcher animates.
  */
+/*
+ * ignore_xerror() — the --state probe below reads WM_STATE off every
+ * window in _NET_CLIENT_LIST; when a client died between the list
+ * being published and our probe, that read raises BadWindow.  It is
+ * expected and must not abort the dump: answer 0 and carry on.
+ */
+static int ignore_xerror(Display *d, XErrorEvent *e)
+{
+    (void)d; (void)e;
+    return 0;
+}
+
 static void send_key(Display *d, Window root, KeySym sym, unsigned state)
 {
     XKeyEvent ev;
@@ -181,6 +193,7 @@ int main(int argc, char **argv)
     }
 
     if (argc >= 2 && strcmp(argv[1], "--state") == 0) {
+        XSetErrorHandler(ignore_xerror);   /* dead clients must not kill the dump */
         /* print the managed client count, how many are minimized
          * (WM_STATE == IconicState) and the current desktop, read
          * back from the EWMH properties the WM publishes */
@@ -207,12 +220,14 @@ int main(int argc, char **argv)
             unsigned long sn, sb;
             if (XGetWindowProperty(d, clients[i], wm_state, 0, 2, False,
                                    wm_state, &type, &fmt, &sn, &sb,
-                                   &sd) == Success && sd) {
+                                   &sd) == Success && sd && sn >= 1) {
                 if ((long)*(unsigned long *)sd == 3)   /* IconicState */
                     iconic++;
-                XFree(sd);
             }
+            if (sd)
+                XFree(sd);
         }
+        XSync(d, False);                    /* flush before reporting */
         printf("minimized: %d\n", iconic);
         if (clients)
             XFree(clients);

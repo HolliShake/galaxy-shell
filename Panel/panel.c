@@ -35,19 +35,34 @@ void panel_init(void)
 
     if (g_composite && g_have_argb) {
         /* composited path: ARGB visual, painted with an opaque surface */
-        g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, GALAXY_PANEL_H, 0,
+        g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, panel_height(), 0,
                                     32, InputOutput, g_argb_visual,
                                     CWEventMask | CWBackPixmap | CWOverrideRedirect |
                                     CWColormap | CWBorderPixel, &attrs);
     } else {
         /* software path: inherit the screen visual */
-        g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, GALAXY_PANEL_H, 0,
+        g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, panel_height(), 0,
                                     CopyFromParent, InputOutput, CopyFromParent,
                                     CWEventMask | CWBackPixmap | CWOverrideRedirect,
                                     &attrs);
     }
     XMapWindow(dpy, g_panel_win);
     panel_update();                          /* first full paint */
+}
+
+/*
+ * panel_resize() — apply a new [panel] height live: move/resize the
+ * strip to the new extent and repaint.  The tray host and every
+ * applet re-read panel_height() on their next layout pass.
+ */
+void panel_resize(void)
+{
+    if (!g_panel_win)
+        return;
+    XMoveResizeWindow(dpy, g_panel_win, 0, 0, (unsigned)sw,
+                      (unsigned)panel_height());
+    tray_panel_update();                 /* the tray host follows suit */
+    panel_update();
 }
 
 /*
@@ -63,7 +78,7 @@ void panel_update(void)
     if (!g_panel_win)
         return;                              /* not created yet */
     Window w = g_panel_win;
-    int H = GALAXY_PANEL_H;
+    int H = panel_height();
 
     /* solid surface prevents content behind the panel showing through */
     win_fill(w, pal(PAL_PANEL), 0, 0, sw, H);
@@ -85,10 +100,23 @@ void panel_update(void)
  */
 void panel_click(XButtonEvent *ev)
 {
-    if (ev->button != 1)                     /* only the left button acts */
-        return;
     int x = ev->x;                           /* panel-local x coordinate  */
     (void)ev->y;                             /* y is irrelevant on a strip */
+
+    /* buttons 4/5 are wheel scrolls: routed to the hovered applet's
+     * wheel hook (the audio applet steps the volume with them). */
+    if (ev->button == 4 || ev->button == 5) {
+        for (int i = 0; i < g_panel_applet_count; i++) {
+            const PanelApplet *a = &g_panel_applets[i];
+            if (a->hit && a->wheel && a->hit(x)) {
+                a->wheel(ev->button == 4 ? 1 : -1);
+                return;
+            }
+        }
+        return;
+    }
+    if (ev->button != 1)                     /* only the left button acts */
+        return;
 
     for (int i = 0; i < g_panel_applet_count; i++) {
         const PanelApplet *a = &g_panel_applets[i];

@@ -4,7 +4,8 @@ GalaxyShell is a complete desktop-environment shell written **from scratch** in
 C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
 process, one X connection, one event loop. The visual identity pairs a
 **Gruvbox palette and Material-inspired glass surfaces** with a procedurally
-generated nebula wallpaper, drifting aurora curtains and a twinkling starfield.
+generated nebula wallpaper, drifting aurora curtains, a twinkling starfield
+and the occasional shooting star.
 
 ![GalaxyShell desktop screenshot](docs/sample.png)
 
@@ -12,31 +13,39 @@ generated nebula wallpaper, drifting aurora curtains and a twinkling starfield.
    Compositor/   XComposite-based compositor (runtime-loaded) + animated galaxy wallpaper
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
-   Applets/      panel applets, one file each: logo, pills, title, tray, clock (+ registry)
+   Applets/      panel applets, one file each: logo, pills, title, sysmon,
+                 netstatus, audio, battery, tray, clock (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
+   Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
    Components/   reusable Material controls, one source file per component
    OSD/          notification bubbles, workspace/alt-tab pills
-   Common/       theme engine, config loader, icon themes, utilities, state
+   Common/       theme engine, config loader, easing curves, async system
+                 poller, icon themes, utilities, state
    include/galaxy/  shared internal header (the module contract)
-   tools/        xshot (screenshots), galaxy-test (test clients + remote control)
+   tools/        xshot (screenshots), galaxy-test (test clients + remote
+                 control), galaxy-settings (Settings GUI opener)
+   data/         freedesktop.org .desktop entries (X session, Settings)
    tests/        smoke.sh — full Xvfb run with screenshot verification
 ```
 
 Every file carries a header comment explaining its role, and every
 function, helper, static variable and non-obvious loop is documented
-where it is defined.
+where it is defined.  `MEMORY.md` tracks what is implemented and
+verified; it is the checklist to consult before changing anything.
 
 ## Build
 
-Requires X11 dev headers plus Xrender, Xft, Xext and Xrandr (and pkg-config). Xcomposite /
-Xfixes / Xdamage / zlib are **not** required at build time: the compositor
-dlopens `libXcomposite.so.1` and `libXfixes.so.3`, and the icon loader dlopens
-`libz.so.1` at runtime.
+Requires X11 dev headers plus Xrender, Xft, Xext and Xrandr (and pkg-config).
+Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
+compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
+dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
+`pactl` or `amixer` only when one exists).
 
 ```sh
-make            # builds galaxy + tools/xshot + tools/galaxy-test
+make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
 ./galaxy        # run (set DISPLAY first)
+make install    # optional: /usr/local layout with xsessions + applications entries
 ```
 
 ## Run
@@ -51,74 +60,107 @@ GALAXY_NO_COMPOSITE=1 ./galaxy # force the software path (server-side rendering)
 GalaxyShell reads INI-style config from the XDG locations —
 `/etc/xdg/galaxyshell/galaxy.conf` first, then
 `~/.config/galaxyshell/galaxy.conf` (the user file wins).  See
-`galaxy.conf.example` for every key with documentation; the highlights:
+`galaxy.conf.example` for every key with documentation.
+
+**Every setting below is editable live in the Settings GUI** — Super+S or
+the "GalaxyShell Settings" application (`tools/galaxy-settings`, launched by
+its .desktop entry).  Changes apply immediately; *Save* persists them to the
+user's galaxy.conf, preserving everything else in the file; *Reset* restores
+factory values.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `[fonts] family` | `DejaVu Sans` | UI font family (any fontconfig name) |
-| `[fonts] mono_family` | `DejaVu Sans Mono` | clock font family |
-| `[fonts] size` | `10` | base font size (the type ramp derives from it) |
-| `[theme] dark` | `true` | Gruvbox dark scheme (`false` = Gruvbox light) |
-| `[material] blur` | `true` | frosted-glass blur behind the floating dock and launcher dialog |
-| `[material] blur_strength` | `12` | blur radius in px (0–16) |
-| `[material] corner_radius` | `16` | window border radius in px (0–24) |
-| `[icons] theme` | `hicolor` | icon theme per the Icon Theme Specification |
-| `[icons] size` | `24` | launcher icon size in px (16–48) |
-| `[taskbar] icon_size` | `44` | base dock icon size in px (25–100; hover size capped at 100); dock height is automatic, based on icon size and padding |
+| `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
+| `[theme] dark` | `true` | Gruvbox dark scheme (`false` = light) |
+| `[material] blur` / `blur_strength` / `corner_radius` | `true` / `12` / `16` | frosted glass: blur, radius 0..16 px, window corners 0..24 px |
+| `[panel] height` | `36` | top panel height, 28..56 px |
+| `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
+| `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
+| `[wallpaper] mode` / `color` | `nebula` / `#28323f` | backdrop: `nebula`, `gradient` or `solid` + its flat color |
+| `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
+| `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `96` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
+| `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
+| `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
+| `[applets] sysmon` / `netstatus` / `audio` / `battery` | `true` | panel applet visibility |
+| `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
+| `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
 
 ## Features
 
 - **Gruvbox theme and Material surfaces**: selectable dark and light Gruvbox
   palettes, configurable fonts, rounded corners, and coordinated surface and
-  text colors. Panel and window-decoration backgrounds are solid and opaque;
-  the dock and launcher can blur their backdrops in composited mode.
+  text colors. Panel and window decorations are solid and opaque; the dock
+  and launcher blur their backdrops in composited mode.
 - **macOS-style window decorations**: shell-owned rounded frames with a
   matching solid background and edge, centered title, and a persistent app
-  icon at the top-right. Close, minimize, and maximize buttons show their
-  glyphs individually on hover. App content is clipped to the rounded frame.
-- **Window management and stacking**: clicking or focusing a window raises it
-  above other app windows. Move windows by dragging the title bar; resize from
-  edges or with Super+drag; double-click the title to maximize. Supports
-  master/stack tiling, six named workspaces, focus cycling, Alt-Tab,
-  fullscreen, ICCCM (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints), and
-  EWMH client lists and desktop state. Non-dock app windows are decorated
-  regardless of client decoration hints.
-- **macOS-inspired floating dock**: centered app icons, a persistent 3×3-grid
-  launcher button, rounded icon wrappers, running-app indicators, and smooth
-  hover magnification. Height adjusts automatically from icon size and
-  padding. The dock casts a shadow, blurs its own backdrop, intellihides when
-  covered by an application, and reappears at the screen edge. Clicking an
-  app focuses it, minimizes the focused app, or restores a minimized app.
-- **Compiz-style minimize/restore animation**: the genie funnels a window
-  into its dock button through 96 smoothly scaled horizontal bands in about
-  0.28 seconds; restoring runs the animation in reverse. The window is hidden
-  and the workspace re-tiled when the minimize animation lands. This
-  animation requires the compositor.
-- **Compositor and animated wallpaper**: manually redirected X11 compositing,
-  antialiased rounded window edges, soft window shadows, alpha fade-ins, and
-  a generated nebula with animated aurora curtains and twinkling stars.
-  Refresh pacing follows the detected display rate. The software fallback
-  sets the wallpaper as the root background and uses square windows.
-- **Top panel and applets**: workspace switcher, launcher button, active
-  window title, XEmbed system tray, and clock/date popup.
+  icon. Close, minimize, and maximize buttons show their glyphs on hover;
+  app content is clipped to the rounded frame.
+- **Window management and stacking**: raise-on-focus, title-bar drags, edge
+  and Super+drag resize, double-click maximize, master/stack tiling, six
+  named workspaces, focus cycling, Alt-Tab, fullscreen, ICCCM
+  (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH client lists,
+  desktop state and `_NET_SUPPORTING_WM_CHECK`. Non-dock app windows are
+  decorated regardless of client decoration hints.
+- **Robust by design**: a client that dies without the WM ever seeing its
+  destruction notification is caught by the X error handler and unmanaged
+  automatically; the harness (`--state`) tolerates dead windows; children
+  are reaped, never zombie.
+- **Compiz-style minimize/restore genie**: the window funnels into its dock
+  button through smoothly scaled bands (configurable count and duration,
+  symmetric cubic ease) and restores in reverse. Requires the compositor.
+- **Enhanced compositor animation**: alpha fade-ins, a pop-in scale on
+  window map, ghost fade-outs on unmap (a pixel snapshot of the vanishing
+  window), soft shadows, frosted blur, rounded antialiased corners, and an
+  optional repaint-rate cap.
+- **Animated galaxy wallpaper**: a procedural nebula (or a plain gradient /
+  solid color), two drifting aurora curtains, a twinkling starfield of up
+  to 400 stars, and shooting stars that streak by every few seconds — all
+  refresh-rate-paced and live-configurable.
+- **macOS-inspired floating dock**: centered icons, launcher button, running
+  indicators, eased hover magnification, intellihide, click to focus /
+  minimize / restore, automatic height.
+- **Top panel and applets**: workspace switcher, launcher button, window
+  title, and a right-hand status group —
+  **sysmon** (CPU/RAM from /proc, click for details),
+  **netstatus** (LAN/WIFI/Bluetooth chips from sysfs and rfkill, click for
+  a per-link summary),
+  **audio** (volume across PulseAudio, PipeWire and plain ALSA — auto-detected
+  between `pactl` and `amixer`; click mutes, the wheel steps; queried
+  asynchronously so a slow helper can never stall a frame),
+  **battery** (capacity capsule from sysfs, click for the estimate) —
+  plus the XEmbed system tray and the clock/date popup (12/24 h).
+- **Settings GUI**: a table-driven window over the whole live config —
+  toggles, steppers and choice chips, applied the instant they change,
+  persisted on demand. Open with Super+S or the galaxyshell-settings
+  application. The standalone opener talks to the shell over the
+  `_GALAXY_COMMAND` root ClientMessage (the same guaranteed-delivery
+  channel pagers use for EWMH requests), so it works no matter what owns
+  the keyboard focus — and exits with a clear message when no window
+  manager is running. `galaxy-settings --launcher` opens the app launcher
+  the same way, for scripts.
 - **Application launcher and icons**: Super+Space opens a fuzzy-search
   launcher for `.desktop` apps in the system and user application folders,
-  with arrow-key navigation and a row for arbitrary shell commands. Launched
-  apps stay on GalaxyShell's X display; managed apps are asked to close when
-  GalaxyShell exits. Icon lookup supports freedesktop themes and hicolor
-  fallback; PNG, XPM, and SVG are supported (SVG uses optional GdkPixbuf).
-  App icons come from `_NET_WM_ICON`; missing icons fall back to letter tiles.
+  with arrow-key navigation and a row for arbitrary shell commands.
+  Icon lookup follows freedesktop.org themes with hicolor fallback; PNG,
+  XPM and SVG are supported (SVG uses optional GdkPixbuf). App icons come
+  from `_NET_WM_ICON`; missing icons fall back to letter tiles.
   `Terminal=true` entries use `x-terminal-emulator -e`.
-- **OSD and reusable controls**: workspace and Alt-Tab indicators,
+- **OSD and reusable controls**: workspace and Alt-Tab pills,
   notifications, and full-date clock popup. `Components/` provides themed
   filled, tonal, outlined, and text buttons, single-choice selects, and
   editable comboboxes.
+- **freedesktop.org compliance**: EWMH and ICCCM support, the XEmbed system
+  tray, the Icon Theme and Desktop Entry specifications, XDG config/data
+  dirs, and an install target that lays out an X session entry
+  (`data/galaxyshell.desktop`) and the Settings application entry
+  (`data/galaxyshell-settings.desktop`).
 
 ## Key bindings (Super = Mod4)
 
 | Binding | Action |
 | --- | --- |
 | Super+Space / Super+Return | launcher (Esc closes) |
+| **Super+S** | **Settings GUI** (Esc closes) |
 | Super+Tab / Super+Shift+Tab | alt-tab (release Super to commit) |
 | Super+1 … 6 | switch workspace (Shift sends window there) |
 | Super+T | toggle tiling on this workspace |
@@ -135,31 +177,41 @@ GalaxyShell reads INI-style config from the XDG locations —
 
 ```sh
 make test       # or: tests/smoke.sh
+make asan       # the same run under AddressSanitizer + UBSan + LeakSanitizer
 ```
 
-Runs the shell inside Xvfb, drives it with `tools/galaxy-test` (sample
-clients with `_NET_WM_ICON`s, synthetic key presses, EWMH messages) and
-captures nine screenshots into `tests/artifacts/`: tiling, workspace
+`make test` runs the shell inside Xvfb, drives it with `tools/galaxy-test`
+(sample clients with `_NET_WM_ICON`s, synthetic key presses, EWMH messages)
+and captures ten screenshots into `tests/artifacts/`: tiling, workspace
 switch, launcher, filtered launcher, a **real external app** (a Tk window
 launched through the launcher's "Run:" row, verified to be managed *and*
 decorated), OSD bubbles, the taskbar with icon buttons, the minimize genie
-caught mid-warp, and the software fallback.  Two steps are asserted:
+caught mid-warp, the **Settings GUI opened by the standalone
+galaxy-settings tool**, and the software fallback.  Four steps are asserted:
 `_NET_CLIENT_LIST` must grow from 3 to 4 clients after launch and shrink
-back after Super+Q (external apps open, get managed and close cleanly),
-and the genie step must leave exactly one window iconic while all three
-stay managed.
+back after Super+Q (external apps open, get managed and close cleanly), the
+genie step must leave exactly one window iconic while all three stay
+managed, the settings frame must differ substantially from the frame
+before it (the dialog really paints), and the whole run must survive
+querying a dead window.
+
+`make asan` rebuilds everything from scratch with `-fsanitize=address,
+undefined -fno-omit-frame-pointer` and reruns the same suite underneath;
+the current tree reports **no leaks and no undefined behavior**.
+
 `tools/xshot` dumps the root window to a PPM for quick manual checks.
 
 ## Known limitations
 
 - Single monitor, fixed screen size at startup (refresh-rate changes are
   detected through RandR, but screen-size changes are not applied yet).
-- The compositor repaints the full scene at the detected display refresh rate;
-  client updates appear on
-  the next frame.  Blur, rounded corners and the minimize genie apply in
-  composited mode only (the software fallback renders square, unblurred
-  surfaces and minimizes without animation).
+- The compositor repaints the full scene at the capped/display refresh
+  rate; client updates appear on the next frame.  Blur, rounded corners,
+  the minimize genie, pop-ins and ghost fade-outs apply in composited mode
+  only (the software fallback renders square, unblurred surfaces and
+  minimizes without animation).
 - SVG rasterization uses the optional GdkPixbuf runtime and installed SVG
-  loader.  NumLock/ScrollLock
-  modifiers are not masked in key grabs.
-- `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH.
+  loader.
+- `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH;
+  the audio applet needs `pactl` or `amixer` on PATH (it stays hidden
+  otherwise).

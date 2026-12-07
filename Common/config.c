@@ -117,6 +117,71 @@ static void cfg_put(void *user, const char *section, const char *key,
     cfg_n++;
 }
 
+/* ------------------------------------------------------------------ */
+/* Live updates (Settings GUI)                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * config generation — bumped by cfg_touch() whenever a value changes
+ * at runtime.  Modules that cache a config-derived value once (frame
+ * radius, dock icon size, blur switches, ...) compare the generation
+ * they cached at against the current one and re-read when it moved,
+ * which is what makes "apply while running" work for cached values.
+ */
+static unsigned s_generation = 1;
+
+unsigned config_generation(void)
+{
+    return s_generation;
+}
+
+void cfg_touch(void)
+{
+    s_generation++;
+}
+
+/*
+ * config_set_value() — set or replace one "section.key" = "value" in
+ * the in-memory store, exactly as if the user file had contained it.
+ * The Settings GUI uses this for every change so later cfg_* reads
+ * (and cached readers honoring config_generation()) see the new value
+ * immediately.  Returns false only when the key is too long or the
+ * store is full and the key is new.
+ */
+bool config_set_value(const char *key, const char *val)
+{
+    if (!key || !*key || !val)
+        return false;
+    if (strlen(key) >= sizeof cfg[0].key || strlen(val) >= sizeof cfg[0].val)
+        return false;
+    for (int i = 0; i < cfg_n; i++) {      /* override existing */
+        if (strcmp(cfg[i].key, key) == 0) {
+            snprintf(cfg[i].val, sizeof cfg[i].val, "%s", val);
+            cfg_touch();
+            return true;
+        }
+    }
+    if (cfg_n >= CFG_MAX)
+        return false;                      /* store full: drop it */
+    snprintf(cfg[cfg_n].key, sizeof cfg[cfg_n].key, "%s", key);
+    snprintf(cfg[cfg_n].val, sizeof cfg[cfg_n].val, "%s", val);
+    cfg_n++;
+    cfg_touch();
+    return true;
+}
+
+/*
+ * config_foreach() — visit every stored key/value in the flat store
+ * (the Settings persistence writer uses it to know the full set of
+ * live values when rewriting the user's galaxy.conf).
+ */
+void config_foreach(void (*fn)(const char *key, const char *val, void *user),
+                    void *user)
+{
+    for (int i = 0; i < cfg_n; i++)
+        fn(cfg[i].key, cfg[i].val, user);
+}
+
 /*
  * config_load() — read every XDG config location, in override order:
  * system-wide ($XDG_CONFIG_DIRS, default /etc/xdg) first, then the

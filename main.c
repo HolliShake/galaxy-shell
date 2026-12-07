@@ -137,9 +137,13 @@ static void shutdown_shell(void)
     }
     free(closing);
     XSync(dpy, False);
+    syspoll_shutdown();                      /* abort pending queries */
     tray_shutdown();
+    osd_shutdown();                          /* destroy bubbles/pill */
     compositor_shutdown();
+    wallpaper_shutdown();                    /* free the backdrop */
     icons_shutdown();                        /* free the icon cache */
+    theme_shutdown();                        /* close fonts, drop caches */
     XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
     XSync(dpy, False);
     XCloseDisplay(dpy);
@@ -187,6 +191,7 @@ int main(void)
     }
 
     config_load();                 /* galaxy.conf from the XDG paths   */
+    state_apply_workspaces();       /* [workspaces] names / tiling      */
     util_install_error_handler();   /* X errors + SIGCHLD policy */
     theme_init();                   /* Gruvbox palette + fonts (config) */
     icons_init();                   /* icon theme search paths (config)  */
@@ -214,8 +219,17 @@ int main(void)
             XNextEvent(dpy, &e);
             dispatch(&e);
         }
+        wm_flush_dead_windows();     /* heal clients that died silently */
         if (!g_running)
             break;                             /* a handler asked us to quit */
+
+        /* Watch the X socket and every async system poll's pipe. */
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(xfd, &fds);
+        int maxfd = syspoll_fill_fds(&fds);
+        if (xfd > maxfd)
+            maxfd = xfd;
 
         unsigned long now = now_ms();
         osd_tick();                            /* expire/fade notifications */
@@ -236,7 +250,8 @@ int main(void)
             next_second = now + 1000;
         }
 
-        /* Sleep until the next frame, X event or panel second tick. */
+        /* Sleep until the next frame, X event or panel second tick.
+         * The select() below also wakes on syspoll pipes (maxfd+1). */
         unsigned long long wait_us = g_composite
             ? frame_interval : 200000ULL;
         if (g_composite) {
@@ -255,11 +270,11 @@ int main(void)
         tv.tv_sec = (time_t)(wait_us / 1000000ULL);
         tv.tv_usec = (suseconds_t)(wait_us % 1000000ULL);
 
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(xfd, &fds);
-        if (select(xfd + 1, &fds, nullptr, nullptr, &tv) < 0 && errno != EINTR)
+        if (select(maxfd + 1, &fds, nullptr, nullptr, &tv) < 0 &&
+                errno != EINTR)
             perror(GALAXY_NAME ": select");
+        else if (g_running)
+            syspoll_dispatch(&fds);            /* poll outputs arrived */
     }
 
     shutdown_shell();

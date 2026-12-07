@@ -9,6 +9,7 @@
  * Picture cache — both are keyed by window id and evicted oldest-first.
  */
 #include "galaxy/galaxy.h"
+#include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
 /* ------------------------------------------------------------------ */
 /* Palette: Gruvbox dark/light scheme                                    */
@@ -115,6 +116,25 @@ XRenderColor pal_alpha(PalId id, int a)
 }
 
 /*
+ * panel_height() — the top panel's height in pixels, from galaxy.conf
+ * [panel] height (clamped 28..56, default 36).  Every module asks this
+ * function instead of using a fixed constant, so the Settings GUI can
+ * change the bar height while the shell runs.  The value is cached per
+ * config generation: bumping the config re-reads it.
+ */
+int panel_height(void)
+{
+    static int cached = 0;
+    static unsigned gen = 0;
+    if (!cached || gen != config_generation()) {
+        cached = cfg_int("panel.height", DEFAULT_CONFIG_PANEL_HEIGHT, 28, 56);
+        if (cached < 28) cached = 28;
+        gen = config_generation();
+    }
+    return cached;
+}
+
+/*
  * pal_name() — CSS-style "#rrggbb" of a palette entry; used for docs
  * and debugging output, never for drawing.
  */
@@ -187,6 +207,32 @@ void theme_init(void)
         if (!fonts[i])
             fprintf(stderr, GALAXY_NAME ": cannot load font '%s', text disabled\n",
                     font_pats[i]);
+    }
+}
+
+/*
+ * theme_reapply() — re-read the theme config and reopen everything it
+ * drives: the Gruvbox palette (theme.dark) and the font set.  Used by
+ * the Settings GUI for live theme flips; callers repaint their surfaces
+ * afterwards.  Fonts are closed before reopening so nothing leaks.
+ */
+void theme_reapply(void)
+{
+    gruvbox_palette();
+    build_font_patterns();
+    for (int i = 0; i < FONT_COUNT; i++) {
+        if (fonts[i]) {
+            XftFontClose(dpy, fonts[i]);
+            fonts[i] = nullptr;
+        }
+    }
+    for (int i = 0; i < FONT_COUNT; i++) {
+        fonts[i] = XftFontOpenName(dpy, nscreen, font_pats[i]);
+        if (!fonts[i])
+            fonts[i] = XftFontOpenName(dpy, nscreen, "DejaVu Sans:size=10");
+        if (!fonts[i])
+            fonts[i] = XftFontOpenXlfd(dpy, nscreen,
+                "-misc-fixed-medium-r-*--14-*-*-*-*-*-*-*");
     }
 }
 
@@ -589,3 +635,34 @@ void win_diamond(Window w, int cx, int cy, int r, XRenderColor c)
     tri_batch(p, c, fan, 4);
 }
 
+/*
+ * theme_shutdown() — release every font, cached XftDraw and cached
+ * Picture at shell exit so the process ends with no live allocations
+ * (this is what keeps the build clean under AddressSanitizer).
+ */
+void theme_shutdown(void)
+{
+    for (int i = 0; i < FONT_COUNT; i++) {
+        if (fonts[i]) {
+            XftFontClose(dpy, fonts[i]);
+            fonts[i] = nullptr;
+        }
+    }
+    for (int i = 0; i < n_ft; i++) {
+        XftDrawDestroy(ft_cache[i].d);
+        ft_cache[i].w = None;
+        ft_cache[i].d = nullptr;
+    }
+    n_ft = 0;
+    for (int i = 0; i < n_pic; i++) {
+        if (pic_cache[i].p)
+            XRenderFreePicture(dpy, pic_cache[i].p);
+        pic_cache[i].w = None;
+        pic_cache[i].p = None;
+    }
+    n_pic = 0;
+    /* Release fontconfig's own caches (Xft allocates through it); the
+     * pattern allocations LSan reports without this are all inside
+     * libfontconfig.  Safe after every Xft font is closed. */
+    FcFini();
+}

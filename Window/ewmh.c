@@ -36,6 +36,12 @@ Atom a_net_wm_allowed_actions, a_net_wm_action_move, a_net_wm_action_resize;
 Atom a_net_wm_action_close, a_net_wm_action_fullscreen, a_net_wm_action_maximize;
 Atom a_net_wm_icon;
 Atom a_net_workarea;
+Atom a_net_supporting_wm_check;
+
+/* Private (non-EWMH) shell-control atom: root ClientMessages that
+ * ask the shell to open its overlays.  Used by tools/galaxy-settings
+ * and scripts — see the handler in ewmh_client_message(). */
+static Atom a_galaxy_command;
 
 /* supported — the atom list published as _NET_SUPPORTED (what a pager
  * may rely on us understanding).  Sized for every atom we register. */
@@ -68,6 +74,7 @@ static void set_atoms(void)
         "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_CLOSE",
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
         "_NET_WORKAREA", "_NET_WM_ICON",
+        "_NET_SUPPORTING_WM_CHECK",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
     };
     enum { N = sizeof names / sizeof names[0] };
@@ -115,6 +122,11 @@ static void set_atoms(void)
     a_net_wm_action_maximize = atoms[i++];
     a_net_workarea        = atoms[i++];
     a_net_wm_icon         = atoms[i++];
+    a_net_supporting_wm_check = atoms[i++];
+
+    /* private control atom — deliberately NOT in _NET_SUPPORTED,
+     * it is not part of the EWMH spec */
+    a_galaxy_command = XInternAtom(dpy, "_GALAXY_COMMAND", False);
 }
 
 /*
@@ -167,9 +179,29 @@ void ewmh_init(void)
 
     /* The floating intellihide dock overlays the work area. */
     long workarea[4] = { 0, 0, sw,
-                        sh - GALAXY_PANEL_H - taskbar_workarea_height() };
+                        sh - panel_height() - taskbar_workarea_height() };
     XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)workarea, 4);
+
+    /*
+     * _NET_SUPPORTING_WM_CHECK (EWMH 1.3): a shell-owned window that
+     * pagers use to detect the WM.  It carries the WM's name in
+     * _NET_WM_NAME; the root also points at it.  This is the property
+     * pagers check first, so it belongs in the very first init.
+     */
+    Window check = XCreateSimpleWindow(dpy, root, -4096, -4096, 1, 1, 0,
+                                       0, 0);
+    XChangeProperty(dpy, check, a_net_supporting_wm_check, XA_WINDOW, 32,
+                    PropModeReplace, (unsigned char *)&check, 1);
+    XChangeProperty(dpy, check, a_net_wm_name,
+                    XInternAtom(dpy, "UTF8_STRING", False), 8,
+                    PropModeReplace, (unsigned char *)GALAXY_NAME,
+                    (int)strlen(GALAXY_NAME));
+    XChangeProperty(dpy, root, a_net_supporting_wm_check, XA_WINDOW, 32,
+                    PropModeReplace, (unsigned char *)&check, 1);
+    /* republish the capability list with the new atom included */
+    XChangeProperty(dpy, root, a_net_supported, XA_ATOM, 32, PropModeReplace,
+                     (unsigned char *)supported, (int)n);
 
     ewmh_update_current_desktop();
 }
@@ -316,15 +348,26 @@ bool ewmh_is_dock(Window w)
 /*
  * ewmh_client_message() — act on an external _NET request.
  *
- * Root messages: switch the visible desktop.  Client messages:
- * activate (focus), close, move to desktop, and _NET_WM_STATE changes
- * (fullscreen / maximized, with remove / add / toggle semantics per
- * the spec).  Only requests for windows we actually manage are
- * honored; everything else is ignored.
+ * Root messages: switch the visible desktop, or a private
+ * _GALAXY_COMMAND (0 = Settings GUI, 1 = launcher) — the channel
+ * tools/galaxy-settings uses, because a root ClientMessage is
+ * delivered straight to the WM where a synthetic keypress can get
+ * lost in input routing.  Client messages: activate (focus), close,
+ * move to desktop, and _NET_WM_STATE changes (fullscreen /
+ * maximized, with remove / add / toggle semantics per the spec).
+ * Only requests for windows we actually manage are honored;
+ * everything else is ignored.
  */
 void ewmh_client_message(XClientMessageEvent *e)
 {
     if (e->window == root) {
+        if (e->message_type == a_galaxy_command) {
+            if (e->data.l[0] == 0)
+                settings_toggle();       /* the galaxy-settings app  */
+            else if (e->data.l[0] == 1)
+                launcher_toggle();       /* scripts / external tools */
+            return;
+        }
         if (e->message_type == a_net_current_desktop) {
             int target = (int)e->data.l[0];
             if (target >= 0 && target < GALAXY_WS_COUNT)

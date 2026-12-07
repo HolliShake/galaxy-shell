@@ -54,11 +54,13 @@ bool frame_dragging(void)
 static int frame_radius(void)
 {
     static int r = -1;
-    if (r < 0) {
+    static unsigned gen = 0;
+    if (r < 0 || gen != config_generation()) {
         r = cfg_int("material.corner_radius",
                     DEFAULT_CONFIG_MATERIAL_CORNER_RADIUS, 0, 24);
         if (!(g_composite && g_have_argb))
             r = 0;                          /* no alpha: square corners */
+        gen = config_generation();
     }
     return r;
 }
@@ -183,15 +185,15 @@ void frame_create(Client *c, XWindowAttributes *wa)
     if (!(c->hint_flags & USPosition) || (px == 0 && py == 0)) {
         static int cascade = 0;               /* successive windows offset */
         px = 56 + (cascade % 8) * 38;
-        py = GALAXY_PANEL_H + 28 + (cascade % 8) * 30;
+        py = panel_height() + 28 + (cascade % 8) * 30;
         cascade++;
     }
     /* Clamp on screen and below the panel; the dock intellihides on overlap. */
     if (px + c->w > sw - 4) px = (c->w < sw - 8) ? 4 : 4;
     if (px < 4) px = 4;
-    if (py < GALAXY_PANEL_H + 4) py = GALAXY_PANEL_H + 4;
+    if (py < panel_height() + 4) py = panel_height() + 4;
     if (py + c->h > sh - taskbar_workarea_height() - 4)
-        py = GALAXY_PANEL_H + 4;
+        py = panel_height() + 4;
     c->x = px;
     c->y = py;
 
@@ -319,7 +321,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     }
     if (!c->fullscreen) {                     /* fullscreen: no clamps */
         if (y < 0) y = 0;
-        if (y < GALAXY_PANEL_H && h < sh - GALAXY_PANEL_H) y = GALAXY_PANEL_H;
+        if (y < panel_height() && h < sh - panel_height()) y = panel_height();
         if (x + w > sw && x > 4) x = (w < sw) ? sw - w : 0;
         if (x < 0) x = 0;
     }

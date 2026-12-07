@@ -65,7 +65,8 @@
 
 #define GALAXY_NAME       "GalaxyShell"
 #define GALAXY_WS_COUNT   6
-#define GALAXY_PANEL_H    36
+/* The panel's height is configured ([panel] height, 28..56) and read
+ * through panel_height() (Common/theme.c) — no fixed constant. */
 #define GALAXY_TITLE_H    30        /* frame title-bar height                 */
 #define GALAXY_BORDER     1         /* frame side/bottom border width          */
 #define GALAXY_GAP        8         /* tiling gap                             */
@@ -94,6 +95,10 @@ extern const char *ws_names[GALAXY_WS_COUNT];
 extern int  ws_current;
 extern bool ws_tiling[GALAXY_WS_COUNT];
 extern double ws_master_ratio[GALAXY_WS_COUNT];
+
+/* Overlay [workspaces] names / tiling from galaxy.conf onto the
+ * built-in tables; call once after config_load(). */
+void state_apply_workspaces(void);
 
 /* ------------------------------------------------------------------ */
 /* Theme (Common/theme.c)                                              */
@@ -133,6 +138,9 @@ enum GalaxyFont {
 };
 
 void theme_init(void);
+void theme_shutdown(void);                     /* free fonts at exit          */
+void theme_reapply(void);                      /* live palette/font reload    */
+int  panel_height(void);                       /* [panel] height, live        */
 XftFont *font_get(enum GalaxyFont id);          /* never NULL on failure       */
 
 int  text_width(XftFont *f, const char *utf8);
@@ -191,6 +199,41 @@ unsigned long now_ms(void);
 unsigned long long now_us(void);
 void spawn(const char *cmd);                 /* run via /bin/sh -c          */
 
+/* ------------------------------------------------------------------ */
+/* Easing curves (Common/anim.c)                                        */
+/* ------------------------------------------------------------------ */
+
+/* Shared interpolation helpers; every function clamps t into [0,1]. */
+double anim_clamp01(double t);
+double anim_linear(double t);
+double anim_smoothstep(double t);
+double anim_out_cubic(double t);
+double anim_in_cubic(double t);
+double anim_in_out_cubic(double t);
+double anim_out_back(double t);
+double anim_out_elastic(double t);
+/* Frame-rate-independent glide: returns value moved toward target by
+ * an exponential step covering ~63% per tau_ms of elapsed time. */
+double anim_exp_approach(double value, double target, double tau_ms,
+                         double elapsed_ms);
+
+/* ------------------------------------------------------------------ */
+/* Async system queries (Common/syspoll.c)                              */
+/* ------------------------------------------------------------------ */
+
+/* Run <cmd> via /bin/sh -c and call <cb> with its complete stdout once
+ * the child exits.  Non-blocking: the pipe is watched by the main
+ * select() loop (syspoll_fill_fds / syspoll_dispatch). */
+typedef void (*SyspollDone)(void *user, const char *output);
+
+bool syspoll_start(const char *cmd, SyspollDone cb, void *user);
+int  syspoll_fill_fds(fd_set *set);          /* returns max fd, -1 none */
+void syspoll_dispatch(fd_set *set);          /* drain readable pipes    */
+void syspoll_shutdown(void);                 /* abort at shell exit      */
+
+/* fd_set needs sys/select.h at the user's end: */
+#include <sys/select.h>
+
 /* ICCCM/EWMH text property reader (UTF8 or COMPOUND_TEXT); malloc'd. */
 char *win_text_prop(Window w, Atom prop);
 
@@ -217,6 +260,16 @@ void config_load(void);        /* XDG paths, in override order        */
 const char   *cfg_str(const char *key, const char *def);
 int           cfg_int(const char *key, int def, int lo, int hi);
 bool          cfg_bool(const char *key, bool def);
+
+/* Live updates, used by the Settings GUI: change values at runtime
+ * (same semantics as editing the file), bump a generation counter so
+ * once-cached readers know to re-read, and enumerate the store when
+ * persisting back to the user's galaxy.conf. */
+bool     config_set_value(const char *key, const char *val);
+unsigned config_generation(void);
+void     cfg_touch(void);
+void     config_foreach(void (*fn)(const char *key, const char *val,
+                                    void *user), void *user);
 
 /* ------------------------------------------------------------------ */
 /* Icon themes (Common/icontheme.c, freedesktop.org Icon Theme Spec)    */
@@ -295,6 +348,12 @@ void wm_alt_tab_abort(void);
 bool wm_alt_tab_active(void);
 void wm_quit_graceful(void);
 void wm_restack_panel(void);
+
+/* Robustness: windows that die without the WM ever seeing their
+ * Unmap/DestroyNotify (client bugs) are caught by the X error
+ * handler and unmanaged here, outside the error dispatch. */
+void wm_report_dead_window(Window w);   /* error handler -> queue */
+void wm_flush_dead_windows(void);       /* main loop -> unmanage */
 
 /* Frame decoration and pointer operations (frames.c)                    */
 void frame_create(Client *c, XWindowAttributes *wa);
@@ -383,6 +442,8 @@ void compositor_warp_cancel(Window frame);
 void wallpaper_init(void);
 void wallpaper_paint(Picture onto, double t); /* animated scene            */
 void wallpaper_install_root_background(void);  /* software-fallback path   */
+void wallpaper_reapply(void);                  /* Settings changed a key   */
+void wallpaper_shutdown(void);                 /* free the backdrop        */
 
 /* ------------------------------------------------------------------ */
 /* Panel (Panel/panel.c)                                                 */
@@ -390,6 +451,7 @@ void wallpaper_install_root_background(void);  /* software-fallback path   */
 
 void panel_init(void);
 void panel_update(void);                     /* redraw                      */
+void panel_resize(void);                     /* apply a new [panel] height  */
 void panel_click(XButtonEvent *b);
 extern Window g_panel_win;
 void tray_init(void);
@@ -424,6 +486,7 @@ typedef struct PanelApplet {
     int  (*draw)(Window w, int x);           /* paint; return new cursor  */
     bool (*hit)(int px);                     /* click inside this applet? */
     void (*click)(void);                    /* action for the last hit   */
+    void (*wheel)(int up);                  /* scroll over it (+1/-1)    */
 } PanelApplet;
 
 /* The registry lives in Applets/applets.c and lists applets in the exact
@@ -460,5 +523,20 @@ void osd_clock_popup(void);
 void osd_tick(void);                         /* timers: expire, fade, kill  */
 bool osd_is_window(Window w);
 void osd_expose(Window w);
+void osd_shutdown(void);                     /* destroy bubbles at exit     */
+
+/* ------------------------------------------------------------------ */
+/* Settings GUI (Settings/settings.c)                                   */
+/* ------------------------------------------------------------------ */
+
+/* An in-shell configuration window: table-driven rows of toggles,
+ * steppers and choice chips over the live config store.  Super+S or
+ * tools/galaxy-settings (a .desktop-launched remote opener) shows it. */
+void settings_toggle(void);
+bool settings_is_open(void);
+bool settings_is_window(Window w);
+void settings_button(XButtonEvent *b);
+bool settings_key(XKeyEvent *e);             /* true if consumed            */
+void settings_paint(void);
 
 #endif /* GALAXY_GALAXY_H */

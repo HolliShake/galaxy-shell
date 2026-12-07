@@ -10,7 +10,7 @@ CC        ?= gcc                 # any C23-capable compiler works
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
 INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr)
-LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr) -lm -ldl
+LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr) -lfontconfig -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -19,12 +19,16 @@ CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 # config.c (galaxy.conf) and icontheme.c (Icon Theme Specification) are
 # the Material theming layer of Common/; icontheme.c dlopens libz.so.1
 # at runtime for PNG icons, so zlib stays a runtime-only dependency.
+# anim.c/easing + syspoll.c/async queries + Settings/ (the GUI) round
+# out the shell itself.
 GALAXY_SRC  := main.c \
              Common/state.c \
              Common/util.c \
              Common/config.c \
              Common/theme.c \
              Common/icontheme.c \
+             Common/anim.c \
+             Common/syspoll.c \
              Compositor/compositor.c \
              Compositor/wallpaper.c \
              Window/wm.c \
@@ -39,7 +43,12 @@ GALAXY_SRC  := main.c \
              Applets/title.c \
              Applets/tray.c \
              Applets/clock.c \
+             Applets/sysmon.c \
+             Applets/netstatus.c \
+             Applets/audio.c \
+             Applets/battery.c \
              Launcher/launcher.c \
+             Settings/settings.c \
              Components/common.c \
              Components/button.c \
              Components/select.c \
@@ -48,20 +57,27 @@ GALAXY_SRC  := main.c \
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
+# Tools: xshot (screenshots), galaxy-test (remote control/test clients),
+# galaxy-settings (standalone opener for the Settings GUI).
+TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings
+TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c
+
 all: galaxy tools
 
 # The shell binary — one translation unit list, one link.
 galaxy: $(GALAXY_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(GALAXY_OBJ) $(LIBS)
 
-# Test tools: the screenshot dumper and the remote-control harness.
-tools: tools/xshot tools/galaxy-test
+tools: $(TOOLS)
 
 tools/xshot: tools/xshot.o
 	$(CC) $(CFLAGS) -o $@ tools/xshot.o $(LIBS)
 
 tools/galaxy-test: tools/galaxy-test.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxy-test.o $(LIBS)
+
+tools/galaxy-settings: tools/galaxy-settings.o
+	$(CC) $(CFLAGS) -o $@ tools/galaxy-settings.o $(LIBS)
 
 # Every object rebuilds when the shared header changes.
 %.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h
@@ -72,13 +88,52 @@ Components/%.o: Components/%.c Components/components_internal.h \
                  include/galaxy/default_config_value.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-# End-to-end run: builds everything, then drives the shell in Xvfb.
+# --- AddressSanitizer build --------------------------------------------
+# Rebuilds everything from scratch with ASan + UBSan + LeakSanitizer,
+# then runs the full smoke test underneath the instrumented shell.
+# Sanitizer reports land in the test artifacts (galaxy.log) and a
+# nonzero smoke exit fails the target.  The final $(MAKE) clean leaves
+# the tree ready for a normal build again.  Use: make asan
+asan:
+	$(MAKE) clean
+	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -Iinclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
+	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0 \
+	UBSAN_OPTIONS=print_stacktrace=1 \
+	./tests/smoke.sh
+	@echo "asan: clean (no leaks, no UB, all assertions passed)"
+	$(MAKE) clean
+
+# --- End-to-end test ---------------------------------------------------
+# Builds everything, then drives the shell in Xvfb.
 test: galaxy tools
 	./tests/smoke.sh
 
+# --- Install (freedesktop.org layout) -----------------------------------
+# PREFIX default /usr/local; DESTDIR is honored for packaging.
+# Installs the shell binary, the tools, the X session entry, the
+# Settings launcher entry (freedesktop.org Desktop Entry Specification)
+# and the annotated example config into the XDG locations.
+PREFIX  ?= /usr/local
+DESTDIR ?=
+DATADIR ?= $(PREFIX)/share
+CONFDIR ?= /etc/xdg
+
+install: all
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 755 galaxy $(DESTDIR)$(PREFIX)/bin/galaxy
+	install -m 755 tools/xshot $(DESTDIR)$(PREFIX)/bin/xshot
+	install -m 755 tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
+	install -m 755 tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
+	install -d $(DESTDIR)$(DATADIR)/xsessions
+	install -m 644 data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
+	install -d $(DESTDIR)$(DATADIR)/applications
+	install -m 644 data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
+	install -d $(DESTDIR)$(CONFDIR)/galaxyshell
+	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
+
 # Remove build outputs and test artifacts.
 clean:
-	rm -f $(GALAXY_OBJ) Components/components.o tools/*.o galaxy tools/xshot tools/galaxy-test
+	rm -f $(GALAXY_OBJ) tools/*.o galaxy $(TOOLS)
 	rm -rf tests/artifacts
 
-.PHONY: all clean tools test
+.PHONY: all clean tools test asan install

@@ -69,14 +69,14 @@ static void tray_layout(void)
     if (x < 0)
         x = 0;
     XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
-                      GALAXY_PANEL_H);
+                      panel_height());
 
     int slot = 0;
     for (int i = 0; i < s_icon_count; i++) {
         if (!s_icons[i].mapped)
             continue;
         int ix = TRAY_ICON_GAP + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
-        int iy = (GALAXY_PANEL_H - TRAY_ICON_SIZE) / 2;
+        int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
         XMoveResizeWindow(dpy, s_icons[i].win, ix, iy,
                           TRAY_ICON_SIZE, TRAY_ICON_SIZE);
         slot++;
@@ -187,7 +187,7 @@ void tray_init(void)
 
     if (g_composite && g_have_argb) {
         s_traywin = XCreateWindow(dpy, root, sw - 151, 0, 1,
-                                  GALAXY_PANEL_H, 0, 32, InputOutput,
+                                  panel_height(), 0, 32, InputOutput,
                                   g_argb_visual,
                                   CWEventMask | CWBackPixmap |
                                   CWOverrideRedirect | CWColormap |
@@ -200,7 +200,7 @@ void tray_init(void)
             color.pixel = BlackPixel(dpy, nscreen);
         attrs.background_pixel = color.pixel;
         s_traywin = XCreateWindow(dpy, root, sw - 151, 0, 1,
-                                  GALAXY_PANEL_H, 0, CopyFromParent,
+                                  panel_height(), 0, CopyFromParent,
                                   InputOutput, CopyFromParent,
                                   CWEventMask | CWBackPixel |
                                   CWOverrideRedirect, &attrs);

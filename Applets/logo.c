@@ -20,7 +20,7 @@ static int s_hit_x, s_hit_w;
 int applet_logo_draw(Window w, int x)
 {
     (void)x;                                 /* fixed left inset, see above */
-    int H = GALAXY_PANEL_H;                  /* panel height, for centering */
+    int H = panel_height();                  /* panel height, for centering */
 
     int size = 28;
     int lx = 14;

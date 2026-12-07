@@ -1,10 +1,13 @@
 /*
  * clock.c — the date + clock applet (Applets/).
  *
- * Right-aligned at the panel's right edge: weekday and day-of-month in
- * the dim body font, then the HH:MM clock in the mono display font.
- * Refreshed once per second by the main loop's panel_update() call.
- * A left click opens the full-date OSD popup.
+ * Right-aligned at the panel's right edge: the date (weekday and
+ * day-of-month by default) in the dim body font, then the time in the
+ * mono display font.  Both strings are strftime formats from
+ * galaxy.conf ([clock] date_format / time_format — the Settings GUI's
+ * 12/24 h switch lives here too).  Refreshed once per second by the
+ * main loop's panel_update() call.  A left click opens the full-date
+ * OSD popup.
  */
 #include "applets.h"
 
@@ -21,15 +24,19 @@ static int s_hit_x, s_hit_w;
  */
 int applet_clock_draw(Window w, int x)
 {
-    int H = GALAXY_PANEL_H;                  /* panel height, for centering */
+    int H = panel_height();                  /* panel height, for centering */
 
     /* current local time — read fresh so the panel can tick every second */
     time_t t = time(nullptr);
     struct tm tmv;
     localtime_r(&t, &tmv);
-    char date[32], clock[16];
-    strftime(date, sizeof date, "%a %d", &tmv);   /* e.g. "Mon 07"     */
-    strftime(clock, sizeof clock, "%H:%M", &tmv);/* e.g. "20:15"      */
+    char date[64], clock[64];
+    strftime(date, sizeof date,
+             cfg_str("clock.date_format", DEFAULT_CONFIG_CLOCK_DATE_FORMAT),
+             &tmv);                              /* e.g. "Mon 07"      */
+    strftime(clock, sizeof clock,
+             cfg_str("clock.time_format", DEFAULT_CONFIG_CLOCK_TIME_FORMAT),
+             &tmv);                              /* e.g. "20:15"       */
 
     /* measure both parts so the group can be right-aligned exactly */
     XftFont *fc = font_get(FONT_CLOCK);          /* mono clock font   */

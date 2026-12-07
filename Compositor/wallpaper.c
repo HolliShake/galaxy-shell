@@ -1,16 +1,26 @@
 /*
  * wallpaper.c — the galaxy backdrop (Compositor/): a procedurally
- * generated nebula rendered once into a software buffer (deep-space
- * gradient + nebula clouds + milky-way band + bright stars), plus two
- * animated aurora curtains and a twinkling starfield painted live
- * every frame with XRender.
+ * generated scene rendered once into a software buffer, plus live
+ * animated layers painted every frame with XRender.
  *
- * The static part (nebula) is expensive — per-pixel gaussian sums — so
- * it is generated once at startup and uploaded as a pixmap; the
- * animated parts (curtains, ~170 twinkling stars) are cheap enough to
+ * [wallpaper] mode picks the static base:
+ *   nebula   the full galaxy (deep-space gradient + nebula clouds +
+ *            milky-way band + baked star glows) — the default
+ *   gradient just the deep-space gradient, for very slow machines
+ *   solid    a single flat color from [wallpaper] color (#rrggbb)
+ *
+ * [wallpaper] aurora toggles the two drifting aurora curtains,
+ * [wallpaper] stars (0..400) sizes the twinkling starfield (0 = none),
+ * [wallpaper] shooting adds occasional shooting stars that streak
+ * across the sky every few seconds.  Every parameter is live: the
+ * Settings GUI calls wallpaper_reapply() and the next frame shows it.
+ *
+ * The static part is generated once at startup (or on reapply) and
+ * uploaded as a pixmap; the animated parts stay cheap enough to
  * repaint at the compositor's frame rate.
  */
 #include "galaxy/galaxy.h"
+#include <ctype.h>
 
 /*
  * Star — one twinkling star of the live starfield.  Brightness swings
@@ -25,12 +35,30 @@ typedef struct Star {
     int    tint;            /* 0 = ice blue, 1 = white, 2 = pink   */
 } Star;
 
+/*
+ * Shooter — one shooting star: a bright head with a fading tail,
+ * launched from a random edge point, living ~0.8 s.  At most two are
+ * in flight at once; a new one is drawn (from the PRNG) roughly every
+ * 4 s so the sky stays calm.
+ */
+typedef struct Shooter {
+    double x, y;          /* head position, px                    */
+    double vx, vy;        /* velocity, px/s                       */
+    double t0;            /* paint clock at spawn (s)             */
+    double life;          /* total lifetime (s)                   */
+    bool   live;
+} Shooter;
+
+#define MAX_STARS   400
+#define MAX_SHOOTERS 2
+
 static uint8_t  *neb          = nullptr;   /* BGRA scanlines */
-static int       neb_w, neb_h;             /* nebula size    */
-static Pixmap    neb_pix     = None;       /* uploaded nebula */
+static int       neb_w, neb_h;             /* buffer size     */
+static Pixmap    neb_pix     = None;       /* uploaded base   */
 static Picture   neb_pic     = None;       /* render source   */
-static Star      stars[170];                /* the starfield   */
-static int       n_stars     = 0;           /* stars in use    */
+static Star     *stars       = nullptr;    /* the starfield   */
+static int       n_stars     = 0;          /* stars in use    */
+static Shooter   shooters[MAX_SHOOTERS];
 
 /* deterministic PRNG so the galaxy is the same every launch */
 static uint32_t rs = 0x6d2b79f5;
@@ -48,7 +76,43 @@ static uint32_t rnd(void)
 static double frand(void) { return (double)rnd() / 4294972960.0; }
 
 /* ------------------------------------------------------------------ */
-/* Nebula generation                                                    */
+/* Config helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * wallpaper_mode() — 0 = nebula, 1 = gradient, 2 = solid; cached per
+ * config generation so the Settings GUI can change it live.
+ */
+static int wallpaper_mode(void)
+{
+    static int mode = -1;
+    static unsigned gen = 0;
+    if (mode < 0 || gen != config_generation()) {
+        const char *m = cfg_str("wallpaper.mode", DEFAULT_CONFIG_WALLPAPER_MODE);
+        mode = strcmp(m, "gradient") == 0 ? 1 :
+               strcmp(m, "solid")   == 0 ? 2 : 0;
+        gen = config_generation();
+    }
+    return mode;
+}
+
+static bool aurora_enabled(void)
+{
+    return cfg_bool("wallpaper.aurora", DEFAULT_CONFIG_WALLPAPER_AURORA);
+}
+
+static int star_count(void)
+{
+    return cfg_int("wallpaper.stars", DEFAULT_CONFIG_WALLPAPER_STARS, 0, 400);
+}
+
+static bool shooting_enabled(void)
+{
+    return cfg_bool("wallpaper.shooting", DEFAULT_CONFIG_WALLPAPER_SHOOTING);
+}
+
+/* ------------------------------------------------------------------ */
+/* Static base generation                                               */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -67,67 +131,98 @@ static const Cloud clouds[] = {
 };
 
 /*
- * gen_nebula() — render the static nebula into the BGRA buffer <neb>
- * (w × h pixels).  Per pixel: the deep-space vertical gradient (near
- * black → indigo → violet), the sum of all gaussian clouds, the
- * milky-way diagonal band (distance to a fixed segment) and a soft
- * vignette.  Afterwards a handful of bright stars with baked-in glow
- * are sprinkled over it.
+ * base_pixel() — the color of one pixel of the static base at
+ * normalized (tx, ty): the gradient for mode nebula/gradient, the flat
+ * color for mode solid (with a faint vertical vignette so it does not
+ * look like a test card).
  */
-static void gen_nebula(int w, int h)
+static void base_pixel(double tx, double ty, int mode,
+                       double *r, double *g, double *b)
+{
+    if (mode == 2) {                         /* flat color + vignette */
+        /* parse the hex color once per config generation, not per pixel */
+        static unsigned v = 0;
+        static unsigned vgen = 0;
+        if (!v || vgen != config_generation()) {
+            v = 0x28323f;
+            const char *hex = cfg_str("wallpaper.color", "#28323f");
+            if (hex[0] == '#' && strlen(hex) >= 7 &&
+                    isxdigit((unsigned char)hex[1]))
+                v = (unsigned)strtoul(hex + 1, nullptr, 16);
+            vgen = config_generation();
+        }
+        *r = (v >> 16) & 0xff;
+        *g = (v >> 8) & 0xff;
+        *b = v & 0xff;
+        double d = sqrt((tx - 0.5) * (tx - 0.5) + (ty - 0.5) * (ty - 0.5)) * 1.5;
+        double vv = 1.0 - 0.18 * fmin(1.0, d);
+        *r *= vv; *g *= vv; *b *= vv;
+        return;
+    }
+
+    /* deep-space vertical gradient: near black -> indigo -> violet */
+    if (ty < 0.55) {                  /* upper half: darker */
+        double t = ty / 0.55;
+        *r = 0x03 + (0x0b - 0x03) * t;
+        *g = 0x05 + (0x0a - 0x05) * t;
+        *b = 0x12 + (0x28 - 0x12) * t;
+    } else {                          /* lower half: lighter */
+        double t = (ty - 0.55) / 0.45;
+        *r = 0x0b + (0x15 - 0x0b) * t;
+        *g = 0x0a + (0x0d - 0x0a) * t;
+        *b = 0x28 + (0x3a - 0x28) * t;
+    }
+
+    if (mode != 0)
+        return;                         /* gradient stops here */
+
+    /* nebula clouds */
+    for (size_t i = 0; i < sizeof clouds / sizeof clouds[0]; i++) {
+        double dx = tx - clouds[i].cx, dy = ty - clouds[i].cy;
+        double d = sqrt(dx * dx + dy * dy);   /* distance to core */
+        double f = clouds[i].intensity * exp(-(d * d) / (clouds[i].r * clouds[i].r));
+        *r += clouds[i].cr * f;                /* gaussian falloff */
+        *g += clouds[i].cg * f;
+        *b += clouds[i].cb * f;
+    }
+
+    /* milky-way diagonal band */
+    {
+        /* distance to the segment (0.1,0.95) -> (0.9,0.1) */
+        double px = 0.8, py = -0.85;              /* direction */
+        double qx = tx - 0.1, qy = ty - 0.95;
+        double u = qx * px + qy * py;             /* projection */
+        u = fmax(0.0, fmin(1.0, u / (0.8 * 0.8 + 0.85 * 0.85)));
+        double cx = 0.1 + px * u, cy = 0.95 + py * u;  /* nearest point */
+        double dx = tx - cx, dy = ty - cy;
+        double d = sqrt(dx * dx + dy * dy);
+        double f = 12.0 * exp(-(d * d) / (0.00075));   /* thin bright line */
+        *r += f * 0.65; *g += f * 0.8; *b += f;
+    }
+
+    /* soft vignette */
+    {
+        double dx = tx - 0.5, dy = ty - 0.5;
+        double d = sqrt(dx * dx + dy * dy) * 1.5;
+        double v = 1.0 - 0.30 * fmin(1.0, d);    /* darken corners */
+        *r *= v; *g *= v; *b *= v;
+    }
+}
+
+/*
+ * gen_base() — render the static base into the BGRA buffer <neb>
+ * (w × h pixels).  In nebula mode a handful of bright stars with
+ * baked-in glow are sprinkled over it afterwards.
+ */
+static void gen_base(int w, int h, int mode)
 {
     neb = xmalloc((size_t)w * h * 4);          /* BGRA, 4 bytes/px */
     for (int y = 0; y < h; y++) {              /* every scanline */
         double ty = (double)y / (h - 1);       /* 0..1 top→bottom */
         for (int x = 0; x < w; x++) {          /* every pixel    */
             double tx = (double)x / (w - 1);  /* 0..1 left→right */
-
-            /* deep-space vertical gradient: near black -> indigo -> violet */
             double r, g, b;
-            if (ty < 0.55) {                  /* upper half: darker */
-                double t = ty / 0.55;
-                r = 0x03 + (0x0b - 0x03) * t;
-                g = 0x05 + (0x0a - 0x05) * t;
-                b = 0x12 + (0x28 - 0x12) * t;
-            } else {                          /* lower half: lighter */
-                double t = (ty - 0.55) / 0.45;
-                r = 0x0b + (0x15 - 0x0b) * t;
-                g = 0x0a + (0x0d - 0x0a) * t;
-                b = 0x28 + (0x3a - 0x28) * t;
-            }
-
-            /* nebula clouds */
-            for (size_t i = 0; i < sizeof clouds / sizeof clouds[0]; i++) {
-                double dx = tx - clouds[i].cx, dy = ty - clouds[i].cy;
-                double d = sqrt(dx * dx + dy * dy);   /* distance to core */
-                double f = clouds[i].intensity * exp(-(d * d) / (clouds[i].r * clouds[i].r));
-                r += clouds[i].cr * f;                /* gaussian falloff */
-                g += clouds[i].cg * f;
-                b += clouds[i].cb * f;
-            }
-
-            /* milky-way diagonal band */
-            {
-                /* distance to the segment (0.1,0.95) -> (0.9,0.1) */
-                double px = 0.8, py = -0.85;              /* direction */
-                double qx = tx - 0.1, qy = ty - 0.95;
-                double u = qx * px + qy * py;             /* projection */
-                u = fmax(0.0, fmin(1.0, u / (0.8 * 0.8 + 0.85 * 0.85)));
-                double cx = 0.1 + px * u, cy = 0.95 + py * u;  /* nearest point */
-                double dx = tx - cx, dy = ty - cy;
-                double d = sqrt(dx * dx + dy * dy);
-                double f = 12.0 * exp(-(d * d) / (0.00075));   /* thin bright line */
-                r += f * 0.65; g += f * 0.8; b += f;
-            }
-
-            /* soft vignette */
-            {
-                double dx = tx - 0.5, dy = ty - 0.5;
-                double d = sqrt(dx * dx + dy * dy) * 1.5;
-                double v = 1.0 - 0.30 * fmin(1.0, d);    /* darken corners */
-                r *= v; g *= v; b *= v;
-            }
-
+            base_pixel(tx, ty, mode, &r, &g, &b);
             uint8_t *px4 = &neb[((size_t)y * w + x) * 4];  /* BGRA out */
             px4[0] = (uint8_t)fmin(255.0, b);
             px4[1] = (uint8_t)fmin(255.0, g);
@@ -136,7 +231,10 @@ static void gen_nebula(int w, int h)
         }
     }
 
-    /* a handful of bright stars with glow baked into the nebula */
+    if (mode != 0)
+        return;                                /* glow stars: nebula only */
+
+    /* a handful of bright stars with glow baked into the base */
     for (int i = 0; i < 7; i++) {
         int sx = (int)(frand() * w), sy = (int)(frand() * h * 0.9);
         double br = 110 + frand() * 90;        /* peak brightness */
@@ -159,6 +257,36 @@ static void gen_nebula(int w, int h)
             uint8_t *p = &neb[((size_t)sy * w + sx) * 4];
             p[0] = p[1] = p[2] = 255;
         }
+    }
+}
+
+/*
+ * roll_starfield() — (re)fill the starfield for the configured count.
+ * The array is allocated once and grown on demand; shrinking only
+ * lowers n_stars.
+ */
+static void roll_starfield(void)
+{
+    int want = star_count();
+    if (want > 0) {
+        Star *grown = realloc(stars, (size_t)want * sizeof *stars);
+        if (grown)
+            stars = grown;
+        if (!stars)
+            return;
+    }
+    n_stars = 0;
+    while (n_stars < want && n_stars < MAX_STARS) {
+        Star *s = &stars[n_stars];            /* fill the starfield */
+        s->x = (int)(frand() * neb_w);
+        s->y = (int)(frand() * neb_h);
+        s->size = frand() < 0.80 ? 1 : (frand() < 0.7 ? 2 : 3);
+        s->base = 90 + (int)(frand() * 100);  /* mid brightness   */
+        s->amp = 50 + (int)(frand() * 70);    /* twinkle swing    */
+        s->phase = frand() * M_PI * 2.0;
+        s->speed = 0.6 + frand() * 2.2;
+        s->tint = (int)(frand() * 3.0);
+        n_stars++;
     }
 }
 
@@ -221,40 +349,67 @@ static void upload(int depth, Visual *visual, Pixmap *pm_out, Picture *pic_out)
 }
 
 /*
- * wallpaper_init() — build the static parts once: generate the nebula
- * at the exact screen size and roll the starfield (positions, twinkle
- * parameters, tints).  Only the composited path uploads the nebula
- * now; the software path uploads it in
- * wallpaper_install_root_background().
+ * release_static() — free the current static base and its uploads.
  */
-void wallpaper_init(void)
+static void release_static(void)
 {
+    if (neb_pic)
+        XRenderFreePicture(dpy, neb_pic);
+    if (neb_pix)
+        XFreePixmap(dpy, neb_pix);
+    neb_pic = None;
+    neb_pix = None;
+    free(neb);
+    neb = nullptr;
+    for (int i = 0; i < MAX_SHOOTERS; i++)
+        shooters[i].live = false;
+}
+
+/*
+ * build_static() — (re)generate everything the current config asks
+ * for: the base buffer at the exact screen size, the starfield, and
+ * — on the composited path — the uploaded nebula picture.
+ */
+static void build_static(void)
+{
+    release_static();
     neb_w = sw;
     neb_h = sh;
 
-    gen_nebula(neb_w, neb_h);
-
-    n_stars = 0;
-    while (n_stars < (int)(sizeof stars / sizeof stars[0])) {
-        Star *s = &stars[n_stars];            /* fill the starfield */
-        s->x = (int)(frand() * neb_w);
-        s->y = (int)(frand() * neb_h);
-        s->size = frand() < 0.80 ? 1 : (frand() < 0.7 ? 2 : 3);
-        s->base = 90 + (int)(frand() * 100);  /* mid brightness   */
-        s->amp = 50 + (int)(frand() * 70);    /* twinkle swing    */
-        s->phase = frand() * M_PI * 2.0;
-        s->speed = 0.6 + frand() * 2.2;
-        s->tint = (int)(frand() * 3.0);
-        n_stars++;
-    }
+    int mode = wallpaper_mode();
+    gen_base(neb_w, neb_h, mode);
+    roll_starfield();
 
     if (g_composite)
         upload(32, g_argb_visual, &neb_pix, &neb_pic);
 }
 
 /*
+ * wallpaper_init() — one-time entry point from the compositor setup.
+ */
+void wallpaper_init(void)
+{
+    build_static();
+    if (!g_composite)
+        wallpaper_install_root_background();
+}
+
+/*
+ * wallpaper_reapply() — the Settings GUI changed a [wallpaper] key:
+ * regenerate the static base and, on the software path, reinstall it
+ * as the root background.  On the composited path the next painted
+ * frame simply uses the new pictures.
+ */
+void wallpaper_reapply(void)
+{
+    build_static();
+    if (!g_composite)
+        wallpaper_install_root_background();
+}
+
+/*
  * wallpaper_install_root_background() — software fallback: upload the
- * nebula in the screen's depth and make it the root background so
+ * base in the screen's depth and make it the root background so
  * something galaxy-colored shows behind uncomposited windows.
  */
 void wallpaper_install_root_background(void)
@@ -268,7 +423,7 @@ void wallpaper_install_root_background(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Animated paint: curtains + twinkling stars                           */
+/* Animated paint: curtains, twinkling stars, shooting stars            */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -307,28 +462,103 @@ static void curtain(Picture onto, double t, double ybase, double band,
 }
 
 /*
+ * maybe_spawn_shooter() — with a gentle probability, launch one
+ * shooting star from the upper third of the sky heading down-right
+ * (mirrored sometimes for lefties).  Called once per painted frame.
+ */
+static void maybe_spawn_shooter(double t)
+{
+    if (!shooting_enabled() || !sw)
+        return;
+    /* about one new shooter per 4 s, at most MAX_SHOOTERS in flight */
+    if (frand() > 1.0 / 240.0)
+        return;
+    for (int i = 0; i < MAX_SHOOTERS; i++) {
+        Shooter *s = &shooters[i];
+        if (s->live)
+            continue;
+        bool leftward = frand() < 0.35;
+        s->x = leftward ? sw * (0.55 + frand() * 0.4)
+                        : sw * (0.05 + frand() * 0.4);
+        s->y = sh * (0.05 + frand() * 0.25);
+        double speed = 550 + frand() * 350;          /* px/s           */
+        double angle = (18 + frand() * 14) * (M_PI / 180.0);
+        s->vx = leftward ? -speed * cos(angle) : speed * cos(angle);
+        s->vy = speed * sin(angle);
+        s->t0 = t;
+        s->life = 0.55 + frand() * 0.35;
+        s->live = true;
+        return;                                     /* one per frame */
+    }
+}
+
+/*
+ * draw_shooters() — paint every live shooting star as a gradient tail
+ * of small segments behind a bright head, fading with its remaining
+ * life.  Dead ones are dropped.
+ */
+static void draw_shooters(Picture onto, double t)
+{
+    for (int i = 0; i < MAX_SHOOTERS; i++) {
+        Shooter *s = &shooters[i];
+        if (!s->live)
+            continue;
+        double age = t - s->t0;
+        if (age < 0.0 || age >= s->life) {
+            s->live = false;
+            continue;
+        }
+        double k = age / s->life;                    /* 0..1          */
+        double fade = (1.0 - k) * (1.0 - k);         /* ease-out fade */
+        double hx = s->x + s->vx * age;
+        double hy = s->y + s->vy * age;
+
+        /* tail: 7 segments trailing the head, each dimmer */
+        for (int seg = 0; seg < 7; seg++) {
+            double st = age - seg * 0.030;           /* when it was here */
+            if (st < 0.0)
+                continue;
+            double px = s->x + s->vx * st;
+            double py = s->y + s->vy * st;
+            int a = (int)(210 * fade * (1.0 - seg / 7.0));
+            if (a < 12)
+                continue;
+            XRenderColor c = rc8(0xd8, 0xee, 0xff, a);
+            int sz = seg == 0 ? 3 : 2;
+            XRenderFillRectangle(dpy, PictOpOver, onto, &c,
+                                  (int)px, (int)py, sz, sz);
+        }
+        /* the head: one bright 3 px blob where "now" is */
+        XRenderColor head = rc8(0xf5, 0xfb, 0xff, (int)(235 * fade));
+        XRenderFillRectangle(dpy, PictOpOver, onto, &head,
+                              (int)hx, (int)hy, 3, 3);
+    }
+}
+
+/*
  * wallpaper_paint() — one animated frame of the backdrop onto the
  * scene picture <onto> at animation time <t> (seconds): the static
- * nebula, two drifting aurora ribbons, then every twinkling star
- * brightened by its own sine.  Called by the compositor every frame
- * and skipped entirely on the software path.
+ * base, the aurora ribbons (if enabled), every twinkling star and the
+ * shooting stars.  Called by the compositor every frame and skipped
+ * entirely on the software path.
  */
 void wallpaper_paint(Picture onto, double t)
 {
-    if (neb_pic) {                            /* static nebula base */
+    if (neb_pic) {                            /* static base */
         XRenderComposite(dpy, PictOpSrc, neb_pic, None, onto,
                           0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
     }
 
-    /* two drifting aurora ribbons: violet->pink behind, cyan->violet front */
-    curtain(onto, t, sh * 0.24, 130,
-            34, 0.0089, 0.55, 22, 0.0041, 0.33,
-            0x7b, 0x4d, 0xff, 0xff, 0x4d, 0x9d, 34);
-    curtain(onto, t, sh * 0.13, 95,
-            46, 0.0072, 0.71, 28, 0.0053, 0.47,
-            0x00, 0xd4, 0xff, 0x7b, 0x4d, 0xff, 46);
+    if (aurora_enabled()) {
+        /* two drifting ribbons: violet->pink behind, cyan->violet front */
+        curtain(onto, t, sh * 0.24, 130,
+                34, 0.0089, 0.55, 22, 0.0041, 0.33,
+                0x7b, 0x4d, 0xff, 0xff, 0x4d, 0x9d, 34);
+        curtain(onto, t, sh * 0.13, 95,
+                46, 0.0072, 0.71, 28, 0.0053, 0.47,
+                0x00, 0xd4, 0xff, 0x7b, 0x4d, 0xff, 46);
+    }
 
-    /* twinkling stars */
     for (int i = 0; i < n_stars; i++) {       /* every star, every frame */
         Star *s = &stars[i];
         int br = s->base + (int)(s->amp * sin(t * s->speed + s->phase));
@@ -344,4 +574,18 @@ void wallpaper_paint(Picture onto, double t)
         XRenderFillRectangle(dpy, PictOpOver, onto, &c,
                               s->x, s->y, (unsigned)s->size, (unsigned)s->size);
     }
+
+    maybe_spawn_shooter(t);
+    draw_shooters(onto, t);
+}
+
+/*
+ * wallpaper_shutdown() — free every pixel of the backdrop at exit.
+ */
+void wallpaper_shutdown(void)
+{
+    release_static();
+    free(stars);
+    stars = nullptr;
+    n_stars = 0;
 }

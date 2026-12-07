@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=GalaxyShell Session
+GenericName=X11 Desktop Shell
+Comment=Galaxy-themed desktop shell: panel, dock, compositor and window manager in one process
+Exec=galaxy
+TryExec=galaxy
+Icon=preferences-desktop-display
+Terminal=false
+X-GDM-VmTemplate=Galaxy
+DesktopNames=Galaxy;GNOME;
+
+[Window Manager]
+SessionManaged=true

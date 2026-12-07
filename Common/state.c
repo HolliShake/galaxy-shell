@@ -54,6 +54,46 @@ bool   ws_tiling[GALAXY_WS_COUNT]      = { true, false, true, false, false, fals
  * Super+H / Super+L nudge it by 0.05 within [0.25, 0.75]. */
 double ws_master_ratio[GALAXY_WS_COUNT] = { 0.55, 0.55, 0.55, 0.55, 0.55, 0.55 };
 
+/*
+ * state_apply_workspaces() — overlay the configured workspace names
+ * and per-workspace tiling defaults onto the built-in tables.
+ * Called once from main() after config_load().
+ *
+ * [workspaces] names  = "Aurora,Nebula,Pulsar,Quasar,Stellar,Event Horizon"
+ * [workspaces] tiling = "1,0,1,0,0,0"
+ *
+ * Shorter lists keep the built-ins for the remaining slots; every name
+ * is copied into a private buffer so the config store stays its own.
+ */
+void state_apply_workspaces(void)
+{
+    const char *names = cfg_str("workspaces.names", "");
+    if (names && *names) {
+        char buf[256];
+        snprintf(buf, sizeof buf, "%s", names);
+        char *save = nullptr;
+        int i = 0;
+        for (char *tok = strtok_r(buf, ",", &save);
+             tok && i < GALAXY_WS_COUNT;
+                 tok = strtok_r(nullptr, ",", &save), i++) {
+            static char owned[GALAXY_WS_COUNT][40];
+            snprintf(owned[i], sizeof owned[i], "%.38s", tok);
+            ws_names[i] = owned[i];
+        }
+    }
+    const char *tiling = cfg_str("workspaces.tiling", "");
+    if (tiling && *tiling) {
+        char buf[128];
+        snprintf(buf, sizeof buf, "%s", tiling);
+        char *save = nullptr;
+        int i = 0;
+        for (char *tok = strtok_r(buf, ",", &save);
+             tok && i < GALAXY_WS_COUNT;
+                 tok = strtok_r(nullptr, ",", &save), i++)
+            ws_tiling[i] = atoi(tok) != 0;
+    }
+}
+
 /* --- client list ----------------------------------------------------- */
 
 Client *g_clients = nullptr;      /* all managed clients, MRU order:

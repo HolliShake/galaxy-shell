@@ -187,6 +187,12 @@ static int galaxy_error_handler(Display *display, XErrorEvent *e)
     (void)display;
     if (trap_depth > 0)
         return 0;                            /* expected: swallow */
+    /* A BadWindow outside a trap means we touched a window that died
+     * behind our back (the WM missed its destruction notification).
+     * Hand it to the WM so the main loop can unmanage the ghost; the
+     * handler itself must not make X calls beyond this. */
+    if (e->error_code == BadWindow && e->resourceid)
+        wm_report_dead_window((Window)e->resourceid);
     if (getenv("GALAXY_DEBUG")) {
         char buf[256];
         XGetErrorText(dpy, e->error_code, buf, sizeof buf);

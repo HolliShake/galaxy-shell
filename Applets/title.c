@@ -13,13 +13,14 @@
  *
  * <x> is the cursor where the pills ended; it is used as the left clamp
  * so a long title never slides under them.  The right side keeps a
- * 150 px reserve for the tray and the clock.  Consumes no space — the
+ * 440 px reserve for the status group (sysmon, netstatus, audio,
+ * battery, the tray and the clock).  Consumes no space — the
  * returned cursor is the incoming one (the tray/clock applets position
  * themselves from the screen width instead).
  */
 int applet_title_draw(Window w, int x)
 {
-    int H = GALAXY_PANEL_H;                  /* panel height, for centering */
+    int H = panel_height();                  /* panel height, for centering */
 
     /* focused client's name, or the shell wordmark when nothing is focused */
     const char *title = g_focused ? g_focused->name : GALAXY_NAME " — galaxy desktop";
@@ -30,8 +31,9 @@ int applet_title_draw(Window w, int x)
     if (tx < x + 20)
         tx = x + 20;
 
-    /* usable width before the right-side reserve must be sane */
-    int maxw = sw - 150 - tx - 20;
+    /* usable width before the right-side reserve must be sane; the
+     * reserve clears the whole status group (sysmon .. clock) */
+    int maxw = sw - 440 - tx - 20;
     if (maxw > 40) {
         /* truncate from the right until the remainder fits maxw */
         char buf[192];

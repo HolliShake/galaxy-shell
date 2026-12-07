@@ -73,6 +73,9 @@ typedef struct Top {
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
     double   alpha, target; /* fade animation: current and goal opacity   */
+    double   pop;           /* map "pop-in" scale (1.0 = settled)         */
+    int      gx, gy;        /* ghost snapshot position (screen coords)    */
+    bool     ghost;         /* unmapped, fading out from a snapshot       */
     bool     seen;          /* repainted this frame                       */
     struct Top *next;
 } Top;
@@ -113,6 +116,7 @@ static Top *top_get(Window w)
     memset(t, 0, sizeof *t);
     t->w = w;
     t->alpha = t->target = 1.0;
+    t->pop = 1.0;
     t->next = tops;                    /* push at the list head */
     tops = t;
     return t;
@@ -360,9 +364,51 @@ static void top_destroy(Window w)
 /* Frame rate / animation                                               */
 /* ------------------------------------------------------------------ */
 
-#define FADE_SECONDS 0.20
 #define FADE_REMAINDER 0.02
 static double fade_step;
+
+/*
+ * anim_on() — the master [animation] enabled switch; every timed
+ * effect (fades, pops, the genie, ghost fade-outs) checks it.  Cached
+ * per config generation so the Settings GUI can flip it live.
+ */
+static bool anim_on(void)
+{
+    static bool on = true, primed = false;
+    static unsigned gen = 0;
+    if (!primed || gen != config_generation()) {
+        on = cfg_bool("animation.enabled", DEFAULT_CONFIG_ANIMATION_ENABLED);
+        primed = true;
+        gen = config_generation();
+    }
+    return on;
+}
+
+/*
+ * fade_seconds() — the [animation] fade_ms setting as seconds.
+ */
+static double fade_seconds(void)
+{
+    int ms = cfg_int("animation.fade_ms", DEFAULT_CONFIG_ANIMATION_FADE_MS,
+                     60, 600);
+    return (double)ms / 1000.0;
+}
+
+/*
+ * warp_seconds() / warp_bands() — the genie's duration and strip
+ * count, from [animation] genie_ms / genie_bands.
+ */
+static double warp_seconds(void)
+{
+    return (double)cfg_int("animation.genie_ms",
+                           DEFAULT_CONFIG_ANIMATION_GENIE_MS, 120, 600) / 1000.0;
+}
+
+static int warp_bands(void)
+{
+    return cfg_int("animation.genie_bands",
+                   DEFAULT_CONFIG_ANIMATION_GENIE_BANDS, 16, 256);
+}
 
 static void compositor_update_refresh_rate(void)
 {
@@ -379,6 +425,28 @@ static void compositor_update_refresh_rate(void)
     frame_interval_us = (1000000ULL + (unsigned long long)rate / 2) /
                         (unsigned long long)rate;
     refresh_rate_detected = true;
+}
+
+/*
+ * apply_fps_cap() — fold the [compositor] fps_cap (0 = auto) into the
+ * effective frame interval.  Called whenever the refresh rate is
+ * (re)detected and whenever the config generation moves, so the
+ * Settings GUI can cap the repaint rate live.  30..120 are the sane
+ * bounds; anything else behaves as auto.
+ */
+static void apply_fps_cap(void)
+{
+    if (!refresh_rate_detected)
+        return;                          /* nothing to cap yet */
+    int cap = cfg_int("compositor.fps_cap",
+                      DEFAULT_CONFIG_COMPOSITOR_FPS_CAP, 0, 120);
+    if (cap < 30)
+        return;                          /* 0..29: auto */
+    if (cap < refresh_rate_hz) {
+        refresh_rate_hz = cap;
+        frame_interval_us = (1000000ULL + (unsigned long long)cap / 2) /
+                            (unsigned long long)cap;
+    }
 }
 
 static void compositor_init_refresh_rate(void)
@@ -403,6 +471,11 @@ static void compositor_init_refresh_rate(void)
 
 unsigned long long compositor_frame_interval_us(void)
 {
+    static unsigned gen = 0;
+    if (gen != config_generation()) {     /* cap may have changed live */
+        apply_fps_cap();
+        gen = config_generation();
+    }
     return frame_interval_us;
 }
 
@@ -600,18 +673,69 @@ void compositor_track_map(Window w)
     Top *t = top_get(w);
     t->mapped = true;
     t->alpha = 0.0;
-    t->target = 1.0;           /* every map fades in over ~200 ms */
+    t->target = 1.0;           /* every map fades in */
+    t->ghost = false;
+    /* pop-in: the surface scales 0.94 → 1.0 alongside the fade, with
+     * a touch of overshoot from the eased curve; disabled together
+     * with every other animation. */
+    t->pop = anim_on() ? 0.94 : 1.0;
 }
 
 /*
  * compositor_track_unmap() — a toplevel unmapped: stop drawing it and
  * release its named pixmap (an unviewable window's pixmap is dead).
  */
+/*
+ * top_make_ghost() — snapshot a toplevel's pixels just before it
+ * unmaps, so it can fade out instead of vanishing.  The named window
+ * pixmap of an unmapped window is dead; copying it into a private
+ * pixmap first keeps the pixels drawable.  The ghost keeps the
+ * window's last geometry and drifts to alpha 0; draw_top() drops it
+ * once it is invisible.
+ */
+static bool top_make_ghost(Top *t, XWindowAttributes *wa)
+{
+    if (!t->pic || !wa)
+        return false;
+    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    if (!fmt)
+        return false;
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)wa->width,
+                              (unsigned)wa->height, 32);
+    if (!pm)
+        return false;
+    Picture pic = XRenderCreatePicture(dpy, pm, fmt, 0, nullptr);
+    if (!pic) {
+        XFreePixmap(dpy, pm);
+        return false;
+    }
+    XRenderComposite(dpy, PictOpSrc, t->pic, None, pic,
+                     0, 0, 0, 0, 0, 0, (unsigned)wa->width,
+                     (unsigned)wa->height);
+    top_release_buffers(t);      /* out with the old, in with the copy */
+    t->pm = pm;
+    t->pic = pic;
+    t->wd = wa->width;
+    t->ht = wa->height;
+    t->gx = wa->x;
+    t->gy = wa->y;
+    t->ghost = true;
+    t->mapped = true;            /* still drawn this frame */
+    t->target = 0.0;             /* fade to nothing */
+    return true;
+}
+
 void compositor_track_unmap(Window w)
 {
     Top *t = top_find(w);
     if (!t)
         return;
+    if (anim_on() && t->pic && t->mapped) {
+        XWindowAttributes wa;
+        if (XGetWindowAttributes(dpy, w, &wa) && wa.map_state == IsViewable)
+            if (top_make_ghost(t, &wa))
+                return;          /* fade the snapshot out instead */
+    }
     t->mapped = false;
     top_release_buffers(t);    /* unviewable: named pixmap is dead */
 }
@@ -667,10 +791,13 @@ void compositor_set_alpha(Window w, double target, bool animate)
 static bool blur_enabled(void)
 {
     static int enabled = -1;
-    if (enabled < 0)
+    static unsigned gen = 0;
+    if (enabled < 0 || gen != config_generation()) {
         enabled = cfg_bool("material.blur", DEFAULT_CONFIG_MATERIAL_BLUR) &&
                   cfg_int("material.blur_strength",
                           DEFAULT_CONFIG_MATERIAL_BLUR_STRENGTH, 0, 16) >= 2;
+        gen = config_generation();
+    }
     return enabled != 0;
 }
 
@@ -783,8 +910,6 @@ typedef struct Warp {
 } Warp;
 
 static Warp *warps = nullptr;            /* active genie animations      */
-#define WARP_SECONDS 0.28                /* one funnel run's duration    */
-#define WARP_STRIPS  96                  /* fine-grained horizontal bands */
 
 /*
  * warp_find() — the animation tracking <frame>, or nullptr.
@@ -873,9 +998,9 @@ static void warp_advance(double t)
             w->started = true;
             w->t0 = t;
         }
-        double prog = (t - w->t0) / WARP_SECONDS;
+        double raw = (t - w->t0) / warp_seconds();
         if (w->mode == WARP_MINIMIZE) {
-            w->t = prog;                   /* 0 → 1 */
+            w->t = anim_in_out_cubic(raw); /* 0 → 1, symmetric ease */
             if (w->t >= 1.0) {
                 Window frame = w->frame;   /* remember before the free */
                 *pp = w->next;
@@ -884,7 +1009,7 @@ static void warp_advance(double t)
                 continue;
             }
         } else {
-            w->t = 1.0 - prog;             /* 1 → 0 */
+            w->t = 1.0 - anim_in_out_cubic(raw); /* 1 → 0 */
             if (w->t <= 0.0) {
                 *pp = w->next;
                 free(w);
@@ -906,7 +1031,7 @@ static void warp_advance(double t)
 static void warp_draw(Warp *w, Top *tp)
 {
     XRenderSetPictureFilter(dpy, tp->pic, FilterBest, nullptr, 0);
-    int N = w->fh < WARP_STRIPS ? w->fh : WARP_STRIPS;
+    int N = w->fh < warp_bands() ? w->fh : warp_bands();
     if (N < 1)
         return;
     XTransform identity = {{
@@ -960,13 +1085,17 @@ static void warp_draw(Warp *w, Top *tp)
 static bool want_shadow(Top *t, int x, int y, int w, int h)
 {
     (void)x;
+    if (!cfg_bool("compositor.shadows", DEFAULT_CONFIG_COMPOSITOR_SHADOWS))
+        return false;                     /* [compositor] shadows off */
+    if (t->ghost)
+        return false;                     /* a dying snapshot has none */
     if (t->alpha < 0.4)
         return false;
     if (t->w == tray_window())
         return false;
     if (osd_is_window(t->w))
         return false;
-    if (h <= GALAXY_PANEL_H + 4 && y <= 2)          /* the panel             */
+    if (h <= panel_height() + 4 && y <= 2)          /* the panel             */
         return false;
     if (w >= sw - 4 && h >= sh - 4)                /* launcher / fullscreen */
         return false;
@@ -1014,6 +1143,44 @@ static void draw_top(Top *t)
         }
     }
 
+    /* A ghost (unmap fade-out) draws entirely from its snapshot. */
+    if (t->ghost) {
+        if (t->alpha <= 0.02) {              /* gone for good */
+            t->mapped = false;
+            t->ghost = false;
+            top_release_buffers(t);
+            return;
+        }
+        t->alpha += (t->target - t->alpha) * fade_step;
+        if (t->alpha <= 0.02) {
+            t->mapped = false;
+            t->ghost = false;
+            top_release_buffers(t);
+            return;
+        }
+        if (t->alpha >= 0.01 && t->pic) {
+            int x = t->gx, y = t->gy, w = t->wd, h = t->ht;
+            if (!t->fade_pic) {
+                t->fade_pm = XCreatePixmap(dpy, root, (unsigned)w,
+                                           (unsigned)h, 32);
+                XRenderPictFormat *fmt =
+                    XRenderFindStandardFormat(dpy, PictStandardARGB32);
+                t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt,
+                                                   0, nullptr);
+            }
+            if (t->fade_pic) {
+                unsigned short a = (unsigned short)(t->alpha * 65535.0);
+                XRenderColor m = { 0, 0, 0, a };
+                XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
+                                     0, 0, (unsigned)w, (unsigned)h);
+                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                                 root_pic, 0, 0, 0, 0, x, y,
+                                 (unsigned)w, (unsigned)h);
+            }
+        }
+        return;
+    }
+
     XWindowAttributes wa;
     if (!XGetWindowAttributes(dpy, t->w, &wa) || wa.class != InputOutput) {
         t->no_pic = true;                    /* unusable as a source */
@@ -1049,10 +1216,13 @@ static void draw_top(Top *t)
         return;
     }
 
-    /* advance the fade curve */
+    /* advance the fade curve and the pop-in scale together */
     t->alpha += (t->target - t->alpha) * fade_step;
     if (fabs(t->target - t->alpha) < 0.02)
         t->alpha = t->target;
+    t->pop += (1.0 - t->pop) * fade_step;
+    if (t->pop > 0.995)
+        t->pop = 1.0;
 
     int x = wa.x, y = wa.y, w = wa.width, h = wa.height;
 
@@ -1123,11 +1293,15 @@ static void draw_top(Top *t)
         }
     }
 
-    if (t->alpha >= 0.999) {
+    if (t->alpha >= 0.999 && t->pop >= 0.999) {
         /* Rounded alpha coverage preserves smooth antialiased corners. */
         XRenderComposite(dpy, PictOpOver, t->pic, rounded_mask, destination,
                          0, 0, 0, 0, x, y, w, h);
     } else if (t->alpha > 0.01) {
+        /* fading in (or still popping in): draw through the alpha-mask
+         * scratch buffer, optionally scaled around the window center by
+         * the pop-in curve — the picture transform maps the source 1:1
+         * into the smaller destination rectangle. */
         /* fading: composite the window through an alpha mask.  The
          * mask picture's alpha channel scales the source, so this is
          * correct for translucent windows too (the earlier
@@ -1147,8 +1321,36 @@ static void draw_top(Top *t)
                 XRenderComposite(dpy, PictOpInReverse, rounded_mask, None,
                                  t->fade_pic, 0, 0, 0, 0, 0, 0,
                                  (unsigned)w, (unsigned)h);
-            XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic, destination,
-                             0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
+            if (t->pop < 0.999) {
+                /* pop-in: a slightly undersized destination centered on
+                 * the window; the source picture is transformed to fit */
+                int dw = (int)(w * t->pop + 0.5);
+                int dh = (int)(h * t->pop + 0.5);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+                int dx = x + (w - dw) / 2;
+                int dy = y + (h - dh) / 2;
+                XTransform identity = {{
+                    { XDoubleToFixed(1), 0, 0 },
+                    { 0, XDoubleToFixed(1), 0 },
+                    { 0, 0, XDoubleToFixed(1) },
+                }};
+                XTransform pop_scale = identity;
+                pop_scale.matrix[0][0] = XDoubleToFixed((double)w / dw);
+                pop_scale.matrix[1][1] = XDoubleToFixed((double)h / dh);
+                XRenderSetPictureFilter(dpy, t->pic, FilterBest, nullptr, 0);
+                XRenderSetPictureTransform(dpy, t->pic, &pop_scale);
+                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                                 destination, 0, 0, 0, 0, dx, dy,
+                                 (unsigned)dw, (unsigned)dh);
+                XRenderSetPictureTransform(dpy, t->pic, &identity);
+                XRenderSetPictureFilter(dpy, t->pic, FilterNearest,
+                                        nullptr, 0);
+            } else {
+                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                                 destination, 0, 0, 0, 0, x, y,
+                                 (unsigned)w, (unsigned)h);
+            }
         }
     }
 }
@@ -1253,7 +1455,10 @@ void compositor_paint(double t)
     previous_paint = t;
     if (elapsed < 0.0)
         elapsed = 0.0;
-    fade_step = 1.0 - pow(FADE_REMAINDER, elapsed / FADE_SECONDS);
+    double fs = fade_seconds();
+    if (fs < 0.05)
+        fs = 0.05;
+    fade_step = 1.0 - pow(FADE_REMAINDER, elapsed / fs);
 
     Window rret, pret, *children;
     unsigned n;
