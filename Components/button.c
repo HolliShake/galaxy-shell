@@ -21,20 +21,20 @@ void galaxy_button_draw(Window window, const GalaxyButton *button)
         bool emphasized = button->hovered || button->pressed;
         switch (button->variant) {
         case GALAXY_BUTTON_FILLED:
-            fill = emphasized ? pal(PAL_CYAN) : pal(PAL_PRIMARY_CONTAINER);
-            text = emphasized ? pal(PAL_TEXT) : pal(PAL_ON_PRIMARY);
+            fill = emphasized ? pal(PAL_PRIMARY) : pal(PAL_PRIMARY_CONTAINER);
+            text = emphasized ? pal(PAL_BG) : pal(PAL_ON_PRIMARY);
             break;
         case GALAXY_BUTTON_TONAL:
-            fill = emphasized ? pal_alpha(PAL_CYAN, 0x38) : pal(PAL_PANEL);
+            fill = emphasized ? pal_alpha(PAL_PRIMARY, 0x38) : pal(PAL_PANEL);
             text = pal(PAL_TEXT);
             break;
         case GALAXY_BUTTON_OUTLINED:
-            fill = emphasized ? pal_alpha(PAL_CYAN, 0x20) : rc8(0, 0, 0, 0);
+            fill = emphasized ? pal_alpha(PAL_PRIMARY, 0x20) : rc8(0, 0, 0, 0);
             border = pal(PAL_FRAME);
             break;
         case GALAXY_BUTTON_TEXT:
-            fill = emphasized ? pal_alpha(PAL_CYAN, 0x20) : rc8(0, 0, 0, 0);
-            text = pal(PAL_CYAN);
+            fill = emphasized ? pal_alpha(PAL_PRIMARY, 0x20) : rc8(0, 0, 0, 0);
+            text = pal(PAL_PRIMARY);
             break;
         }
     }

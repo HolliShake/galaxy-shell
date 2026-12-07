@@ -455,14 +455,14 @@ static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
                      int index)
 {
     if (is_sel) {                             /* selection highlight */
-        win_rounded(w, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd0), pal(PAL_CYAN),
+        win_rounded(w, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd0), pal(PAL_PRIMARY),
                     x, y, width, ROW_H - 6, 12);
     }
 
     /* the icon tile: sized to the configured icon size (+ padding) */
     int ts = icon_size() + 12;                 /* tile size              */
     int ty = y + (ROW_H - 6 - ts) / 2;        /* centered vertically   */
-    win_rounded(w, hsl_color(fmod(index * 137.508, 360.0), 0.72, 0.58, 255),
+    win_rounded(w, pal_icon_fallback((unsigned)index),
                 rc8(0x00, 0x00, 0x00, 0x30), x + 14, ty, ts, ts, 10);
 
     /* the tile content: themed icon when available, letter otherwise */
@@ -491,7 +491,7 @@ static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
         }
         XftFont *tf = font_get(FONT_LAUNCH_BOLD);
         draw_text(w, tf, x + 14 + ts / 2 - text_width(tf, tile) / 2,
-                  ty + ts / 2 + 5, tile, rc8(0xff, 0xff, 0xff, 0xff));
+                  ty + ts / 2 + 5, tile, pal(PAL_BG));
     }
 
     /* the label: app name, or "Run: <query>" for the command row */
@@ -555,7 +555,7 @@ void launcher_paint(void)
 
     /* header: prompt + query + caret */
     XftFont *qf = font_get(FONT_LAUNCH_QUERY);
-    draw_text(w, qf, X + 28, Y + 44, "\xc2\xbb", pal(PAL_CYAN));
+    draw_text(w, qf, X + 28, Y + 44, "\xc2\xbb", pal(PAL_PRIMARY));
     int tx = X + 28 + text_width(qf, "\xc2\xbb") + 12;
     int maxqw = W - 60 - (tx - X);            /* query never leaves the box */
     char shown[128];
@@ -564,7 +564,7 @@ void launcher_paint(void)
         shown[strlen(shown) - 1] = '\0';      /* truncate from the right */
     if (shown[0])
         draw_text(w, qf, tx, Y + 44, shown, pal(PAL_TEXT));
-    win_fill(w, pal(PAL_CYAN), tx + text_width(qf, shown) + 4, Y + 30, 2, 20);
+    win_fill(w, pal(PAL_PRIMARY), tx + text_width(qf, shown) + 4, Y + 30, 2, 20);
 
     /* rows */
     int rows_y = Y + HEAD_H;

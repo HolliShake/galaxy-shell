@@ -316,7 +316,6 @@ void wm_manage(Window w)
     ewmh_set_client_states(c);
 
     frame_show(c);                            /* map frame + NormalState */
-    XMapWindow(dpy, c->win);                  /* ... and the client      */
 
     wm_focus(c);                             /* focus first, so a tiled  */
     if (ws_tiling[c->ws] && !c->floating)    /* layout makes it master   */
@@ -706,7 +705,7 @@ void wm_set_maximized(Client *c, bool on)
         c->save_w = c->w; c->save_h = c->h;
         c->maximized = true;
         frame_set_geometry(c, 0, GALAXY_PANEL_H, sw,
-                           sh - GALAXY_PANEL_H - taskbar_height());
+                           sh - GALAXY_PANEL_H - taskbar_workarea_height());
         if (c->ws == ws_current && !c->hidden)
             XRaiseWindow(dpy, c->frame);      /* cover the tiled windows */
     } else {
@@ -1053,14 +1052,12 @@ void wm_dispatch(XEvent *e)
     }
 
     case UnmapNotify: {
-        /* frame_hide() sends a synthetic UnmapNotify to hidden clients
-         * (ICCCM iconic semantics); it must not unmanage them.  Only real,
-         * server-generated unmaps (the app withdrew/destroyed its window)
-         * take the client out of the list. */
+        /* WM-induced unmaps during hide/minimize keep the client managed.
+         * A visible client's own unmap is a withdrawal. */
         if (e->xunmap.send_event)
             break;
         Client *c = wm_find_client(e->xunmap.window);
-        if (c)
+        if (c && !c->hidden && !c->minimized)
             wm_unmanage(c, false);
         break;
     }

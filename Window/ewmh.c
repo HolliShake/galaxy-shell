@@ -165,9 +165,9 @@ void ewmh_init(void)
                     XInternAtom(dpy, "UTF8_STRING", False), 8, PropModeReplace,
                     (unsigned char *)buf, len);
 
-    /* work area: the whole screen minus the panel strip */
+    /* The floating intellihide dock overlays the work area. */
     long workarea[4] = { 0, 0, sw,
-                        sh - GALAXY_PANEL_H - taskbar_height() };
+                        sh - GALAXY_PANEL_H - taskbar_workarea_height() };
     XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)workarea, 4);
 

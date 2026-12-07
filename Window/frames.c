@@ -61,24 +61,6 @@ static int frame_radius(void)
     return r;
 }
 
-/*
- * mix() — blend two opaque premultiplied colors (t = 0 → a, 1 → b).
- * Used to derive solid tonal band colors from palette roles without
- * alpha tricks (a translucent band would replace, not cover, the
- * card glass painted underneath).
- */
-static XRenderColor mix(XRenderColor a, XRenderColor b, double t)
-{
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    return (XRenderColor){
-        (unsigned short)(a.red   + (b.red   - a.red)   * t),
-        (unsigned short)(a.green + (b.green - a.green) * t),
-        (unsigned short)(a.blue  + (b.blue  - a.blue)  * t),
-        0xffff,
-    };
-}
-
 /* ------------------------------------------------------------------ */
 /* Frame creation / destruction                                         */
 /* ------------------------------------------------------------------ */
@@ -121,11 +103,12 @@ void frame_create(Client *c, XWindowAttributes *wa)
         py = GALAXY_PANEL_H + 28 + (cascade % 8) * 30;
         cascade++;
     }
-    /* clamp: keep the frame on screen, clear of panel and taskbar */
+    /* Clamp on screen and below the panel; the dock intellihides on overlap. */
     if (px + c->w > sw - 4) px = (c->w < sw - 8) ? 4 : 4;
     if (px < 4) px = 4;
     if (py < GALAXY_PANEL_H + 4) py = GALAXY_PANEL_H + 4;
-    if (py + c->h > sh - taskbar_height() - 4) py = GALAXY_PANEL_H + 4;
+    if (py + c->h > sh - taskbar_workarea_height() - 4)
+        py = GALAXY_PANEL_H + 4;
     c->x = px;
     c->y = py;
 
@@ -179,31 +162,21 @@ void frame_show(Client *c)
 {
     c->hidden = false;
     XMapWindow(dpy, c->frame);
+    XMapWindow(dpy, c->win);
     icccm_set_state(c, NormalState);      /* NormalState == 1 */
 }
 
 /*
  * frame_hide() — move a client out of sight (workspace switch).
  *
- * Beyond unmapping the frame, ICCCM requires telling the app it is no
- * longer viewable: a synthetic UnmapNotify to the client plus the
- * WM_STATE property flipped to IconicState.  (wm_dispatch ignores
- * that synthetic unmap on purpose — see its UnmapNotify case.)
+ * Unmap both the frame and client so the client receives a real
+ * UnmapNotify and a matching MapNotify when it is shown again.
  */
 void frame_hide(Client *c)
 {
     c->hidden = true;
+    XUnmapWindow(dpy, c->win);
     XUnmapWindow(dpy, c->frame);
-
-    /* tell the client it is no longer viewable (ICCCM iconify semantics) */
-    XEvent ev;
-    memset(&ev, 0, sizeof ev);
-    ev.type = UnmapNotify;
-    ev.xunmap.window = c->win;
-    ev.xunmap.event = c->win;
-    ev.xunmap.from_configure = False;
-    XSendEvent(dpy, c->win, False, StructureNotifyMask, &ev);
-
     icccm_set_state(c, IconicState);     /* IconicState == 3 */
 }
 
@@ -300,11 +273,10 @@ static void draw_text_clipped(Window w, XftFont *f, int x, int y,
  *
  * The decorated frame is one rounded "card" (corner radius from
  * galaxy.conf [material] corner_radius): a 1-px outline ring (primary
- * when active, outlineVariant when not) around a surfaceContainerHigh
- * glass fill, an elevated tonal title strip, Mac-style controls and a
- * centered clipped title. The client window covers everything between
- * the title strip and the bottom band. Fullscreen clients and docks
- * draw no decoration.
+ * when active, outlineVariant when not) around the same translucent
+ * surfaceContainer used by the panel and dock, with Mac-style controls
+ * and a centered clipped title. Fullscreen clients and docks draw no
+ * decoration.
  */
 void frame_draw(Client *c)
 {
@@ -323,21 +295,11 @@ void frame_draw(Client *c)
 
     int T = GALAXY_TITLE_H;                    /* title strip height */
 
-    /* the Material card: 1-px outline ring + glass surface fill */
+    /* Match the panel and dock surface color and translucency. */
     win_rounded(f,
-                active ? pal_alpha(PAL_FRAME_BG, 0xe6) : pal_alpha(PAL_PANEL, 0xd0),
-                active ? pal_alpha(PAL_CYAN, 0x70) : pal(PAL_FRAME),
+                pal_alpha(PAL_PANEL, 0xe0),
+                active ? pal_alpha(PAL_PRIMARY, 0x70) : pal(PAL_FRAME),
                 0, 0, W, H, R);
-
-    /* elevated title strip: a solid tonal band (primary-tinted when
-     * active), rounded top corners matching the card, bottom edge
-     * tucked under the client window */
-    if (R > 1) {
-        XRenderColor band = active
-            ? mix(pal(PAL_FRAME_BG), pal(PAL_PRIMARY_CONTAINER), 0.30)
-            : mix(pal(PAL_FRAME_BG), pal(PAL_BG), 0.35);
-        win_rounded(f, band, rc8(0, 0, 0, 0), 1, 1, W - 2, T + R - 1, R - 1);
-    }
 
     /* Mac-style close, minimize and maximize controls on the left. */
     int cy = T / 2 - CONTROL_RADIUS;

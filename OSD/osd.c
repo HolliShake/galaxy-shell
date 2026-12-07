@@ -48,7 +48,7 @@ static void draw_osd(Osd *o)
 {
     win_fill(o->w, rc8(0, 0, 0, 0), 0, 0, o->wd, o->ht);
     /* translucent surfaceContainerHigh glass with a primary outline */
-    win_rounded(o->w, pal_alpha(PAL_FRAME_BG, 0xe0), pal_alpha(PAL_CYAN, 0xb4),
+    win_rounded(o->w, pal_alpha(PAL_FRAME_BG, 0xe0), pal_alpha(PAL_PRIMARY, 0xb4),
                 0, 0, o->wd, o->ht, 12);
 
     XftFont *ft = font_get(FONT_OSD_TITLE);
@@ -70,9 +70,10 @@ static void draw_pill(void)
         return;
     win_fill(pill->w, rc8(0, 0, 0, 0), 0, 0, pill->wd, pill->ht);
     /* surfaceContainerHigh glass with a primary outline */
-    win_rounded(pill->w, pal_alpha(PAL_FRAME_BG, 0xf0), pal_alpha(PAL_CYAN, 0xb4),
+    win_rounded(pill->w, pal_alpha(PAL_FRAME_BG, 0xf0), pal_alpha(PAL_PRIMARY, 0xb4),
                 0, 0, pill->wd, pill->ht, 16);
-    win_grad(pill->w, 0, pill->ht - 2, pill->wd, 2, pal(PAL_CYAN), pal(PAL_VIOLET), true);
+    win_grad(pill->w, 0, pill->ht - 2, pill->wd, 2,
+             pal(PAL_PRIMARY), pal(PAL_SECONDARY), true);
 
     /* title centered */
     XftFont *f = font_get(FONT_OSD_BIG);
@@ -89,7 +90,7 @@ static void draw_pill(void)
     for (int i = 0; i < dots; i++) {
         bool on = (i == idx);                    /* ours shines */
         win_diamond(pill->w, dx + i * 18 + 4, pill->ht - 22, on ? 4 : 3,
-                    on ? pal(PAL_CYAN) : pal(PAL_FRAME));
+                    on ? pal(PAL_PRIMARY) : pal(PAL_FRAME));
     }
 }
 

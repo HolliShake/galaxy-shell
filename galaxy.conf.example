@@ -3,9 +3,9 @@
 # Copy to ~/.config/galaxyshell/galaxy.conf (or /etc/xdg/galaxyshell/
 # galaxy.conf for system-wide defaults; the user file wins).
 #
-# The shell is Material-themed: the palette is generated from a single
-# accent color, fonts/blur/corner-radius/icon-theme are configurable,
-# and app icons follow the freedesktop.org Icon Theme Specification.
+# The shell uses the Gruvbox palette with configurable dark/light mode,
+# fonts, blur and corner radius. App icons follow the freedesktop.org
+# Icon Theme Specification.
 
 [fonts]
 # UI font family (any fontconfig family name).
@@ -16,11 +16,7 @@ mono_family = DejaVu Sans Mono
 size = 10
 
 [theme]
-# The Material source color: the whole tonal palette (primary,
-# secondary, tertiary, surfaces, text tones) is generated from it.
-# Any #rrggbb works.
-accent = #7b4dff
-# Dark scheme (false = light scheme: surfaces flip to light tones).
+# Gruvbox dark scheme (false = Gruvbox light scheme).
 dark = true
 
 [material]
@@ -38,9 +34,10 @@ corner_radius = 16
 # Adwaita).  Lookups follow the theme's index.theme inheritance chain.
 theme = hicolor
 # Icon size for launcher rows in pixels, 16..48.
-size = 24
+size = 48
 
 [taskbar]
-# Reserved bottom work-area height in pixels, 72..128, including the
-# floating dock's bottom clearance.
+# Rounded capsule dock height in pixels, 72..128, including bottom clearance.
 height = 88
+# Base app/menu icon size in pixels, 25..100. Hover magnification is capped at 100.
+icon_size = 35

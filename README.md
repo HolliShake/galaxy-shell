@@ -2,11 +2,9 @@
 
 GalaxyShell is a complete desktop-environment shell written **from scratch** in
 C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
-process, one X connection, one event loop.  The visual identity is
-**Material Design over a procedural galaxy**: a tonal palette generated from a
-single configurable accent color, Material typography, shapes and frosted-glass
-blur — over a procedurally generated nebula wallpaper, drifting aurora
-curtains and a twinkling starfield.
+process, one X connection, one event loop. The visual identity pairs a
+**Gruvbox palette and Material-inspired glass surfaces** with a procedurally
+generated nebula wallpaper, drifting aurora curtains and a twinkling starfield.
 
 ```
    Compositor/   XComposite-based compositor (runtime-loaded) + animated galaxy wallpaper
@@ -58,20 +56,20 @@ GalaxyShell reads INI-style config from the XDG locations —
 | `[fonts] family` | `DejaVu Sans` | UI font family (any fontconfig name) |
 | `[fonts] mono_family` | `DejaVu Sans Mono` | clock font family |
 | `[fonts] size` | `10` | base font size (the type ramp derives from it) |
-| `[theme] accent` | `#7b4dff` | Material source color — the whole tonal palette is generated from it |
-| `[theme] dark` | `true` | dark scheme (`false` = light surfaces and tones) |
+| `[theme] dark` | `true` | Gruvbox dark scheme (`false` = Gruvbox light) |
 | `[material] blur` | `true` | frosted-glass blur behind the panel and the launcher dialog |
 | `[material] blur_strength` | `12` | blur radius in px (0–16) |
 | `[material] corner_radius` | `16` | window border radius in px (0–24) |
 | `[icons] theme` | `hicolor` | icon theme per the Icon Theme Specification |
 | `[icons] size` | `24` | launcher icon size in px (16–48) |
-| `[taskbar] height` | `88` | reserved bottom work area including dock clearance (72–128 px) |
+| `[taskbar] height` | `88` | dock height including bottom clearance (72–128 px; expands for large icons) |
+| `[taskbar] icon_size` | `32` | base dock icon size in px (25–100; hover size capped at 100) |
 
 ## Features
 
-- **Material theming**: the palette (primary, secondary, tertiary, surfaces,
-  containers, text tones, error) is generated at runtime from the configured
-  accent color, dark or light.  Windows are rounded "cards" (configurable
+- **Gruvbox theming**: fixed dark and light palettes provide orange, purple,
+  yellow, aqua, red, and coordinated surface/text tones. Windows are rounded
+  "cards" (configurable
   corner radius) with outline rings, tonal title strips and full-round close
   buttons; selected rows use primaryContainer; the panel and launcher dialog
   sit on real backdrop **blur** (composited mode).  Fonts are configurable
@@ -86,13 +84,16 @@ GalaxyShell reads INI-style config from the XDG locations —
   launcher size; missing or unsupported icons fall back to letter tiles.
 - **Taskbar**: a centered, floating Material glass dock with a persistent
   GalaxyShell launcher icon and app icons for current-workspace windows.
-  Icons magnify under the pointer; small dots indicate running, focused and
-  minimized windows. Clicking the launcher opens the app menu; clicking an
-  app focuses, minimizes or restores it with the genie animation. The dock
-  casts a shadow, blurs only its own backdrop and leaves configurable
-  clearance in the tiling and EWMH work areas (`[taskbar] height`).
+  The menu uses a hand-drawn 3×3 grid; app icons sit in rounded-square
+  wrappers inside a strongly rounded capsule dock. Icon size is configurable.
+  Icons magnify smoothly under the pointer; a small centered dot below each
+  running app mirrors the macOS Dock indicator. Clicking the launcher opens
+  the app menu; clicking an app focuses, minimizes or restores it with the genie animation. The dock
+  casts a shadow, blurs only its own backdrop, and intellihides when an
+  application overlaps it; moving to the screen edge reveals it. It overlays
+  the work area rather than leaving a blank strip below maximized windows.
 - **Compiz-style minimize genie**: minimizing a window funnels it into
-  its taskbar button as 26 horizontal strips whose widths and
+  its taskbar button as up to 96 smoothly scaled horizontal bands whose widths and
   positions converge on the button (~0.42 s, bottom strips leading,
   smoothstepped — the classic "magic lamp"); restoring pulls it back
   out in reverse.  The hide itself (unmap, ICCCM IconicState, refocus,
@@ -122,7 +123,8 @@ GalaxyShell reads INI-style config from the XDG locations —
   `/usr/share/applications` and `~/.local/share/applications`, arrow-key
   navigation, themed app icons, plus a "Run: ..." row that executes
   arbitrary shell commands (spawned via `/bin/sh -c`, detached with setsid
-  so apps survive the shell).  `Terminal=true` entries are run through
+  rather than tied to the shell process). Managed app windows are asked to
+  close when GalaxyShell exits. `Terminal=true` entries use
   `x-terminal-emulator -e`.
 - **OSD**: fade-in/out notification bubbles (bottom right), workspace pill
   with dot indicator, alt-tab pill, full-date clock popup.
@@ -145,7 +147,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 | Super+I | minimize to the taskbar (genie warp; click the button or re-map to restore) |
 | Super+F / Super+M | fullscreen / maximize |
 | arrows (floating windows) | nudge window |
-| Super+Shift+Escape | quit (restores all clients to the root) |
+| Super+Shift+Escape | quit (requests app closure; force-closes after 1.5 s) |
 | drag title bar / Super+drag | move; borders or Super+right-drag resize; double-click title = maximize |
 
 ## Testing

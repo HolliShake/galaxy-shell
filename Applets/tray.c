@@ -23,8 +23,8 @@ int applet_tray_draw(Window w, int x)
     int H = GALAXY_PANEL_H;                  /* panel height, for centering */
 
     int dx = sw - 176;                       /* group anchor near right edge */
-    win_diamond(w, dx, H / 2, TRAY_DOT_R, pal(PAL_VIOLET));
-    win_diamond(w, dx + 12, H / 2, TRAY_DOT_R, pal(PAL_CYAN));
-    win_diamond(w, dx + 24, H / 2, TRAY_DOT_R, pal(PAL_PINK));
+    win_diamond(w, dx, H / 2, TRAY_DOT_R, pal(PAL_SECONDARY));
+    win_diamond(w, dx + 12, H / 2, TRAY_DOT_R, pal(PAL_PRIMARY));
+    win_diamond(w, dx + 24, H / 2, TRAY_DOT_R, pal(PAL_TERTIARY));
     return x;                                /* consumes no left-side space */
 }

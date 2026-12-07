@@ -46,11 +46,12 @@ void wm_arrange(void)
     if (!n)
         return;                          /* nothing to lay out */
 
-    /* free area: between the panel and the taskbar, gap margins */
+    /* Free area: below the panel, with the floating dock overlaying it. */
     const int ax = GALAXY_GAP;
     const int ay = GALAXY_PANEL_H + GALAXY_GAP;
     const int aw = sw - 2 * GALAXY_GAP;
-    const int ah = sh - GALAXY_PANEL_H - taskbar_height() - 2 * GALAXY_GAP;
+    const int ah = sh - GALAXY_PANEL_H - taskbar_workarea_height() -
+                   2 * GALAXY_GAP;
     if (aw < 60 || ah < 60)              /* too small to bother */
         return;
 

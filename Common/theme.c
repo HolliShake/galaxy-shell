@@ -11,108 +11,55 @@
 #include "galaxy/galaxy.h"
 
 /* ------------------------------------------------------------------ */
-/* Palette: Material Design tonal scheme                                */
+/* Palette: Gruvbox dark/light scheme                                    */
 /* ------------------------------------------------------------------ */
 
 /*
- * palette — the shell's color roles, in Material Design terms:
+ * palette — the shell's semantic color roles:
  *
- *   PAL_CYAN   primary                PAL_TEXT      onSurface
- *   PAL_VIOLET secondary              PAL_TEXT_DIM  onSurfaceVariant
- *   PAL_PINK   tertiary                PAL_FRAME    outlineVariant
- *   PAL_BG     background              PAL_FRAME_BG surfaceContainerHigh
- *   PAL_PANEL  surfaceContainer        PAL_DANGER    error
+ *   PAL_PRIMARY orange                PAL_TEXT      foreground
+ *   PAL_SECONDARY purple              PAL_TEXT_DIM  gray
+ *   PAL_TERTIARY yellow               PAL_FRAME    outline
+ *   PAL_BG     background              PAL_FRAME_BG raised surface
+ *   PAL_PANEL  panel surface           PAL_DANGER    red
  *
- * Values are generated at runtime by material_palette() from the
- * configured accent color and dark/light scheme (galaxy.conf
- * [theme] accent = / dark =), so the whole shell restyles from one
- * key.  Always fetch through pal()/pal_alpha(), which premultiply.
+ * The colors are fixed Gruvbox tones; [theme] dark selects the dark
+ * or light variant. Always fetch through pal()/pal_alpha(), which
+ * premultiply.
  */
 static XRenderColor palette[PAL_COUNT];
 
 /*
- * hsl_raw() — straight (non-premultiplied) HSL color.  The public
- * hsl_color() is the premultiplied variant used for launcher tiles.
+ * gruvbox_rgb() — convert an opaque 24-bit RGB color to XRender form.
  */
-static XRenderColor hsl_raw(double h, double s, double l)
+static XRenderColor gruvbox_rgb(uint32_t hex)
 {
-    double hp = fmod(fmod(h, 360.0) + 360.0, 360.0) / 60.0;  /* h into 0..6 */
-    double c = (1.0 - fabs(2.0 * l - 1.0)) * s;              /* chroma     */
-    double x = c * (1.0 - fabs(fmod(hp, 2.0) - 1.0));        /* ramp       */
-    double r = 0, g = 0, b = 0;
-    if      (hp < 1) { r = c; g = x; }                        /* 0-60   */
-    else if (hp < 2) { r = x; g = c; }                        /* 60-120 */
-    else if (hp < 3) { g = c; b = x; }
-    else if (hp < 4) { g = x; b = c; }
-    else if (hp < 5) { r = x; b = c; }
-    else             { r = c; b = x; }                        /* 300-360 */
-    double m = l - c / 2.0;                                   /* lift to l */
-    return (XRenderColor){
-        (unsigned short)((r + m) * 0xffff),
-        (unsigned short)((g + m) * 0xffff),
-        (unsigned short)((b + m) * 0xffff),
-        0xffff,
-    };
+    return rc8((int)((hex >> 16) & 0xff), (int)((hex >> 8) & 0xff),
+               (int)(hex & 0xff), 255);
 }
 
 /*
- * material_palette() — build the whole palette from the configured
- * accent color, Material-You style: every role is a tone of the accent
- * hue (secondary/tertiary are slight hue rotations), with surface and
- * text tones swapped between the dark and light schemes.  Called by
- * theme_init() before anything draws.
+ * gruvbox_palette() — assign Gruvbox dark or light colors to the
+ * shell's semantic roles before any surfaces are drawn.
  */
-static void material_palette(void)
+static void gruvbox_palette(void)
 {
-    /* the source color: [theme] accent = #rrggbb */
-    unsigned long accent = cfg_hex("theme.accent", 0x7b4dffUL);
     bool dark = cfg_bool("theme.dark", true);
 
-    /* accent → HSL; keep the hue, normalize saturation into the
-     * range where tonal generation looks Material rather than neon */
-    XRenderColor ac = rc8((int)((accent >> 16) & 0xff),
-                         (int)((accent >> 8) & 0xff),
-                         (int)(accent & 0xff), 255);
-    double rr = ac.red / 65535.0, gg = ac.green / 65535.0, bb = ac.blue / 65535.0;
-    double mx = fmax(rr, fmax(gg, bb)), mn = fmin(rr, fmin(gg, bb));
-    double hue = 0.0, sat = 0.0, lig = (mx + mn) / 2.0;
-    (void)lig;
-    if (mx != mn) {
-        double d = mx - mn;
-        sat = lig > 0.5 ? d / (2.0 - mx - mn) : d / (mx + mn);
-        if (mx == rr)      hue = 60.0 * fmod((gg - bb) / d, 6.0);
-        else if (mx == gg) hue = 60.0 * ((bb - rr) / d + 2.0);
-        else               hue = 60.0 * ((rr - gg) / d + 4.0);
-        if (hue < 0) hue += 360.0;
-    }
-    if (sat < 0.30) sat = 0.30;             /* too gray → still an accent */
-    if (sat > 0.95) sat = 0.95;
+    palette[PAL_BG]        = gruvbox_rgb(dark ? 0x282828 : 0xfbf1c7);
+    palette[PAL_PANEL]     = gruvbox_rgb(dark ? 0x32302f : 0xf2e5bc);
+    palette[PAL_FRAME_BG]  = gruvbox_rgb(dark ? 0x3c3836 : 0xebdbb2);
+    palette[PAL_TEXT]      = gruvbox_rgb(dark ? 0xebdbb2 : 0x3c3836);
+    palette[PAL_TEXT_DIM]  = gruvbox_rgb(dark ? 0xa89984 : 0x7c6f64);
+    palette[PAL_FRAME]     = gruvbox_rgb(dark ? 0x665c54 : 0xbdae93);
 
-    double sec_h = fmod(hue + 18.0, 360.0);  /* secondary hue rotation   */
-    double ter_h = fmod(hue + 328.0, 360.0); /* tertiary (≈ hue − 32°)    */
-
-    /* surfaces and text: tones flip between the two schemes */
-    palette[PAL_BG]        = hsl_raw(hue, 0.18, dark ? 0.060 : 0.965);
-    palette[PAL_PANEL]     = hsl_raw(hue, 0.20, dark ? 0.105 : 0.955);
-    palette[PAL_FRAME_BG]  = hsl_raw(hue, 0.20, dark ? 0.130 : 0.925);
-    palette[PAL_TEXT]      = hsl_raw(hue, 0.10, dark ? 0.920 : 0.130);
-    palette[PAL_TEXT_DIM]  = hsl_raw(hue, 0.10, dark ? 0.680 : 0.420);
-    palette[PAL_FRAME]     = hsl_raw(hue, 0.14, dark ? 0.300 : 0.620);
-
-    /* accent tones: the dark scheme uses light tones and vice versa */
-    palette[PAL_CYAN]      = hsl_raw(hue, sat,         dark ? 0.78 : 0.42);
-    palette[PAL_VIOLET]    = hsl_raw(sec_h, sat * 0.8, dark ? 0.72 : 0.42);
-    palette[PAL_PINK]      = hsl_raw(ter_h, sat * 0.75, dark ? 0.74 : 0.46);
-    palette[PAL_TEAL]      = hsl_raw(fmod(hue + 40.0, 360.0), 0.50,
-                                     dark ? 0.45 : 0.35);
-    palette[PAL_PRIMARY_CONTAINER] = hsl_raw(hue, sat * 0.85,
-                                             dark ? 0.32 : 0.89);
-    palette[PAL_ON_PRIMARY] = hsl_raw(hue, 0.15, dark ? 0.98 : 0.13);
-
-    /* error tones per the Material dark/light schemes */
-    palette[PAL_DANGER]    = dark
-        ? (XRenderColor){ 0xf2f2, 0xb8b8, 0xb5b5, 0xffff }   /* #F2B8B5 */
-        : (XRenderColor){ 0xb3b3, 0x2626, 0x1e1e, 0xffff };  /* #B3261E */
+    palette[PAL_PRIMARY]   = gruvbox_rgb(dark ? 0xfe8019 : 0xaf3a03);
+    palette[PAL_SECONDARY] = gruvbox_rgb(dark ? 0xd3869b : 0x8f3f71);
+    palette[PAL_TERTIARY]  = gruvbox_rgb(dark ? 0xfabd2f : 0xb57614);
+    palette[PAL_AQUA]      = gruvbox_rgb(dark ? 0x8ec07c : 0x427b58);
+    palette[PAL_PRIMARY_CONTAINER] = gruvbox_rgb(dark ? 0x504945 : 0xd5c4a1);
+    palette[PAL_ON_PRIMARY] = gruvbox_rgb(dark ? 0xebdbb2 : 0x3c3836);
+    palette[PAL_DANGER]    = gruvbox_rgb(dark ? 0xfb4934 : 0x9d0006);
 }
 
 /*
@@ -140,6 +87,15 @@ XRenderColor pal(PalId id)
     return premul(palette[id]);
 }
 
+/* Cycle fallback app tiles through the Gruvbox accent colors. */
+XRenderColor pal_icon_fallback(unsigned int index)
+{
+    static const PalId roles[] = {
+        PAL_PRIMARY, PAL_SECONDARY, PAL_TERTIARY, PAL_AQUA, PAL_DANGER,
+    };
+    return pal(roles[index % (sizeof roles / sizeof roles[0])]);
+}
+
 /*
  * pal_alpha() — fetch a palette color with a custom 8-bit alpha
  * (premultiplied).  This is how every glass surface derives its
@@ -160,8 +116,7 @@ XRenderColor pal_alpha(PalId id, int a)
 
 /*
  * pal_name() — CSS-style "#rrggbb" of a palette entry; used for docs
- * and debugging output, never for drawing.  The palette is generated
- * at runtime, so the strings are computed on the fly.
+ * and debugging output, never for drawing.
  */
 const char *pal_name(PalId id)
 {
@@ -212,14 +167,14 @@ static void build_font_patterns(void)
 }
 
 /*
- * theme_init() — build the Material palette from the config and open
+ * theme_init() — build the Gruvbox palette from the config and open
  * every font once.  Each pattern gets two fallbacks (generic DejaVu
  * Sans, then the classic fixed X font) so a missing style degrades to
  * a readable font instead of disabling all text on that surface.
  */
 void theme_init(void)
 {
-    material_palette();                       /* palette from galaxy.conf */
+    gruvbox_palette();                        /* selected dark/light scheme */
     build_font_patterns();                    /* fonts from galaxy.conf  */
 
     for (int i = 0; i < FONT_COUNT; i++) {    /* one slot per font id */
@@ -598,25 +553,3 @@ void win_diamond(Window w, int cx, int cy, int r, XRenderColor c)
     tri_batch(p, c, fan, 4);
 }
 
-/*
- * hsl_color() — convert HSL (h in degrees, s/l in 0..1) to a
- * premultiplied XRenderColor; the launcher's letter tiles use it to
- * hue-rotate through the aurora.  Standard fast HSL→RGB with the
- * sector-wise chroma ramp.
- */
-XRenderColor hsl_color(double h, double s, double l, int a)
-{
-    double hp = fmod(fmod(h, 360.0) + 360.0, 360.0) / 60.0;  /* h into 0..6 */
-    double c = (1.0 - fabs(2.0 * l - 1.0)) * s;              /* chroma     */
-    double x = c * (1.0 - fabs(fmod(hp, 2.0) - 1.0));        /* ramp       */
-    double r = 0, g = 0, b = 0;
-    if      (hp < 1) { r = c; g = x; }                        /* 0-60   */
-    else if (hp < 2) { r = x; g = c; }                        /* 60-120 */
-    else if (hp < 3) { g = c; b = x; }                        /* ...    */
-    else if (hp < 4) { g = x; b = c; }
-    else if (hp < 5) { r = x; b = c; }
-    else             { r = c; b = x; }                        /* 300-360 */
-    double m = l - c / 2.0;                                   /* lift to l */
-    return rc8((int)((r + m) * 255.0), (int)((g + m) * 255.0),
-               (int)((b + m) * 255.0), a);
-}

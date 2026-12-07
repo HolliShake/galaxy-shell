@@ -210,23 +210,3 @@ bool cfg_bool(const char *key, bool def)
     return def;
 }
 
-/*
- * cfg_hex() — a hexadecimal color value ("#7b4dff" or "7b4dff"),
- * or <def>.  Used for the Material accent color.
- */
-unsigned long cfg_hex(const char *key, unsigned long def)
-{
-    for (int i = 0; i < cfg_n; i++) {
-        if (strcmp(cfg[i].key, key) == 0 && cfg[i].val[0]) {
-            const char *p = cfg[i].val;
-            if (*p == '#')
-                p++;                       /* allow the # prefix */
-            char *end = nullptr;
-            unsigned long v = strtoul(p, &end, 16);
-            if (end != p && *end == '\0')
-                return v & 0xffffffUL;
-            break;                         /* malformed: default */
-        }
-    }
-    return def;
-}

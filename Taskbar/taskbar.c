@@ -1,5 +1,5 @@
 /*
- * taskbar.c — the floating Material dock (Taskbar/): a centered glass
+ * taskbar.c — the floating Gruvbox dock (Taskbar/): a centered glass
  * shelf with a launcher button and one icon per current-workspace window.
  *
  * Icons magnify on hover and running windows show a small state dot.
@@ -15,10 +15,12 @@
 /* Dock geometry constants (px). */
 #define TB_PAD          10
 #define TB_GAP           8
-#define TB_CELL         48
-#define TB_ICON_BASE    32
-#define TB_ICON_NEAR    40
-#define TB_ICON_HOVER   48
+#define TB_ICON_MIN     25
+#define TB_ICON_MAX    100
+#define TB_ICON_HOVER_DELTA 16
+#define TB_ICON_DOT      4
+#define TB_ICON_DOT_GAP  4
+#define TB_ICON_VPAD     8
 #define TB_BOTTOM_GAP   12
 #define TB_MAX_CLIENTS 128
 #define TB_MAX_BUTTONS (TB_MAX_CLIENTS + 1)
@@ -31,23 +33,84 @@ static struct {
     Client *c;
     bool    launcher;
     int     x, w;
+    double  scale, target_scale;
 } s_btn[TB_MAX_BUTTONS];
 static int s_btn_n = 0;
-static int s_hovered = -1;
+static int s_pointer_x;
+static bool s_pointer_active;
 
 static Window tb_win = None;
-static int tb_x, tb_y, tb_w, tb_h;
+static int tb_x, tb_y, tb_home_y, tb_w, tb_h;
+static int tb_gap = TB_GAP;
+static double tb_slide;
+static unsigned long tb_last_tick, tb_force_visible_until;
+static bool tb_hidden;
+
+static int taskbar_icon_size(void)
+{
+    static int size = 0;
+    if (!size)
+        size = cfg_int("taskbar.icon_size", 32, TB_ICON_MIN, TB_ICON_MAX);
+    return size;
+}
+
+static int taskbar_max_icon_size(void)
+{
+    int size = taskbar_icon_size() + TB_ICON_HOVER_DELTA;
+    return size > TB_ICON_MAX ? TB_ICON_MAX : size;
+}
+
+static void taskbar_update_targets(void)
+{
+    double max_scale = (double)taskbar_max_icon_size() / taskbar_icon_size();
+    for (int i = 0; i < s_btn_n; i++) {
+        if (!s_pointer_active) {
+            s_btn[i].target_scale = 1.0;
+            continue;
+        }
+        int center = s_btn[i].x + s_btn[i].w / 2;
+        double distance = fabs((double)s_pointer_x - center);
+        double spread = fmax(1.0, s_btn[i].w * 0.9);
+        double influence = exp(-(distance * distance) /
+                               (2.0 * spread * spread));
+        s_btn[i].target_scale = 1.0 + (max_scale - 1.0) * influence;
+    }
+}
+
+static void taskbar_set_button(int index, Client *c, bool launcher,
+                               int x, int w)
+{
+    if (s_btn[index].c != c || s_btn[index].launcher != launcher ||
+            s_btn[index].scale <= 0.0) {
+        s_btn[index].scale = 1.0;
+        s_btn[index].target_scale = 1.0;
+    }
+    s_btn[index].c = c;
+    s_btn[index].launcher = launcher;
+    s_btn[index].x = x;
+    s_btn[index].w = w;
+}
 
 /*
- * taskbar_height() — reserved bottom work-area height, including the
- * floating dock's bottom clearance.
+ * taskbar_height() — the dock's vertical extent, including bottom
+ * clearance. The floating intellihide dock does not reserve work area.
  */
 int taskbar_height(void)
 {
     static int h = -1;
-    if (h < 0)
+    if (h < 0) {
         h = cfg_int("taskbar.height", 88, 72, 128);
+        int needed = taskbar_max_icon_size() + TB_ICON_DOT_GAP +
+                     TB_ICON_DOT + 2 * TB_ICON_VPAD + TB_BOTTOM_GAP;
+        if (h < needed)
+            h = needed;
+    }
     return h;
+}
+
+int taskbar_workarea_height(void)
+{
+    return 0;
 }
 
 /*
@@ -176,37 +239,71 @@ void taskbar_icon_free(Client *c)
 }
 
 /*
- * draw_button() — paint the launcher glyph or a magnified app icon and
- * its running-state dot in one fixed-width dock cell.
+ * draw_button() — paint a smoothly magnified launcher/app icon and its
+ * fixed-position macOS-style running dot in one dock cell.
  */
 static void draw_button(Window w, Client *c, bool launcher,
                         int bx, int cell, int dock_h, int index)
 {
-    int icon_size = TB_ICON_BASE;
-    if (index == s_hovered)
-        icon_size = TB_ICON_HOVER;
-    else if (s_hovered >= 0 && abs(index - s_hovered) == 1)
-        icon_size = TB_ICON_NEAR;
+    int icon_size = (int)(taskbar_icon_size() * s_btn[index].scale + 0.5);
+    if (icon_size > TB_ICON_MAX)
+        icon_size = TB_ICON_MAX;
     if (icon_size > cell)
         icon_size = cell;
     if (icon_size < 1)
         return;
 
-    int ix = bx + (cell - icon_size) / 2;
-    int iy = dock_h - 12 - icon_size;
+    int center_x = bx + cell / 2;
+    int ix = center_x - icon_size / 2;
+    int icon_area_h = taskbar_max_icon_size() + TB_ICON_DOT_GAP +
+                      TB_ICON_DOT;
+    int icon_area_y = (dock_h - icon_area_h) / 2;
+    int icon_bottom = icon_area_y + taskbar_max_icon_size();
+    int iy = icon_bottom - icon_size;
+    int radius = icon_size / 4;
 
     if (launcher) {
         win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
-                    ix, iy, icon_size, icon_size, icon_size / 2);
-        win_diamond(w, ix + icon_size / 2, iy + icon_size / 2,
-                    icon_size / 4, pal(PAL_CYAN));
+                    ix, iy, icon_size, icon_size, radius);
+        int dot = icon_size / 10;
+        if (dot < 1)
+            dot = 1;
+        int gap = dot;
+        if (3 * dot + 2 * gap > icon_size)
+            gap = 0;
+        if (3 * dot > icon_size)
+            dot = icon_size / 3;
+        int grid_size = 3 * dot + 2 * gap;
+        if (dot > 0) {
+            int start_x = ix + (icon_size - grid_size) / 2;
+            int start_y = iy + (icon_size - grid_size) / 2;
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 3; col++) {
+                    win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
+                                start_x + col * (dot + gap),
+                                start_y + row * (dot + gap),
+                                dot, dot, dot / 3);
+                }
+            }
+        }
         return;
     }
 
+    int inset = icon_size / 12;
+    if (inset < 2)
+        inset = 2;
+    if (2 * inset >= icon_size)
+        inset = (icon_size - 1) / 2;
+    int inner_size = icon_size - 2 * inset;
+    if (inner_size < 1)
+        inner_size = 1;
+    win_rounded(w, pal(PAL_FRAME_BG), pal_alpha(PAL_FRAME, 0x60),
+                ix, iy, icon_size, icon_size, radius);
+
     load_client_icon(c);
     if (c->icon_pic && c->icon_w > 0 && c->icon_h > 0) {
-        double scale = fmin((double)icon_size / c->icon_w,
-                            (double)icon_size / c->icon_h);
+        double scale = fmin((double)inner_size / c->icon_w,
+                            (double)inner_size / c->icon_h);
         int dw = (int)(c->icon_w * scale + 0.5);
         int dh = (int)(c->icon_h * scale + 0.5);
         if (dw < 1) dw = 1;
@@ -224,14 +321,17 @@ static void draw_button(Window w, Client *c, bool launcher,
         XRenderSetPictureFilter(dpy, c->icon_pic, FilterBest, nullptr, 0);
         XRenderSetPictureTransform(dpy, c->icon_pic, &transform);
         XRenderComposite(dpy, PictOpOver, c->icon_pic, None, win_pic(w),
-                         0, 0, 0, 0, ix + (icon_size - dw) / 2,
-                         iy + (icon_size - dh) / 2, (unsigned)dw, (unsigned)dh);
+                         0, 0, 0, 0, ix + inset + (inner_size - dw) / 2,
+                         iy + inset + (inner_size - dh) / 2,
+                         (unsigned)dw, (unsigned)dh);
         XRenderSetPictureTransform(dpy, c->icon_pic, &identity);
         XRenderSetPictureFilter(dpy, c->icon_pic, FilterNearest, nullptr, 0);
     } else {
-        win_rounded(w, hsl_color(fmod(index * 137.508, 360.0), 0.72, 0.58, 255),
-                    rc8(0, 0, 0, 0x30), ix, iy, icon_size, icon_size,
-                    icon_size / 4);
+        int tile_x = ix + inset;
+        int tile_y = iy + inset;
+        win_rounded(w, pal_icon_fallback((unsigned)index),
+                    rc8(0, 0, 0, 0x30), tile_x, tile_y,
+                    inner_size, inner_size, inner_size / 4);
         char tile[2];
         const char *p = c->name;
         while (*p == ' ')
@@ -239,17 +339,17 @@ static void draw_button(Window w, Client *c, bool launcher,
         tile[0] = (char)toupper((unsigned char)(*p ? *p : '?'));
         tile[1] = '\0';
         XftFont *font = font_get(FONT_LAUNCH_BOLD);
-        draw_text(w, font, ix + icon_size / 2 - text_width(font, tile) / 2,
-                  iy + icon_size / 2 + 5, tile, rc8(255, 255, 255, 255));
+        if (font)
+            draw_text(w, font, tile_x + inner_size / 2 -
+                      text_width(font, tile) / 2,
+                      tile_y + (inner_size - font->height) / 2 + font->ascent,
+                      tile, pal(PAL_BG));
     }
 
-    int dot = 6;
-    int dx = bx + (cell - dot) / 2;
-    int dy = dock_h - 8 - dot;
-    XRenderColor indicator = c == g_focused && !c->minimized
-        ? pal(PAL_CYAN) : (c->minimized ? pal(PAL_FRAME) : pal(PAL_TEXT_DIM));
-    win_rounded(w, indicator, rc8(0, 0, 0, 0),
-                dx, dy, dot, dot, dot / 2);
+    int dx = center_x - TB_ICON_DOT / 2;
+    int dy = icon_area_y + taskbar_max_icon_size() + TB_ICON_DOT_GAP;
+    win_rounded(w, pal(PAL_TEXT_DIM), rc8(0, 0, 0, 0),
+                dx, dy, TB_ICON_DOT, TB_ICON_DOT, TB_ICON_DOT / 2);
 }
 
 /*
@@ -273,18 +373,36 @@ void taskbar_update(void)
     int max_width = sw - 24;
     if (max_width < 1)
         max_width = sw;
-    int cell_space = max_width - 2 * TB_PAD - (item_count - 1) * TB_GAP;
-    if (cell_space < item_count)
-        cell_space = item_count;
+    int pad = TB_PAD;
+    if (max_width < 2 * pad + item_count)
+        pad = (max_width - item_count) / 2;
+    if (pad < 0)
+        pad = 0;
+    int available = max_width - 2 * pad;
+    if (available < item_count)
+        available = item_count;
+    int gap = 0;
+    if (item_count > 1) {
+        int max_gap = (available - item_count) / (item_count - 1);
+        if (max_gap > TB_GAP)
+            max_gap = TB_GAP;
+        if (max_gap > 0)
+            gap = max_gap;
+    }
+    int cell_space = available - (item_count - 1) * gap;
     int cell = cell_space / item_count;
-    if (cell > TB_CELL)
-        cell = TB_CELL;
+    if (cell > taskbar_max_icon_size())
+        cell = taskbar_max_icon_size();
     if (cell < 1)
         cell = 1;
-    tb_w = 2 * TB_PAD + item_count * cell + (item_count - 1) * TB_GAP;
+    tb_gap = gap;
+    int content_w = item_count * cell + (item_count - 1) * tb_gap;
+    tb_w = 2 * pad + content_w;
+    int content_x = (tb_w - content_w) / 2;
     tb_h = dock_h;
     tb_x = (sw - tb_w) / 2;
-    tb_y = sh - taskbar_height();
+    tb_home_y = sh - taskbar_height();
+    tb_y = tb_home_y + (int)(tb_slide + 0.5);
     XMoveResizeWindow(dpy, w, tb_x, tb_y, (unsigned)tb_w, (unsigned)tb_h);
 
     win_fill(w, rc8(0, 0, 0, 0), 0, 0, tb_w, tb_h);
@@ -296,25 +414,19 @@ void taskbar_update(void)
     }
 
     s_btn_n = item_count;
-    if (s_hovered >= s_btn_n)
-        s_hovered = -1;
-    int x = TB_PAD;
-    s_btn[0].c = nullptr;
-    s_btn[0].launcher = true;
-    s_btn[0].x = x;
-    s_btn[0].w = cell;
-    draw_button(w, nullptr, true, x, cell, tb_h, 0);
-    x += cell + TB_GAP;
+    int x = content_x;
+    taskbar_set_button(0, nullptr, true, x, cell);
+    x += cell + tb_gap;
 
     for (int i = 0; i < n_clients; i++) {
         int index = i + 1;
-        s_btn[index].c = list[i];
-        s_btn[index].launcher = false;
-        s_btn[index].x = x;
-        s_btn[index].w = cell;
-        draw_button(w, list[i], false, x, cell, tb_h, index);
-        x += cell + TB_GAP;
+        taskbar_set_button(index, list[i], false, x, cell);
+        x += cell + tb_gap;
     }
+    taskbar_update_targets();
+    for (int i = 0; i < s_btn_n; i++)
+        draw_button(w, s_btn[i].c, s_btn[i].launcher,
+                    s_btn[i].x, s_btn[i].w, tb_h, i);
 }
 
 /*
@@ -352,28 +464,92 @@ void taskbar_motion(XMotionEvent *ev)
 {
     if (!ev)
         return;
-    int next = -1;
-    int best_distance = (TB_CELL + TB_GAP) / 2;
+    s_pointer_x = ev->x;
+    s_pointer_active = true;
+    taskbar_update_targets();
+}
+
+void taskbar_tick(void)
+{
+    if (!tb_win)
+        return;
+
+    unsigned long now = now_ms();
+    unsigned long elapsed = tb_last_tick ? now - tb_last_tick : 16;
+    tb_last_tick = now;
+    if (elapsed > 100)
+        elapsed = 100;
+
+    double icon_step = 1.0 - exp(-(double)elapsed / 55.0);
+    bool redraw_icons = false;
     for (int i = 0; i < s_btn_n; i++) {
-        int center = s_btn[i].x + s_btn[i].w / 2;
-        int distance = abs(ev->x - center);
-        if (distance < best_distance) {
-            best_distance = distance;
-            next = i;
+        double delta = s_btn[i].target_scale - s_btn[i].scale;
+        if (fabs(delta) < 0.002) {
+            s_btn[i].scale = s_btn[i].target_scale;
+            continue;
+        }
+        double next = s_btn[i].scale + delta * icon_step;
+        if (fabs(s_btn[i].target_scale - next) < 0.003)
+            next = s_btn[i].target_scale;
+        if (fabs(next - s_btn[i].scale) > 0.001)
+            redraw_icons = true;
+        s_btn[i].scale = next;
+    }
+    if (redraw_icons)
+        taskbar_update();
+
+    Window root_return, child_return;
+    int px, py, wx, wy;
+    unsigned mask;
+    bool pointer = XQueryPointer(dpy, root, &root_return, &child_return,
+                                 &px, &py, &wx, &wy, &mask);
+    bool reveal_edge = pointer && py >= sh - 3;
+    bool pointer_on_dock = pointer &&
+        px >= tb_x && px < tb_x + tb_w &&
+        py >= tb_home_y && py < tb_home_y + tb_h;
+
+    bool overlaps = false;
+    bool animating = false;
+    for (Client *c = g_clients; c; c = c->next) {
+        if (c->ws != ws_current || c->hidden || c->minimized || c->dock)
+            continue;
+        if (compositor_warp_active(c->frame)) {
+            animating = true;
+            continue;
+        }
+        if (c->x < tb_x + tb_w && c->x + c->w > tb_x &&
+                c->y < tb_home_y + tb_h && c->y + c->h > tb_home_y) {
+            overlaps = true;
+            break;
         }
     }
-    if (next != s_hovered) {
-        s_hovered = next;
-        taskbar_update();
+
+    bool show = !overlaps || animating || reveal_edge || pointer_on_dock ||
+                now < tb_force_visible_until;
+    bool hidden = !show;
+    if (hidden != tb_hidden) {
+        tb_hidden = hidden;
+        if (show)
+            XRaiseWindow(dpy, tb_win);
+    }
+
+    double target = show ? 0.0 : (double)taskbar_height();
+    double step = 1.0 - exp(-(double)elapsed / 75.0);
+    tb_slide += (target - tb_slide) * step;
+    if (fabs(target - tb_slide) < 0.5)
+        tb_slide = target;
+
+    int y = tb_home_y + (int)(tb_slide + 0.5);
+    if (y != tb_y) {
+        tb_y = y;
+        XMoveWindow(dpy, tb_win, tb_x, tb_y);
     }
 }
 
 void taskbar_leave(void)
 {
-    if (s_hovered >= 0) {
-        s_hovered = -1;
-        taskbar_update();
-    }
+    s_pointer_active = false;
+    taskbar_update_targets();
 }
 
 /*
@@ -387,8 +563,9 @@ bool taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h)
         if (s_btn[i].c && s_btn[i].c->frame == frame) {
             *x = tb_x + s_btn[i].x;
             *w = s_btn[i].w;
-            *y = tb_y;
+            *y = tb_home_y;
             *h = tb_h;
+            tb_force_visible_until = now_ms() + 900;
             return true;
         }
     }

@@ -145,9 +145,16 @@ static double rounded_rect_distance(double px, double py,
     return outside + inside - radius;
 }
 
+static int top_shadow_margin(Top *t)
+{
+    return t->w == taskbar_window() ? 20 : 34;
+}
+
 static bool top_shadow_create(Top *t, int w, int h)
 {
-    enum { margin = 34, scale = 4 };
+    enum { scale = 4 };
+    bool dock = t->w == taskbar_window();
+    int margin = top_shadow_margin(t);
     if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h)
         return true;
     if (t->shadow_pic || t->shadow_pm) {
@@ -169,12 +176,14 @@ static bool top_shadow_create(Top *t, int w, int h)
     uint32_t *pixels = xmalloc(count * sizeof *pixels);
     memset(pixels, 0, count * sizeof *pixels);
 
-    double radius = t->w == taskbar_window() ? h / 2.0 : 16.0;
+    double radius = dock ? h / 2.0 : 16.0;
     double max_radius = fmin(w, h) / 2.0;
     if (radius > max_radius)
         radius = max_radius;
-    double cx = margin + 6.0 + w / 2.0;
-    double cy = margin + 10.0 + h / 2.0;
+    double cx = margin + (dock ? 2.0 : 6.0) + w / 2.0;
+    double cy = margin + (dock ? 4.0 : 10.0) + h / 2.0;
+    double sigma = dock ? 7.0 : 12.0;
+    double strength = dock ? 0.36 : 0.24;
     for (int sy = 0; sy < src_h; sy++) {
         double py = ((double)sy + 0.5) * canvas_h / src_h;
         for (int sx = 0; sx < src_w; sx++) {
@@ -182,7 +191,7 @@ static bool top_shadow_create(Top *t, int w, int h)
             double d = rounded_rect_distance(px, py, cx, cy,
                                              w / 2.0, h / 2.0, radius);
             if (d > 0.0) {
-                double alpha = 0.24 * exp(-(d * d) / (2.0 * 12.0 * 12.0));
+                double alpha = strength * exp(-(d * d) / (2.0 * sigma * sigma));
                 pixels[(size_t)sy * src_w + sx] =
                     (uint32_t)(alpha * 255.0 + 0.5) << 24;
             }
@@ -619,8 +628,8 @@ typedef struct Warp {
 } Warp;
 
 static Warp *warps = nullptr;            /* active genie animations      */
-#define WARP_SECONDS 0.42                /* one funnel run's duration    */
-#define WARP_STRIPS  26                  /* strips per warped window     */
+#define WARP_SECONDS 0.52                /* one funnel run's duration    */
+#define WARP_STRIPS  96                  /* fine-grained horizontal bands */
 
 /*
  * warp_find() — the animation tracking <frame>, or nullptr.
@@ -735,31 +744,50 @@ static void warp_advance(double t)
  * warp_draw() — paint one warped frame: WARP_STRIPS horizontal strips
  * of its picture, each with its own width, center and height.
  *
- * The per-strip progress p = t·(1 + 0.9·v) (v = 0 top .. 1 bottom)
- * makes the bottom of the window run ahead of the top, and the
- * smoothstep ease keeps the motion liquid.  A strip's width funnels
- * from the window's to a 4 px neck, its center slides toward the
- * target, and strips near the target compress vertically — together
- * the strips read as the window pouring itself into the button.
+ * The per-band progress gives the bottom a slight lead; every source
+ * band is scaled into its destination rectangle so adjacent bands do
+ * not leave gaps during the funnel.
  */
 static void warp_draw(Warp *w, Top *tp)
 {
     XRenderSetPictureFilter(dpy, tp->pic, FilterBest, nullptr, 0);
-    int N = WARP_STRIPS;
+    int N = w->fh < WARP_STRIPS ? w->fh : WARP_STRIPS;
+    if (N < 1)
+        return;
+    XTransform identity = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
     for (int i = 0; i < N; i++) {
-        double v = (double)i / (N - 1);       /* 0 top .. 1 bottom */
-        double p = w->t * (1.0 + 0.9 * v);    /* bottom leads      */
+        int src_y = i * w->fh / N;
+        int src_h = (i + 1) * w->fh / N - src_y;
+        double v = (src_y + src_h * 0.5) / w->fh;
+        double p = w->t * (0.85 + 0.30 * v);
         if (p > 1.0) p = 1.0;
-        double e = p * p * (3.0 - 2.0 * p);  /* smoothstep ease   */
-        double bw = (double)w->fw * (1.0 - e) + 4.0 * e;   /* → 4px neck */
+        double e = p * p * (3.0 - 2.0 * p);
+        double bw = (double)w->fw * (1.0 - e) + 4.0 * e;
         double cx = (w->fx + w->fw / 2.0) * (1.0 - e) + w->tx * e;
-        double sy = (double)w->fy + v * (w->fh - 1);        /* source row  */
-        double dy = sy * (1.0 - e) + (double)w->ty * e;     /* target row  */
-        double sh = (double)w->fh / N * (1.0 - e * 0.55);   /* compress    */
+        double source_center_y = src_y + src_h * 0.5;
+        double screen_center_y = w->fy + source_center_y;
+        double cy = screen_center_y * (1.0 - e) + w->ty * e;
+        double bh = fmax(1.0, src_h * (1.0 - e));
+        int dest_w = (int)lround(bw);
+        int dest_h = (int)lround(bh);
+        if (dest_w < 1) dest_w = 1;
+        if (dest_h < 1) dest_h = 1;
+
+        XTransform scale = identity;
+        scale.matrix[0][0] = XDoubleToFixed((double)w->fw / dest_w);
+        scale.matrix[1][1] = XDoubleToFixed((double)src_h / dest_h);
+        scale.matrix[1][2] = XDoubleToFixed(src_y);
+        XRenderSetPictureTransform(dpy, tp->pic, &scale);
         XRenderComposite(dpy, PictOpOver, tp->pic, None, root_pic,
-                         0, (int)sy, 0, 0,
-                         (int)(cx - bw / 2), (int)(dy - sh / 2),
-                         (int)bw + 1, (int)sh + 1);
+                         0, 0, 0, 0,
+                         (int)lround(cx - dest_w / 2.0),
+                         (int)lround(cy - dest_h / 2.0),
+                         (unsigned)dest_w, (unsigned)dest_h);
+        XRenderSetPictureTransform(dpy, tp->pic, &identity);
     }
     XRenderSetPictureFilter(dpy, tp->pic, FilterNearest, nullptr, 0);
 }
@@ -879,7 +907,7 @@ static void draw_top(Top *t)
     }
 
     if (want_shadow(t, x, y, w, h) && top_shadow_create(t, w, h)) {
-        int m = 34;
+        int m = top_shadow_margin(t);
         XTransform identity = {{
             { XDoubleToFixed(1), 0, 0 },
             { 0, XDoubleToFixed(1), 0 },

@@ -45,8 +45,8 @@ int applet_logo_draw(Window w, int x)
 
     int lx = 18;                             /* left inset of the wordmark */
     /* twin star: big cyan diamond + small violet companion above-right */
-    win_diamond(w, lx + 5, H / 2, 6, pal(PAL_CYAN));
-    win_diamond(w, lx + 16, H / 2 - 6, 3, pal(PAL_VIOLET));
+    win_diamond(w, lx + 5, H / 2, 6, pal(PAL_PRIMARY));
+    win_diamond(w, lx + 16, H / 2 - 6, 3, pal(PAL_SECONDARY));
     draw_letterspaced(w, font_get(FONT_PANEL_BOLD), lx + 30, H / 2 + 5,
                       "GALAXY", 3, pal(PAL_TEXT));
 

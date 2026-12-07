@@ -4,13 +4,13 @@
  * GalaxyShell is a galaxy-themed X11 desktop shell written from scratch in
  * C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
  * process, one X connection, one event loop.  The visual identity is
- * **Material Design**: a tonal palette generated from one configurable
- * accent color, Material typography and shapes, frosted-glass blur,
- * plus the procedural nebula wallpaper and drifting aurora curtains.
+ * **Gruvbox colors with Material-inspired surfaces**: fixed dark/light
+ * palette, typography and shapes, frosted-glass blur, plus the procedural
+ * nebula wallpaper and drifting aurora curtains.
  *
  * Configuration (galaxy.conf, XDG paths — see Common/config.c and
- * galaxy.conf.example) controls the fonts, the accent color and scheme,
- * blur and the window corner radius.  Application icons follow the
+ * galaxy.conf.example) controls the fonts, color scheme, blur and window
+ * corner radius. Application icons follow the
  * freedesktop.org Icon Theme Specification (Common/icontheme.c).
  *
  * Directory map:
@@ -153,33 +153,27 @@ void    win_rounded(Window w, XRenderColor fill, XRenderColor border,
                     int x, int y, int wd, int ht, int r);
 /* Small diamond glyph (four-pointed star) centered at (cx, cy). */
 void    win_diamond(Window w, int cx, int cy, int r, XRenderColor c);
-/* HSL to XRenderColor (h in degrees). */
-XRenderColor hsl_color(double h, double s, double l, int a);
-
-/*
- * The palette roles, in Material Design terms.  Every value is a tone
- * generated at runtime from the configured accent color (galaxy.conf
- * [theme] accent = / dark =) — see material_palette() in theme.c.
- */
+/* Semantic Gruvbox color roles; [theme] dark selects dark or light tones. */
 typedef enum {
     PAL_BG,                /* background                        */
-    PAL_PANEL,             /* surfaceContainer (panel glass)    */
-    PAL_CYAN,              /* primary                           */
-    PAL_VIOLET,            /* secondary                         */
-    PAL_PINK,              /* tertiary                          */
-    PAL_TEAL,              /* extra tertiary tone               */
-    PAL_TEXT,              /* onSurface                         */
-    PAL_TEXT_DIM,          /* onSurfaceVariant                  */
-    PAL_FRAME,             /* outlineVariant                    */
-    PAL_FRAME_BG,          /* surfaceContainerHigh              */
-    PAL_DANGER,            /* error                             */
-    PAL_PRIMARY_CONTAINER, /* primaryContainer (selected rows)  */
-    PAL_ON_PRIMARY,        /* onPrimaryContainer                */
+    PAL_PANEL,             /* panel glass surface               */
+    PAL_PRIMARY,           /* Gruvbox orange                    */
+    PAL_SECONDARY,         /* Gruvbox purple                    */
+    PAL_TERTIARY,          /* Gruvbox yellow                    */
+    PAL_AQUA,              /* Gruvbox aqua/green                */
+    PAL_TEXT,              /* foreground                        */
+    PAL_TEXT_DIM,          /* muted foreground                  */
+    PAL_FRAME,             /* outline                            */
+    PAL_FRAME_BG,          /* raised surface                     */
+    PAL_DANGER,            /* Gruvbox red                        */
+    PAL_PRIMARY_CONTAINER, /* selected-row surface               */
+    PAL_ON_PRIMARY,        /* text on selected-row surface       */
     PAL_COUNT              /* sentinel: number of roles         */
 } PalId;
 
 XRenderColor pal(PalId id);                       /* premultiplied, opaque */
 XRenderColor pal_alpha(PalId id, int a);           /* same, custom alpha    */
+XRenderColor pal_icon_fallback(unsigned int index); /* Gruvbox tile colors */
 const char *pal_name(PalId id);   /* CSS-style #rrggbb, for debugging/docs */
 
 /* ------------------------------------------------------------------ */
@@ -213,12 +207,11 @@ typedef void (*IniCallback)(void *user, const char *section,
 bool ini_parse(const char *path, IniCallback cb, void *user);
 void config_load(void);        /* XDG paths, in override order        */
 
-/* Typed getters with defaults; keys are "section.key".  cfg_int
- * clamps into [lo, hi]; cfg_hex parses "#rrggbb"-style colors. */
+/* Typed getters with defaults; keys are "section.key". cfg_int clamps
+ * into [lo, hi]. */
 const char   *cfg_str(const char *key, const char *def);
 int           cfg_int(const char *key, int def, int lo, int hi);
 bool          cfg_bool(const char *key, bool def);
-unsigned long cfg_hex(const char *key, unsigned long def);
 
 /* ------------------------------------------------------------------ */
 /* Icon themes (Common/icontheme.c, freedesktop.org Icon Theme Spec)    */
@@ -334,8 +327,10 @@ void  taskbar_update(void);     /* redraw dock items (call on any change) */
 void  taskbar_click(XButtonEvent *ev);
 void  taskbar_motion(XMotionEvent *ev);
 void  taskbar_leave(void);
+void  taskbar_tick(void);
 Window taskbar_window(void);    /* dock window (None before init)         */
-int   taskbar_height(void);     /* bottom work-area reservation           */
+int   taskbar_height(void);     /* dock extent including bottom clearance  */
+int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
