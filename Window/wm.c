@@ -406,7 +406,7 @@ void wm_restack_panel(void)
  * workspace is never focused (the request is dropped, except nullptr
  * which resets to root focus).  Focus never restacks: raised frames
  * interact badly with the redirect on some servers (Xvfb shows a
- * stale pixmap), so the focused window is marked by its aurora border
+ * stale pixmap), so focus is indicated by the active title treatment
  * instead.
  */
 void wm_focus(Client *c)
@@ -443,7 +443,7 @@ void wm_focus(Client *c)
     }
     /* Focus does not restack: raised frames interact badly with the
      * redirect in some servers (Xvfb shows a stale pixmap).  Frames keep
-     * their manage order; the focused window gets the aurora border. */
+     * their manage order; frame_draw() updates the active title treatment. */
     xtrap_pop();
     (void)0;
     wm_restack_panel();

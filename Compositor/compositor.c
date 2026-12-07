@@ -62,10 +62,13 @@ typedef struct Top {
     Picture  clip_pic;      /* scene destination with this window's clip  */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
+    Pixmap   rounded_mask_pm;
+    Picture  rounded_mask_pic;
     Pixmap   shadow_pm;
     Picture  shadow_pic;
     int      shadow_w, shadow_h;
     int      shadow_src_w, shadow_src_h;
+    int      rounded_mask_w, rounded_mask_h, rounded_mask_radius;
     int      wd, ht;        /* last-known window size                     */
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
@@ -84,6 +87,7 @@ static int refresh_rate_hz = 60;
 static unsigned long long frame_interval_us = 16667;
 static bool refresh_rate_detected;
 static bool clip_picture_warned;
+static bool rounded_mask_warned;
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -125,6 +129,10 @@ static void top_release_buffers(Top *t)
         XRenderFreePicture(dpy, t->pic);
     if (t->clip_pic)
         XRenderFreePicture(dpy, t->clip_pic);
+    if (t->rounded_mask_pic)
+        XRenderFreePicture(dpy, t->rounded_mask_pic);
+    if (t->rounded_mask_pm)
+        XFreePixmap(dpy, t->rounded_mask_pm);
     if (t->pm)
         XFreePixmap(dpy, t->pm);
     if (t->fade_pic)
@@ -135,8 +143,10 @@ static void top_release_buffers(Top *t)
         XRenderFreePicture(dpy, t->shadow_pic);
     if (t->shadow_pm)
         XFreePixmap(dpy, t->shadow_pm);
-    t->pic = t->clip_pic = t->fade_pic = None;
+    t->pic = t->clip_pic = t->fade_pic = t->rounded_mask_pic = None;
     t->pm = t->fade_pm = None;
+    t->rounded_mask_pm = None;
+    t->rounded_mask_w = t->rounded_mask_h = t->rounded_mask_radius = 0;
     t->shadow_pic = None;
     t->shadow_pm = None;
     t->shadow_w = t->shadow_h = 0;
@@ -153,6 +163,85 @@ static double rounded_rect_distance(double px, double py,
     double outside = hypot(fmax(qx, 0.0), fmax(qy, 0.0));
     double inside = fmin(fmax(qx, qy), 0.0);
     return outside + inside - radius;
+}
+
+static bool top_rounded_mask_create(Top *t, int w, int h, int radius)
+{
+    if (radius > w / 2)
+        radius = w / 2;
+    if (radius > h / 2)
+        radius = h / 2;
+    if (radius < 1 || w < 1 || h < 1 || !g_argb_visual)
+        return false;
+    if (t->rounded_mask_pic && t->rounded_mask_w == w &&
+            t->rounded_mask_h == h &&
+            t->rounded_mask_radius == radius)
+        return true;
+
+    if (t->rounded_mask_pic)
+        XRenderFreePicture(dpy, t->rounded_mask_pic);
+    if (t->rounded_mask_pm)
+        XFreePixmap(dpy, t->rounded_mask_pm);
+    t->rounded_mask_pic = None;
+    t->rounded_mask_pm = None;
+    t->rounded_mask_w = t->rounded_mask_h = t->rounded_mask_radius = 0;
+
+    if ((size_t)w > SIZE_MAX / (size_t)h ||
+            (size_t)w * (size_t)h > SIZE_MAX / sizeof(uint32_t))
+        return false;
+    size_t count = (size_t)w * (size_t)h;
+    uint32_t *pixels = xmalloc(count * sizeof *pixels);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            double distance = rounded_rect_distance(
+                (double)x + 0.5, (double)y + 0.5,
+                w / 2.0, h / 2.0, w / 2.0, h / 2.0, radius);
+            double coverage = 0.5 - distance;
+            if (coverage < 0.0)
+                coverage = 0.0;
+            if (coverage > 1.0)
+                coverage = 1.0;
+            pixels[(size_t)y * (size_t)w + (size_t)x] =
+                (uint32_t)(coverage * 255.0 + 0.5) << 24;
+        }
+    }
+
+    XImage *image = XCreateImage(dpy, g_argb_visual, 32, ZPixmap, 0,
+                                 (char *)pixels, (unsigned)w, (unsigned)h,
+                                 32, 0);
+    if (!image) {
+        free(pixels);
+        return false;
+    }
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)w, (unsigned)h, 32);
+    if (!pm) {
+        XDestroyImage(image);
+        return false;
+    }
+    GC gc = XCreateGC(dpy, pm, 0, nullptr);
+    if (!gc) {
+        XFreePixmap(dpy, pm);
+        XDestroyImage(image);
+        return false;
+    }
+    XPutImage(dpy, pm, gc, image, 0, 0, 0, 0,
+              (unsigned)w, (unsigned)h);
+    XFreeGC(dpy, gc);
+    XDestroyImage(image);
+
+    XRenderPictFormat *fmt =
+        XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    Picture pic = fmt ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
+    if (!pic) {
+        XFreePixmap(dpy, pm);
+        return false;
+    }
+    t->rounded_mask_pm = pm;
+    t->rounded_mask_pic = pic;
+    t->rounded_mask_w = w;
+    t->rounded_mask_h = h;
+    t->rounded_mask_radius = radius;
+    return true;
 }
 
 static int top_shadow_margin(Top *t)
@@ -993,32 +1082,43 @@ static void draw_top(Top *t)
 
     XRectangle clip_rects[49];
     Client *framed_client = wm_find_frame(t->w);
-    int clip_count = framed_client && !framed_client->fullscreen
+    int clip_count = framed_client && !framed_client->fullscreen &&
+                     !framed_client->dock
         ? frame_shape_rectangles(w, h, clip_rects, 49) : 0;
     Picture destination = root_pic;
+    Picture rounded_mask = None;
     if (clip_count > 0) {
-        if (!t->clip_pic) {
-            XRenderPictFormat *root_format =
-                XRenderFindVisualFormat(dpy, DefaultVisual(dpy, nscreen));
-            if (root_format)
-                t->clip_pic = XRenderCreatePicture(dpy, scene_pm,
-                                                    root_format, 0, nullptr);
-            if (!t->clip_pic && !clip_picture_warned) {
+        if (top_rounded_mask_create(t, w, h, frame_corner_radius())) {
+            rounded_mask = t->rounded_mask_pic;
+        } else {
+            if (!rounded_mask_warned) {
                 fprintf(stderr, GALAXY_NAME
-                        ": could not create rounded-window clip picture\n");
+                        ": antialiased corner mask unavailable; "
+                        "falling back to hard clipping\n");
+                rounded_mask_warned = true;
+            }
+            if (!t->clip_pic) {
+                XRenderPictFormat *root_format =
+                    XRenderFindVisualFormat(dpy, DefaultVisual(dpy, nscreen));
+                if (root_format)
+                    t->clip_pic = XRenderCreatePicture(dpy, scene_pm,
+                                                        root_format, 0, nullptr);
+            }
+            if (t->clip_pic) {
+                XRenderSetPictureClipRectangles(dpy, t->clip_pic, x, y,
+                                                clip_rects, clip_count);
+                destination = t->clip_pic;
+            } else if (!clip_picture_warned) {
+                fprintf(stderr, GALAXY_NAME
+                        ": could not create rounded-window fallback clip\n");
                 clip_picture_warned = true;
             }
-        }
-        if (t->clip_pic) {
-            XRenderSetPictureClipRectangles(dpy, t->clip_pic, x, y,
-                                            clip_rects, clip_count);
-            destination = t->clip_pic;
         }
     }
 
     if (t->alpha >= 0.999) {
-        /* fully opaque: draw the window directly over the scene */
-        XRenderComposite(dpy, PictOpOver, t->pic, None, destination,
+        /* Rounded alpha coverage preserves smooth antialiased corners. */
+        XRenderComposite(dpy, PictOpOver, t->pic, rounded_mask, destination,
                          0, 0, 0, 0, x, y, w, h);
     } else if (t->alpha > 0.01) {
         /* fading: composite the window through an alpha mask.  The
@@ -1036,6 +1136,10 @@ static void draw_top(Top *t)
             XRenderColor m = { 0, 0, 0, a };      /* solid alpha mask */
             XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
                                  0, 0, (unsigned)w, (unsigned)h);
+            if (rounded_mask)
+                XRenderComposite(dpy, PictOpInReverse, rounded_mask, None,
+                                 t->fade_pic, 0, 0, 0, 0, 0, 0,
+                                 (unsigned)w, (unsigned)h);
             XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic, destination,
                              0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
         }

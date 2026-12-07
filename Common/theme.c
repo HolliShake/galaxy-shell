@@ -465,11 +465,9 @@ static XPointFixed px(double x, double y)
 /*
  * rounded_shape() — filled rounded rectangle, no border.
  *
- * Strategy: a vertical band plus a horizontal band (covering the whole
- * rect except the four corner squares), then each corner is filled
- * with a fan of SEG triangles approximating a quarter disc.  Falls
- * back to a plain fill when the radius is too small or too large for
- * the bands to make sense.
+ * Strategy: disjoint center and side bands plus a fan of SEG triangles
+ * for each quarter disc.  Every part uses source-over so translucent
+ * fills do not acquire a cross-shaped overdraw pattern.
  */
 static void rounded_shape(Window w, XRenderColor c, int x, int y, int wd, int ht, int r)
 {
@@ -478,7 +476,7 @@ static void rounded_shape(Window w, XRenderColor c, int x, int y, int wd, int ht
     if (r * 2 > ht)
         r = ht / 2;
     if (r < 1 || wd - 2 * r < 0 || ht - 2 * r < 0) {
-        win_fill(w, c, x, y, wd, ht);         /* too small: plain fill */
+        win_fill_over(w, c, x, y, wd, ht);    /* too small: plain fill */
         return;
     }
     c = force(c);
@@ -487,9 +485,12 @@ static void rounded_shape(Window w, XRenderColor c, int x, int y, int wd, int ht
         return;
 
     if (wd - 2 * r > 0)
-        win_fill(w, c, x + r, y, wd - 2 * r, ht);   /* vertical band   */
+        win_fill_over(w, c, x + r, y, wd - 2 * r, ht);
     if (ht - 2 * r > 0)
-        win_fill(w, c, x, y + r, wd, ht - 2 * r);   /* horizontal band */
+    {
+        win_fill_over(w, c, x, y + r, r, ht - 2 * r);
+        win_fill_over(w, c, x + wd - r, y + r, r, ht - 2 * r);
+    }
 
     enum { SEG = 32 };                       /* smoother quarter-disc edges */
     XTriangle tris[4 * SEG];

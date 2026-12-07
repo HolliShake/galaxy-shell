@@ -1,10 +1,10 @@
 /*
  * frames.c — frame windows (Window/): Material chrome — rounded cards
- * with a tonal title strip, outline rings and Mac-style traffic-light
+ * with solid surface-colored decoration and Mac-style traffic-light
  * controls — plus pointer-driven move/resize, double-click maximize.
  *
  * Every managed client is reparented into a frame window we own.  The
- * frame carries all decoration (title strip, outline ring, controls)
+ * frame carries all decoration (title strip, controls)
  * and all pointer interaction (drag-move from the
  * title strip, edge/corner resize, Super+drag anywhere).  The corner
  * radius comes from galaxy.conf ([material] corner_radius).  When the
@@ -137,15 +137,11 @@ static void frame_apply_shape(Client *c)
     int count = c->fullscreen || c->dock ? 0
         : frame_shape_rectangles(c->w, c->h, rects, 49);
     if (count > 0) {
-        /* Bound the frame and clip its client child to the same rounded shape. */
-        XShapeCombineRectangles(dpy, c->frame, ShapeBounding, 0, 0,
-                                rects, count, ShapeSet, YXBanded);
-        XShapeCombineRectangles(dpy, c->frame, ShapeClip, 0, 0,
+        /* Keep hit-testing rounded; the compositor applies antialiased pixels. */
+        XShapeCombineRectangles(dpy, c->frame, ShapeInput, 0, 0,
                                 rects, count, ShapeSet, YXBanded);
     } else {
-        XShapeCombineMask(dpy, c->frame, ShapeBounding, 0, 0,
-                          None, ShapeSet);
-        XShapeCombineMask(dpy, c->frame, ShapeClip, 0, 0,
+        XShapeCombineMask(dpy, c->frame, ShapeInput, 0, 0,
                           None, ShapeSet);
     }
 }
@@ -362,14 +358,12 @@ static void draw_text_clipped(Window w, XftFont *f, int x, int y,
 }
 
 /*
- * frame_draw() — repaint the frame's Material chrome.
+ * frame_draw() — repaint the frame's solid-surface chrome.
  *
  * The decorated frame is one rounded "card" (corner radius from
- * galaxy.conf [material] corner_radius): a 1-px outline ring (primary
- * when active, outlineVariant when not) around the same translucent
- * surfaceContainer used by the panel and dock, with Mac-style controls
- * and a centered clipped title. Fullscreen clients and docks draw no
- * decoration.
+ * galaxy.conf [material] corner_radius), using one solid surface color
+ * for both its background and edge, with Mac-style controls and a
+ * centered clipped title. Fullscreen clients and docks draw no decoration.
  */
 void frame_draw(Client *c)
 {
@@ -388,11 +382,9 @@ void frame_draw(Client *c)
 
     int T = GALAXY_TITLE_H;                    /* title strip height */
 
-    /* Match the panel surface color; keep the decoration opaque. */
-    win_rounded(f,
-                pal(PAL_PANEL),
-                active ? pal_alpha(PAL_PRIMARY, 0x70) : pal(PAL_FRAME),
-                0, 0, W, H, R);
+    /* A matching edge keeps the entire decoration one solid surface color. */
+    XRenderColor surface = pal(PAL_PANEL);
+    win_rounded(f, surface, surface, 0, 0, W, H, R);
 
     /* Mac-style close, minimize and maximize controls on the left. */
     int cy = T / 2 - CONTROL_RADIUS;

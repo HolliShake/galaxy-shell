@@ -72,8 +72,6 @@ static void draw_pill(void)
     /* surfaceContainerHigh glass with a primary outline */
     win_rounded(pill->w, pal_alpha(PAL_FRAME_BG, 0xf0), pal_alpha(PAL_PRIMARY, 0xb4),
                 0, 0, pill->wd, pill->ht, 16);
-    win_grad(pill->w, 0, pill->ht - 2, pill->wd, 2,
-             pal(PAL_PRIMARY), pal(PAL_SECONDARY), true);
 
     /* title centered */
     XftFont *f = font_get(FONT_OSD_BIG);
