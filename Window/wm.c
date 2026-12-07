@@ -404,10 +404,8 @@ void wm_restack_panel(void)
  * asked for it, the frame is repainted in active colors and the
  * EWMH/panel state is refreshed.  A hidden client or one on another
  * workspace is never focused (the request is dropped, except nullptr
- * which resets to root focus).  Focus never restacks: raised frames
- * interact badly with the redirect on some servers (Xvfb shows a
- * stale pixmap), so focus is indicated by the active title treatment
- * instead.
+ * which resets to root focus). The focused frame is raised so clicks
+ * and focus-follow-pointer keep the active window on top.
  */
 void wm_focus(Client *c)
 {
@@ -430,6 +428,7 @@ void wm_focus(Client *c)
     g_focused = c;
 
     xtrap_push();                             /* the client may be dying */
+    XRaiseWindow(dpy, c->frame);
     XSetInputFocus(dpy, c->win, RevertToPointerRoot, CurrentTime);
     if (c->take_focus) {                      /* ICCCM passive focus model */
         XClientMessageEvent ev = { 0 };
@@ -441,11 +440,7 @@ void wm_focus(Client *c)
         ev.data.l[1] = CurrentTime;
         XSendEvent(dpy, c->win, False, NoEventMask, (XEvent *)&ev);
     }
-    /* Focus does not restack: raised frames interact badly with the
-     * redirect in some servers (Xvfb shows a stale pixmap).  Frames keep
-     * their manage order; frame_draw() updates the active title treatment. */
     xtrap_pop();
-    (void)0;
     wm_restack_panel();
 
     frame_draw(c);                            /* repaint in active colors */
@@ -1082,6 +1077,9 @@ void wm_dispatch(XEvent *e)
     case EnterNotify: {
         XCrossingEvent *ev = &e->xcrossing;
         if (ev->mode != NotifyGrab && ev->mode != NotifyUngrab) {
+            Client *frame = wm_find_frame(ev->window);
+            if (frame)
+                frame_pointer_hover(frame, ev->x, ev->y);
             Client *c = wm_find_client(ev->window);
             if (c && !frame_dragging())       /* focus follows the pointer, */
                 wm_focus(c);                  /* but never mid-drag */
@@ -1120,6 +1118,9 @@ void wm_dispatch(XEvent *e)
             break;
         }
         Client *c = wm_find_client(ev->window);
+        if (c) {
+            wm_focus(c);
+        }
         if (c && (ev->button == Button1 || ev->button == Button3)) {
             int fx = ev->x + c->offx;
             int fy = ev->y + c->offy;
@@ -1140,13 +1141,22 @@ void wm_dispatch(XEvent *e)
     case LeaveNotify:
         if (e->xcrossing.window == taskbar_window())
             taskbar_leave();
+        else {
+            Client *frame = wm_find_frame(e->xcrossing.window);
+            if (frame)
+                frame_pointer_hover(frame, -1, -1);
+        }
         break;
 
     case MotionNotify:
         if (e->xmotion.window == taskbar_window())
             taskbar_motion(&e->xmotion);
-        else
+        else {
+            Client *frame = wm_find_frame(e->xmotion.window);
+            if (frame)
+                frame_pointer_hover(frame, e->xmotion.x, e->xmotion.y);
             frame_pointer_motion(&e->xmotion); /* an active drag updates */
+        }
         break;
 
     case ButtonRelease:
@@ -1170,6 +1180,7 @@ void wm_dispatch(XEvent *e)
             wm_update_title(c);               /* renamed itself */
         else if (ev->atom == a_net_wm_icon) {  /* a new icon arrived */
             taskbar_icon_free(c);            /* drop the cached one */
+            frame_draw(c);
             taskbar_update();
         }
         else if (ev->atom == XA_WM_HINTS) {    /* urgency flag changed */

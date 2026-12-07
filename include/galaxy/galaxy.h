@@ -252,6 +252,7 @@ struct Client {
     bool     maximized;
     bool     hidden;             /* on a non-visible workspace             */
     bool     minimized;          /* iconified to the taskbar               */
+    int      hovered_control;   /* -1 none, 0 close, 1 minimize, 2 maximize */
     bool     urgent;
     bool     take_focus;         /* accepts WM_TAKE_FOCUS                   */
     bool     delete_window;      /* accepts WM_DELETE_WINDOW               */
@@ -306,6 +307,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
 void frame_show(Client *c);                  /* map frame (fade-in)        */
 void frame_hide(Client *c);                  /* unmap frame, ICCCM iconic  */
+void frame_pointer_hover(Client *c, int x, int y);
 void frame_pointer_press(Client *c, XButtonEvent *b);
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root);
 void frame_pointer_motion(XMotionEvent *m);
@@ -344,6 +346,8 @@ bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
 void  taskbar_icon_free(Client *c);   /* free the cached icon picture     */
+bool  taskbar_icon_draw(Window w, Client *c, int x, int y, int size);
+                                      /* fit the client icon inside a square */
 
 /* ------------------------------------------------------------------ */
 /* Compositor (Compositor/compositor.c)                                  */

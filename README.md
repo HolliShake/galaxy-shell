@@ -6,6 +6,8 @@ process, one X connection, one event loop. The visual identity pairs a
 **Gruvbox palette and Material-inspired glass surfaces** with a procedurally
 generated nebula wallpaper, drifting aurora curtains and a twinkling starfield.
 
+![GalaxyShell desktop screenshot](docs/sample.png)
+
 ```
    Compositor/   XComposite-based compositor (runtime-loaded) + animated galaxy wallpaper
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
@@ -66,75 +68,51 @@ GalaxyShell reads INI-style config from the XDG locations —
 
 ## Features
 
-- **Gruvbox theming**: fixed dark and light palettes provide orange, purple,
-  yellow, aqua, red, and coordinated surface/text tones. Windows are rounded
-  "cards" (configurable corner radius) with solid, surface-matched decoration,
-  app content clipped to the rounded frame, and full-round close buttons;
-  selected rows use primaryContainer; panel and window-decoration
-  surfaces are opaque, while the launcher dialog uses backdrop **blur**
-  (composited mode).  Fonts are configurable
-  family + size with a Material-style type ramp.
-- **Icon Theme Specification compliance**: launcher icons are looked up by
-  name through the user's icon theme — the spec's search paths
-  (`~/.icons`, `$XDG_DATA_HOME/icons`, `$XDG_DATA_DIRS/icons`), per-theme
-  `index.theme` parsing (Directories, Inherits chains, Size/Type/Threshold
-  rules), the hicolor fallback, and unthemed fallback paths.  PNG (via
-  runtime-loaded zlib), XPM, and SVG icons decode in-process; SVG rendering
-  uses the optional GdkPixbuf runtime. Icons are scaled into the configured
-  launcher size; missing or unsupported icons fall back to letter tiles.
-- **Taskbar**: a centered, floating Material glass dock with a persistent
-  launcher icon and app icons for current-workspace windows.
-  The menu uses a hand-drawn 3×3 grid; app icons sit in rounded-square
-  wrappers inside a moderately rounded dock. Icon size is configurable.
-  Icons magnify smoothly under the pointer; a small centered dot below each
-  running app mirrors the macOS Dock indicator. Clicking the launcher opens
-  the app menu; clicking an app focuses, minimizes or restores it with the genie animation. The dock
-  casts a shadow, blurs only its own backdrop, and intellihides when an
-  application overlaps it; moving to the screen edge reveals it. It overlays
-  the work area rather than leaving a blank strip below maximized windows.
-- **Compiz-style minimize genie**: minimizing a window funnels it into
-  its taskbar button as up to 96 smoothly scaled horizontal bands whose widths and
-  positions converge on the button (~0.42 s, bottom strips leading,
-  smoothstepped — the classic "magic lamp"); restoring pulls it back
-  out in reverse.  The hide itself (unmap, ICCCM IconicState, refocus,
-  re-tile) happens the moment the warp lands.  Composited mode only —
-  the software fallback minimizes without the animation.
-- **Compositor**: manual-redirect compositing, procedurally generated nebula
-  (gradient + gaussian clouds + milky-way band + glow stars), two animated
-  aurora curtains and ~170 twinkling stars at the detected display refresh
-  rate, minimal close-set shadows
-  under windows (Material elevation), alpha fade-ins; software fallback
-  installs the wallpaper as the root background.
-- **Window manager**: reparenting frames with shell-owned Material chrome
-  and Mac-style close/minimize/maximize controls, drag-move/resize from the
-  title strip, borders and Super+drag anywhere, double-click maximize,
-  master/stack tiling per workspace, 6 named workspaces, ICCCM
-  (WM_DELETE/WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH (_NET_SUPPORTED,
-  client lists, active window, desktop switching, fullscreen/maximize state).
-  Every non-dock application window is **decorated by the shell**, regardless
-  of client decoration hints.
-- **Panel**: a thin bar that owns the window and the glass background,
-  while every piece of content lives in its own **applet** under
-  `Applets/` — logo/launcher button, workspace pills (click to switch),
-  the focused window's title, an XEmbed system tray, and the date + clock
-  (click → full-date OSD).  The applets register themselves in
-  `Applets/applets.c`; `Panel/panel.c` lays them out left-to-right and
-  routes clicks back to whichever applet was hit.
-- **Launcher**: Super+Space; fuzzy filtering over all .desktop files from
-  `/usr/share/applications` and `~/.local/share/applications`, arrow-key
-  navigation, themed app icons, plus a "Run: ..." row that executes
-  arbitrary shell commands (spawned via `/bin/sh -c`, detached with setsid
-  rather than tied to the shell process). Launched applications are pinned
-  to GalaxyShell's X display and common toolkits are forced to X11, so they
-  stay inside Xephyr instead of opening on an inherited host Wayland display.
-  Managed app windows are asked to close when GalaxyShell exits.
+- **Gruvbox theme and Material surfaces**: selectable dark and light Gruvbox
+  palettes, configurable fonts, rounded corners, and coordinated surface and
+  text colors. Panel and window-decoration backgrounds are solid and opaque;
+  the dock and launcher can blur their backdrops in composited mode.
+- **macOS-style window decorations**: shell-owned rounded frames with a
+  matching solid background and edge, centered title, and a persistent app
+  icon at the top-right. Close, minimize, and maximize buttons show their
+  glyphs individually on hover. App content is clipped to the rounded frame.
+- **Window management and stacking**: clicking or focusing a window raises it
+  above other app windows. Move windows by dragging the title bar; resize from
+  edges or with Super+drag; double-click the title to maximize. Supports
+  master/stack tiling, six named workspaces, focus cycling, Alt-Tab,
+  fullscreen, ICCCM (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints), and
+  EWMH client lists and desktop state. Non-dock app windows are decorated
+  regardless of client decoration hints.
+- **macOS-inspired floating dock**: centered app icons, a persistent 3×3-grid
+  launcher button, rounded icon wrappers, running-app indicators, and smooth
+  hover magnification. Height adjusts automatically from icon size and
+  padding. The dock casts a shadow, blurs its own backdrop, intellihides when
+  covered by an application, and reappears at the screen edge. Clicking an
+  app focuses it, minimizes the focused app, or restores a minimized app.
+- **Compiz-style minimize/restore animation**: the genie funnels a window
+  into its dock button through 96 smoothly scaled horizontal bands in about
+  0.28 seconds; restoring runs the animation in reverse. The window is hidden
+  and the workspace re-tiled when the minimize animation lands. This
+  animation requires the compositor.
+- **Compositor and animated wallpaper**: manually redirected X11 compositing,
+  antialiased rounded window edges, soft window shadows, alpha fade-ins, and
+  a generated nebula with animated aurora curtains and twinkling stars.
+  Refresh pacing follows the detected display rate. The software fallback
+  sets the wallpaper as the root background and uses square windows.
+- **Top panel and applets**: workspace switcher, launcher button, active
+  window title, XEmbed system tray, and clock/date popup.
+- **Application launcher and icons**: Super+Space opens a fuzzy-search
+  launcher for `.desktop` apps in the system and user application folders,
+  with arrow-key navigation and a row for arbitrary shell commands. Launched
+  apps stay on GalaxyShell's X display; managed apps are asked to close when
+  GalaxyShell exits. Icon lookup supports freedesktop themes and hicolor
+  fallback; PNG, XPM, and SVG are supported (SVG uses optional GdkPixbuf).
+  App icons come from `_NET_WM_ICON`; missing icons fall back to letter tiles.
   `Terminal=true` entries use `x-terminal-emulator -e`.
-- **OSD**: fade-in/out notification bubbles (bottom right), workspace pill
-  with dot indicator, alt-tab pill, full-date clock popup.
-- **Reusable components**: `Components/` provides themed filled, tonal,
-  outlined and text buttons, single-choice selects, and editable comboboxes.
-  Controls draw into a caller-owned X window; callers route local pointer
-  coordinates and combobox key events through the component handlers.
+- **OSD and reusable controls**: workspace and Alt-Tab indicators,
+  notifications, and full-date clock popup. `Components/` provides themed
+  filled, tonal, outlined, and text buttons, single-choice selects, and
+  editable comboboxes.
 
 ## Key bindings (Super = Mod4)
 

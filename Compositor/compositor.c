@@ -1019,6 +1019,13 @@ static void draw_top(Top *t)
         t->no_pic = true;                    /* unusable as a source */
         return;
     }
+    if (wa.map_state != IsViewable) {
+        /* Warp completion can unmap during painting, before UnmapNotify
+         * reaches the event loop; never draw that stale named pixmap. */
+        t->mapped = false;
+        top_release_buffers(t);
+        return;
+    }
     XRenderPictFormat *fmt = nullptr;
     if (!t->pic) {
         t->pm = f_name_window_pixmap(dpy, t->w);

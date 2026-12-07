@@ -174,6 +174,7 @@ void frame_create(Client *c, XWindowAttributes *wa)
         c->offx = GALAXY_BORDER;
         c->offy = GALAXY_TITLE_H;
     }
+    c->hovered_control = -1;
 
     c->w = wa->width  + c->decw;              /* frame = client + decor */
     c->h = wa->height + c->dech;
@@ -196,7 +197,8 @@ void frame_create(Client *c, XWindowAttributes *wa)
 
     XSetWindowAttributes attrs;
     attrs.override_redirect = False;          /* a normal toplevel      */
-    attrs.event_mask = ExposureMask | ButtonPressMask | StructureNotifyMask;
+    attrs.event_mask = ExposureMask | ButtonPressMask | StructureNotifyMask |
+                       EnterWindowMask | LeaveWindowMask | PointerMotionMask;
     attrs.background_pixmap = None;      /* we paint every pixel ourselves */
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
@@ -259,6 +261,7 @@ void frame_show(Client *c)
 void frame_hide(Client *c)
 {
     c->hidden = true;
+    c->hovered_control = -1;
     XUnmapWindow(dpy, c->win);
     XUnmapWindow(dpy, c->frame);
     icccm_set_state(c, IconicState);     /* IconicState == 3 */
@@ -376,8 +379,10 @@ void frame_draw(Client *c)
     /* start from transparent (rounded corners leave uncovered pixels) */
     win_fill(f, rc8(0, 0, 0, 0), 0, 0, W, H);
 
-    if (c->fullscreen)
+    if (c->fullscreen) {
+        c->hovered_control = -1;
         return;                          /* client covers everything */
+    }
 
     int T = GALAXY_TITLE_H;                    /* title strip height */
 
@@ -398,16 +403,86 @@ void frame_draw(Client *c)
                 CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
 
     XftFont *title_font = font_get(FONT_TITLE);
+    if (title_font) {
+        XRenderColor glyph_color = rc8(60, 56, 54, 255);
+        const char *glyphs[] = { "×", "−" };
+        int centers[] = {
+            CONTROL_CLOSE_X, CONTROL_MINIMIZE_X, CONTROL_MAXIMIZE_X
+        };
+        for (int i = 0; i < 2; i++) {
+            if (c->hovered_control != i)
+                continue;
+            int gx = centers[i] - text_width(title_font, glyphs[i]) / 2;
+            int gy = T / 2 - title_font->height / 2 + title_font->ascent;
+            draw_text(f, title_font, gx, gy, glyphs[i], glyph_color);
+        }
+        if (c->hovered_control == 2) {
+            int side = 6;
+            int x = CONTROL_MAXIMIZE_X - side / 2;
+            int y = T / 2 - side / 2;
+            win_fill_over(f, glyph_color, x, y, side, 1);
+            win_fill_over(f, glyph_color, x, y + side - 1, side, 1);
+            win_fill_over(f, glyph_color, x, y, 1, side);
+            win_fill_over(f, glyph_color, x + side - 1, y, 1, side);
+        }
+    }
+
     int title_w = text_width(title_font, c->name);
+    int icon_size = 16;
     int title_x = (W - title_w) / 2;
     int controls_end = CONTROL_MAXIMIZE_X + CONTROL_RADIUS + 12;
     if (title_x < controls_end)
         title_x = controls_end;
-    int title_max_w = W - title_x - 12;
+    int icon_x = W - icon_size - 12;
+    int icon_y = (T - icon_size) / 2;
+    if (!taskbar_icon_draw(f, c, icon_x, icon_y, icon_size)) {
+        win_rounded(f, pal_icon_fallback((unsigned)c->win),
+                    rc8(0, 0, 0, 0x30), icon_x, icon_y,
+                    icon_size, icon_size, icon_size / 4);
+        const char *p = c->name;
+        while (*p == ' ')
+            p++;
+        unsigned char initial = (unsigned char)(*p ? *p : '?');
+        if (initial >= 'a' && initial <= 'z')
+            initial = (unsigned char)(initial - 'a' + 'A');
+        char label[] = { initial < 0x80 ? (char)initial : '?', '\0' };
+        int ix = icon_x + (icon_size - text_width(title_font, label)) / 2;
+        int iy = icon_y + (icon_size - title_font->height) / 2 +
+                 title_font->ascent;
+        draw_text(f, title_font, ix, iy, label, pal(PAL_BG));
+    }
+    int title_max_w = icon_x - 8 - title_x;
     if (title_max_w < 1)
         title_max_w = 1;
     draw_text_clipped(f, title_font, title_x, T / 2 + 4, c->name,
                       title_max_w, active ? pal(PAL_TEXT) : pal(PAL_TEXT_DIM));
+}
+
+/*
+ * frame_pointer_hover() — repaint when the pointer enters or leaves one
+ * of the three titlebar controls.
+ */
+void frame_pointer_hover(Client *c, int x, int y)
+{
+    if (!c || c->fullscreen || c->dock)
+        return;
+    int hovered = -1;
+    int cy = GALAXY_TITLE_H / 2;
+    const int centers[] = {
+        CONTROL_CLOSE_X, CONTROL_MINIMIZE_X, CONTROL_MAXIMIZE_X
+    };
+    if (y >= cy - 8 && y < cy + 8) {
+        for (int i = 0; i < 3; i++) {
+            if (x >= centers[i] - 8 && x < centers[i] + 8) {
+                hovered = i;
+                break;
+            }
+        }
+    }
+    if (c->hovered_control != hovered) {
+        c->hovered_control = hovered;
+        frame_draw(c);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -468,9 +543,9 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
  */
 void frame_pointer_press(Client *c, XButtonEvent *ev)
 {
+    wm_focus(c);
     if (ev->button != 1 && ev->button != 3)
         return;                                /* only left/right buttons */
-    wm_focus(c);
 
     int x = ev->x, y = ev->y, W = c->w, H = c->h;
     bool on_title = !c->fullscreen && y < GALAXY_TITLE_H;

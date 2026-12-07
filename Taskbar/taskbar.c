@@ -232,6 +232,44 @@ static void load_client_icon(Client *c)
 }
 
 /*
+ * taskbar_icon_draw() — draw a client's cached _NET_WM_ICON, preserving
+ * its aspect ratio and lazily loading the property when needed.
+ */
+bool taskbar_icon_draw(Window w, Client *c, int x, int y, int size)
+{
+    if (!c || size < 1)
+        return false;
+    load_client_icon(c);
+    if (!c->icon_pic || c->icon_w < 1 || c->icon_h < 1)
+        return false;
+
+    double scale = fmin((double)size / c->icon_w,
+                        (double)size / c->icon_h);
+    int dw = (int)(c->icon_w * scale + 0.5);
+    int dh = (int)(c->icon_h * scale + 0.5);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    XTransform transform = {{
+        { XDoubleToFixed((double)c->icon_w / dw), 0, 0 },
+        { 0, XDoubleToFixed((double)c->icon_h / dh), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XTransform identity = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XRenderSetPictureFilter(dpy, c->icon_pic, FilterBest, nullptr, 0);
+    XRenderSetPictureTransform(dpy, c->icon_pic, &transform);
+    XRenderComposite(dpy, PictOpOver, c->icon_pic, None, win_pic(w),
+                     0, 0, 0, 0, x + (size - dw) / 2, y + (size - dh) / 2,
+                     (unsigned)dw, (unsigned)dh);
+    XRenderSetPictureTransform(dpy, c->icon_pic, &identity);
+    XRenderSetPictureFilter(dpy, c->icon_pic, FilterNearest, nullptr, 0);
+    return true;
+}
+
+/*
  * taskbar_icon_free() — drop the cached icon picture (called when the
  * client unmanages or a fresh _NET_WM_ICON arrives).
  */
@@ -281,33 +319,7 @@ static void draw_button(Window w, Client *c, bool launcher,
     win_rounded(w, pal(PAL_FRAME_BG), pal_alpha(PAL_FRAME, 0x60),
                 ix, iy, icon_size, icon_size, radius);
 
-    load_client_icon(c);
-    if (c->icon_pic && c->icon_w > 0 && c->icon_h > 0) {
-        double scale = fmin((double)inner_size / c->icon_w,
-                            (double)inner_size / c->icon_h);
-        int dw = (int)(c->icon_w * scale + 0.5);
-        int dh = (int)(c->icon_h * scale + 0.5);
-        if (dw < 1) dw = 1;
-        if (dh < 1) dh = 1;
-        XTransform transform = {{
-            { XDoubleToFixed((double)c->icon_w / dw), 0, 0 },
-            { 0, XDoubleToFixed((double)c->icon_h / dh), 0 },
-            { 0, 0, XDoubleToFixed(1) },
-        }};
-        XTransform identity = {{
-            { XDoubleToFixed(1), 0, 0 },
-            { 0, XDoubleToFixed(1), 0 },
-            { 0, 0, XDoubleToFixed(1) },
-        }};
-        XRenderSetPictureFilter(dpy, c->icon_pic, FilterBest, nullptr, 0);
-        XRenderSetPictureTransform(dpy, c->icon_pic, &transform);
-        XRenderComposite(dpy, PictOpOver, c->icon_pic, None, win_pic(w),
-                         0, 0, 0, 0, ix + inset + (inner_size - dw) / 2,
-                         iy + inset + (inner_size - dh) / 2,
-                         (unsigned)dw, (unsigned)dh);
-        XRenderSetPictureTransform(dpy, c->icon_pic, &identity);
-        XRenderSetPictureFilter(dpy, c->icon_pic, FilterNearest, nullptr, 0);
-    } else {
+    if (!taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size)) {
         int tile_x = ix + inset;
         int tile_y = iy + inset;
         win_rounded(w, pal_icon_fallback((unsigned)index),
