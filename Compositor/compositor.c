@@ -897,22 +897,18 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
  * opaque, or through an alpha-multiplied scratch buffer while fading
  * (premultiplied content × opacity, then over the scene).
  *
- * Frosted glass: before the panel and the launcher's dialog draw over
- * the backdrop, their regions of the scene are blurred in place, so
- * their translucent glass surfaces show a soft blur of what is behind
- * them (Material blur, galaxy.conf [material] blur / blur_strength).
+ * Frosted glass: before translucent surfaces draw over the backdrop,
+ * their regions of the scene are blurred in place (Material blur,
+ * galaxy.conf [material] blur / blur_strength).
  */
 static void draw_top(Top *t)
 {
     if (!t->mapped || t->no_pic)
         return;
 
-    /* Material frosted glass: blur the backdrop behind the panel,
-     * floating dock and launcher's dialog before drawing them. */
+    /* Blur backdrops only for translucent surfaces. */
     if (blur_enabled()) {
-        if (t->w == g_panel_win) {
-            blur_region(0, 0, sw, GALAXY_PANEL_H);
-        } else if (t->w == taskbar_window()) {
+        if (t->w == taskbar_window()) {
             int x, y, w, h;
             if (taskbar_geometry(&x, &y, &w, &h))
                 blur_region(x, y, w, h);

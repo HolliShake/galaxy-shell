@@ -1,9 +1,8 @@
 /*
- * logo.c — the GALAXY logo applet (Applets/).
+ * logo.c — the panel launcher applet (Applets/).
  *
- * The leftmost element of the panel: a twin-star diamond pair plus the
- * letterspaced "GALAXY" wordmark.  The whole logo area doubles as the
- * launcher button — a left click opens/closes the run dialog.
+ * The leftmost element of the panel: the same 3x3 grid launcher button
+ * used in the taskbar. A left click opens/closes the run dialog.
  */
 #include "applets.h"
 
@@ -12,48 +11,26 @@
 static int s_hit_x, s_hit_w;
 
 /*
- * draw_letterspaced() — helper: render a string one character at a time
- * with <extra> pixels of letter-spacing between glyphs.  Xft has no
- * built-in tracking, so each glyph is measured (text_width) and the pen
- * advances by glyph width + spacing.
- */
-static void draw_letterspaced(Window w, XftFont *f, int x, int y,
-                              const char *s, int extra, XRenderColor c)
-{
-    /* Loop over the string one character at a time.  This assumes the
-     * wordmark is plain ASCII; the logo never renders other scripts. */
-    for (const char *p = s; *p; p++) {
-        char one[2] = { *p, 0 };             /* current glyph as a C string */
-        draw_text(w, f, x, y, one, c);
-        x += text_width(f, one) + extra;     /* advance pen: width + tracking */
-    }
-}
-
-/*
- * applet_logo_draw() — paint the twin star and the wordmark.
+ * applet_logo_draw() — paint the shared grid icon and reserve its hit target.
  *
- * Ignores the incoming cursor: the logo is pinned to a fixed 18 px inset
- * so the panel edge never collides with the diamonds.  Records the hit
- * rectangle (starting at panel x = 0, giving the empty margin a generous
- * click target) and returns the cursor past the wordmark plus the 26 px
- * gap that separates it from the workspace pills.
+ * The icon is vertically centered with a fixed left inset. The hit
+ * rectangle starts at panel x = 0, and the workspace pills follow with
+ * a compact gap after the button.
  */
 int applet_logo_draw(Window w, int x)
 {
     (void)x;                                 /* fixed left inset, see above */
     int H = GALAXY_PANEL_H;                  /* panel height, for centering */
 
-    int lx = 18;                             /* left inset of the wordmark */
-    /* twin star: big cyan diamond + small violet companion above-right */
-    win_diamond(w, lx + 5, H / 2, 6, pal(PAL_PRIMARY));
-    win_diamond(w, lx + 16, H / 2 - 6, 3, pal(PAL_SECONDARY));
-    draw_letterspaced(w, font_get(FONT_PANEL_BOLD), lx + 30, H / 2 + 5,
-                      "GALAXY", 3, pal(PAL_TEXT));
+    int size = 28;
+    int lx = 14;
+    int y = (H - size) / 2;
+    win_launcher_icon(w, lx, y, size, size / 4);
 
     /* the entire logo zone (including the inset) is the launcher button */
     s_hit_x = 0;
-    s_hit_w = lx + 30 + 52;
-    return s_hit_w + 26;                     /* width + gap to the pills */
+    s_hit_w = lx + size;
+    return s_hit_w + 8;
 }
 
 /*

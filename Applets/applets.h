@@ -11,7 +11,7 @@
 
 #include "galaxy/galaxy.h"
 
-/* Applets/logo.c — GALAXY logo, doubles as the launcher button. */
+/* Applets/logo.c — shared 3x3 icon, doubles as the launcher button. */
 int  applet_logo_draw(Window w, int x);
 bool applet_logo_hit(int px);
 void applet_logo_click(void);

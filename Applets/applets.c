@@ -5,7 +5,7 @@
  * panel and in which order: Panel/panel.c walks it to draw the bar and
  * to route clicks.  Order here == left-to-right order on screen.
  *
- *   logo   the GALAXY wordmark / launcher button (leftmost)
+ *   logo   the shared 3x3 launcher button (leftmost)
  *   pills  one workspace pill per desktop
  *   title  the focused window's title, centered (display only)
  *   tray   XEmbed system-tray icons near the right edge

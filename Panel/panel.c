@@ -21,8 +21,8 @@
  * The window is override-redirect (no WM manages it — we position and
  * restack it ourselves) and painted entirely by us (background_pixmap
  * None).  When the compositor runs and a 32-bit visual exists it is an
- * ARGB window so the glass background can be translucent; otherwise it
- * inherits the parent visual and renders opaque.
+ * ARGB window in composited mode; the panel surface itself stays opaque.
+ * Otherwise it inherits the parent visual and also renders opaque.
  */
 void panel_init(void)
 {
@@ -34,7 +34,7 @@ void panel_init(void)
     attrs.border_pixel = 0;
 
     if (g_composite && g_have_argb) {
-        /* composited path: 32-bit ARGB glass */
+        /* composited path: ARGB visual, painted with an opaque surface */
         g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, GALAXY_PANEL_H, 0,
                                     32, InputOutput, g_argb_visual,
                                     CWEventMask | CWBackPixmap | CWOverrideRedirect |
@@ -53,7 +53,7 @@ void panel_init(void)
 /*
  * panel_update() — repaint the whole panel.
  *
- * 1. paints the glass background and a subtle 1 px top highlight;
+ * 1. paints the opaque panel background;
  * 2. walks the applet registry in order, threading a left-to-right
  *    cursor through every draw hook (each applet returns the cursor
  *    where the next one starts).
@@ -65,11 +65,8 @@ void panel_update(void)
     Window w = g_panel_win;
     int H = GALAXY_PANEL_H;
 
-    /* panel glass background: translucent surfaceContainer so the
-     * blurred backdrop shows through (frosted Material glass) */
-    win_fill(w, pal_alpha(PAL_PANEL, 0xd8), 0, 0, sw, H);
-    /* faint top edge highlight (onSurface at ~8%) */
-    win_fill(w, pal_alpha(PAL_TEXT, 0x14), 0, 0, sw, 1);
+    /* solid surface prevents content behind the panel showing through */
+    win_fill(w, pal(PAL_PANEL), 0, 0, sw, H);
 
     /* lay out every applet left to right; each draw returns the next
      * cursor (centered/right-aligned applets pass it through) */

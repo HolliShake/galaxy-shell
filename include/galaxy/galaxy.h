@@ -153,6 +153,8 @@ void    win_grad(Window w, int x, int y, int wd, int ht,
 /* Filled rounded rectangle with optional 1-px border ring. */
 void    win_rounded(Window w, XRenderColor fill, XRenderColor border,
                     int x, int y, int wd, int ht, int r);
+/* Rounded launcher tile with the shared hand-drawn 3x3 grid glyph. */
+void    win_launcher_icon(Window w, int x, int y, int size, int radius);
 /* Small diamond glyph (four-pointed star) centered at (cx, cy). */
 void    win_diamond(Window w, int cx, int cy, int r, XRenderColor c);
 /* Semantic Gruvbox color roles; [theme] dark selects dark or light tones. */

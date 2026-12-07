@@ -536,6 +536,40 @@ void win_rounded(Window w, XRenderColor fill, XRenderColor border,
 }
 
 /*
+ * win_launcher_icon() — shared rounded launcher tile and hand-drawn
+ * 3x3 grid, used by both the panel and taskbar.
+ */
+void win_launcher_icon(Window w, int x, int y, int size, int radius)
+{
+    if (size < 1)
+        return;
+
+    win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
+                x, y, size, size, radius);
+    int dot = size / 10;
+    if (dot < 1)
+        dot = 1;
+    int gap = dot;
+    if (3 * dot + 2 * gap > size)
+        gap = 0;
+    if (3 * dot > size)
+        dot = size / 3;
+    int grid_size = 3 * dot + 2 * gap;
+    if (dot > 0) {
+        int start_x = x + (size - grid_size) / 2;
+        int start_y = y + (size - grid_size) / 2;
+        for (int row = 0; row < 3; row++) {
+            for (int col = 0; col < 3; col++) {
+                win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
+                            start_x + col * (dot + gap),
+                            start_y + row * (dot + gap),
+                            dot, dot, dot / 3);
+            }
+        }
+    }
+}
+
+/*
  * win_diamond() — four-pointed star glyph centered at (cx, cy): four
  * triangles from the center to the points (cx±r, cy) / (cx, cy±r).
  * The shell's star motif for logos, tray dots and title-bar glyphs.

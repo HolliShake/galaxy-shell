@@ -37,7 +37,6 @@ theme = hicolor
 size = 48
 
 [taskbar]
-# Rounded capsule dock height in pixels, 72..128, including bottom clearance.
-height = 88
 # Base app/menu icon size in pixels, 25..100. Hover magnification is capped at 100.
-icon_size = 35
+# Dock height is automatic, based on the maximum icon size and its padding.
+icon_size = 44

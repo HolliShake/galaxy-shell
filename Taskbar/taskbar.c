@@ -13,14 +13,14 @@
 #include <ctype.h>     /* toupper for the letter-tile fallback */
 
 /* Dock geometry constants (px). */
-#define TB_PAD          10
+#define TB_PAD           8
 #define TB_GAP           8
 #define TB_ICON_MIN     35
 #define TB_ICON_MAX    100
-#define TB_ICON_HOVER_DELTA 16
+#define TB_ICON_HOVER_DELTA 12
 #define TB_ICON_DOT      4
 #define TB_ICON_DOT_GAP  4
-#define TB_ICON_VPAD     8
+#define TB_ICON_VPAD     6
 #define TB_BOTTOM_GAP   12
 #define TB_CORNER_RADIUS 18
 #define TB_MAX_CLIENTS 128
@@ -266,29 +266,7 @@ static void draw_button(Window w, Client *c, bool launcher,
     int radius = icon_size / 4;
 
     if (launcher) {
-        win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
-                    ix, iy, icon_size, icon_size, radius);
-        int dot = icon_size / 10;
-        if (dot < 1)
-            dot = 1;
-        int gap = dot;
-        if (3 * dot + 2 * gap > icon_size)
-            gap = 0;
-        if (3 * dot > icon_size)
-            dot = icon_size / 3;
-        int grid_size = 3 * dot + 2 * gap;
-        if (dot > 0) {
-            int start_x = ix + (icon_size - grid_size) / 2;
-            int start_y = iy + (icon_size - grid_size) / 2;
-            for (int row = 0; row < 3; row++) {
-                for (int col = 0; col < 3; col++) {
-                    win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
-                                start_x + col * (dot + gap),
-                                start_y + row * (dot + gap),
-                                dot, dot, dot / 3);
-                }
-            }
-        }
+        win_launcher_icon(w, ix, iy, icon_size, radius);
         return;
     }
 

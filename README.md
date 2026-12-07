@@ -57,12 +57,12 @@ GalaxyShell reads INI-style config from the XDG locations —
 | `[fonts] mono_family` | `DejaVu Sans Mono` | clock font family |
 | `[fonts] size` | `10` | base font size (the type ramp derives from it) |
 | `[theme] dark` | `true` | Gruvbox dark scheme (`false` = Gruvbox light) |
-| `[material] blur` | `true` | frosted-glass blur behind the panel and the launcher dialog |
+| `[material] blur` | `true` | frosted-glass blur behind the floating dock and launcher dialog |
 | `[material] blur_strength` | `12` | blur radius in px (0–16) |
 | `[material] corner_radius` | `16` | window border radius in px (0–24) |
 | `[icons] theme` | `hicolor` | icon theme per the Icon Theme Specification |
 | `[icons] size` | `24` | launcher icon size in px (16–48) |
-| `[taskbar] icon_size` | `48` | base dock icon size in px (25–100; hover size capped at 100); dock height is automatic, based on icon size and padding |
+| `[taskbar] icon_size` | `44` | base dock icon size in px (25–100; hover size capped at 100); dock height is automatic, based on icon size and padding |
 
 ## Features
 
@@ -70,8 +70,9 @@ GalaxyShell reads INI-style config from the XDG locations —
   yellow, aqua, red, and coordinated surface/text tones. Windows are rounded
   "cards" (configurable
   corner radius) with outline rings, tonal title strips and full-round close
-  buttons; selected rows use primaryContainer; the panel and launcher dialog
-  sit on real backdrop **blur** (composited mode).  Fonts are configurable
+  buttons; selected rows use primaryContainer; panel and window-decoration
+  surfaces are opaque, while the launcher dialog uses backdrop **blur**
+  (composited mode).  Fonts are configurable
   family + size with a Material-style type ramp.
 - **Icon Theme Specification compliance**: launcher icons are looked up by
   name through the user's icon theme — the spec's search paths
@@ -82,7 +83,7 @@ GalaxyShell reads INI-style config from the XDG locations —
   uses the optional GdkPixbuf runtime. Icons are scaled into the configured
   launcher size; missing or unsupported icons fall back to letter tiles.
 - **Taskbar**: a centered, floating Material glass dock with a persistent
-  GalaxyShell launcher icon and app icons for current-workspace windows.
+  launcher icon and app icons for current-workspace windows.
   The menu uses a hand-drawn 3×3 grid; app icons sit in rounded-square
   wrappers inside a moderately rounded dock. Icon size is configurable.
   Icons magnify smoothly under the pointer; a small centered dot below each

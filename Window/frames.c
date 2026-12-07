@@ -8,9 +8,9 @@
  * and all pointer interaction (drag-move from the
  * title strip, edge/corner resize, Super+drag anywhere).  The corner
  * radius comes from galaxy.conf ([material] corner_radius).  When the
- * compositor is active the frames are 32-bit ARGB windows, which
- * gives them translucent glass and true rounded corners; otherwise
- * they render opaque and square.
+ * compositor is active the frames are 32-bit ARGB windows, allowing
+ * transparent rounded corners around an opaque decoration surface;
+ * otherwise they render opaque and square.
  */
 #include "galaxy/galaxy.h"
 #include <X11/extensions/shape.h>
@@ -388,9 +388,9 @@ void frame_draw(Client *c)
 
     int T = GALAXY_TITLE_H;                    /* title strip height */
 
-    /* Match the panel and dock surface color and translucency. */
+    /* Match the panel surface color; keep the decoration opaque. */
     win_rounded(f,
-                pal_alpha(PAL_PANEL, 0xe0),
+                pal(PAL_PANEL),
                 active ? pal_alpha(PAL_PRIMARY, 0x70) : pal(PAL_FRAME),
                 0, 0, W, H, R);
 
