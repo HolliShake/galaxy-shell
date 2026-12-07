@@ -1,0 +1,820 @@
+/*
+ * compositor.c — GalaxyShell's compositor (Compositor/).
+ *
+ * Loads libXcomposite at runtime via dlopen (no dev headers needed),
+ * redirects all root subwindows to MANUAL mode and repaints the whole
+ * scene itself: animated galaxy wallpaper (wallpaper.c), soft shadows
+ * under every window and alpha fade-ins.  When the COMPOSITE extension
+ * is missing (or GALAXY_NO_COMPOSITE=1) the shell falls back to
+ * classic server-side rendering: the wallpaper is installed as the
+ * root background pixmap and windows draw themselves.
+ *
+ * The compositor repaints at the shell's animation rate (see main.c);
+ * named-window pixmaps alias the server-side window buffers, so client
+ * updates appear on the next frame.
+ */
+#include "galaxy/galaxy.h"
+#include <dlfcn.h>
+
+/* ------------------------------------------------------------------ */
+/* Runtime-loaded XComposite entry points                               */
+/* ------------------------------------------------------------------ */
+
+#define COMPOSITE_REDIRECT_MANUAL 1
+
+/* Function signatures of the three XComposite calls we need; resolved
+ * from libXcomposite.so.1 with dlsym so the build needs no headers. */
+typedef void   (*FN_RedirectSubwindows)(Display *, Window, int);
+typedef void   (*FN_UnredirectSubwindows)(Display *, Window);
+typedef Pixmap (*FN_NameWindowPixmap)(Display *, Window);
+
+static FN_RedirectSubwindows   f_redirect_subwindows;
+static FN_UnredirectSubwindows f_unredirect_subwindows;
+static FN_NameWindowPixmap     f_name_window_pixmap;
+
+/* ------------------------------------------------------------------ */
+/* Toplevel bookkeeping (direct children of the root window)            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One tracked toplevel window.  A frame, the panel, the launcher, an
+ * OSD bubble — anything directly on the root.  The struct caches the
+ * server-side resources needed to draw the window into the scene and
+ * the fade animation state; it exists even for windows that are not
+ * currently mapped (unmapped ones just draw nothing).
+ */
+typedef struct Top {
+    Window   w;
+    Pixmap   pm;            /* named window pixmap (aliases live buffer) */
+    Picture  pic;           /* picture wrapping pm                        */
+    Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
+    Picture  fade_pic;
+    int      wd, ht;        /* last-known window size                     */
+    bool     mapped;
+    bool     no_pic;        /* input-only or unfetchable                  */
+    double   alpha, target; /* fade animation: current and goal opacity   */
+    bool     seen;          /* repainted this frame                       */
+    struct Top *next;
+} Top;
+
+static Top *tops        = nullptr;   /* every tracked toplevel, LIFO list */
+static Picture root_pic = None;      /* the root as a render destination  */
+static Picture shadow_pic = None;    /* pre-rendered radial shadow        */
+static Pixmap  shadow_pm  = None;    /* backing pixmap of shadow_pic       */
+
+/*
+ * top_find() — look up the Top of window <w>, nullptr if untracked.
+ */
+static Top *top_find(Window w)
+{
+    for (Top *t = tops; t; t = t->next)
+        if (t->w == w)
+            return t;
+    return nullptr;
+}
+
+/*
+ * top_get() — find or lazily create the Top of window <w>.  New entries
+ * start fully opaque; the fade-in only starts when the window maps.
+ */
+static Top *top_get(Window w)
+{
+    Top *t = top_find(w);
+    if (t)
+        return t;
+    t = xmalloc(sizeof *t);
+    memset(t, 0, sizeof *t);
+    t->w = w;
+    t->alpha = t->target = 1.0;
+    t->next = tops;                    /* push at the list head */
+    tops = t;
+    return t;
+}
+
+/*
+ * top_release_buffers() — drop a Top's server-side pixmaps/pictures.
+ * Called when the named pixmap went stale (resize/unmap) — the next
+ * paint recreates them from the window's current state.
+ */
+static void top_release_buffers(Top *t)
+{
+    if (t->pic)
+        XRenderFreePicture(dpy, t->pic);
+    if (t->pm)
+        XFreePixmap(dpy, t->pm);
+    if (t->fade_pic)
+        XRenderFreePicture(dpy, t->fade_pic);
+    if (t->fade_pm)
+        XFreePixmap(dpy, t->fade_pm);
+    t->pic = t->fade_pic = None;
+    t->pm = t->fade_pm = None;
+}
+
+/*
+ * top_destroy() — remove and free the Top of window <w> entirely
+ * (the window left the root tree).
+ */
+static void top_destroy(Window w)
+{
+    Top **pp = &tops;
+    while (*pp) {                       /* walk until we find it */
+        if ((*pp)->w == w) {
+            Top *t = *pp;
+            *pp = t->next;              /* unlink */
+            top_release_buffers(t);
+            free(t);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Frame rate / animation                                               */
+/* ------------------------------------------------------------------ */
+
+/* The animation frame rate; 15 fps is plenty for drifting auroras and
+ * gentle fade-ins while keeping the software path cheap. */
+#define GALAXY_FPS 15
+#define GALAXY_FRAME_MS (1000 / GALAXY_FPS)
+
+/*
+ * compositor_frame_ms() — the frame interval main.c schedules around.
+ */
+int compositor_frame_ms(void)
+{
+    return GALAXY_FRAME_MS;
+}
+
+/* ------------------------------------------------------------------ */
+/* Init                                                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * compositor_active() — is the compositor running (manual redirect)?
+ */
+bool compositor_active(void)
+{
+    return g_composite;
+}
+
+/*
+ * pre_scan_existing() — adopt toplevels that were already mapped before
+ * the compositor redirected (they get no fade-in; they are simply
+ * already there).  Mirrors the WM's own adopt-clients pass.
+ */
+static void pre_scan_existing(void)
+{
+    Window rret, pret, *children;
+    unsigned n;
+    if (!XQueryTree(dpy, root, &rret, &pret, &children, &n))
+        return;
+    for (unsigned i = 0; i < n; i++) {   /* inspect every toplevel */
+        XWindowAttributes wa;
+        if (XGetWindowAttributes(dpy, children[i], &wa) &&
+            wa.class == InputOutput && wa.map_state == IsViewable) {
+            Top *t = top_get(children[i]);
+            t->mapped = true;
+            t->alpha = 1.0;              /* no fade for pre-existing ones */
+        }
+    }
+    XFree(children);
+}
+
+/*
+ * make_shadow() — pre-render the soft radial shadow once into a
+ * 256x256 scratch pixmap: black center (soft, alpha 0x9c9c) fading to
+ * fully transparent at the rim.  Windows then stamp this texture under
+ * themselves stretched to (size + margins).
+ */
+static Picture make_shadow(void)
+{
+    shadow_pm = XCreatePixmap(dpy, root, 256, 256, 32);
+    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    if (!fmt)
+        return None;
+    Picture dst = XRenderCreatePicture(dpy, shadow_pm, fmt, 0, nullptr);
+    XRadialGradient grad = {
+        .inner  = { XDoubleToFixed(128), XDoubleToFixed(128), XDoubleToFixed(4) },
+        .outer  = { XDoubleToFixed(128), XDoubleToFixed(128), XDoubleToFixed(126) },
+    };
+    XFixed stops[2] = { XDoubleToFixed(0.0), XDoubleToFixed(1.0) };
+    XRenderColor colors[2] = {
+        { 0x0000, 0x0000, 0x0000, 0x9c9c },   /* soft black center  */
+        { 0x0000, 0x0000, 0x0000, 0x0000 },   /* fully faded edge   */
+    };
+    Picture src = XRenderCreateRadialGradient(dpy, &grad, stops, colors, 2);
+    if (src) {
+        XRenderComposite(dpy, PictOpSrc, src, None, dst, 0, 0, 0, 0, 0, 0, 256, 256);
+        XRenderFreePicture(dpy, src);
+    }
+    return dst;
+}
+
+/*
+ * compositor_init() — try to bring the compositor up, fall back if not.
+ *
+ * Steps: check the Composite extension exists on this server; dlopen
+ * libXcomposite and resolve the entry points; redirect all root
+ * subwindows to MANUAL; create the root render picture with
+ * IncludeInferiors (without it, every draw would be clipped by the
+ * very windows we are compositing — same trick xcompmgr uses).  Only
+ * then is g_composite true and the shadow + pre-existing windows set
+ * up.  Any failure leaves the software path: the wallpaper becomes
+ * the root background and windows render themselves.
+ */
+void compositor_init(bool force_off)
+{
+    g_composite = false;
+
+    if (!force_off && !getenv("GALAXY_NO_COMPOSITE")) {
+        int op, evb, errb;
+        if (XQueryExtension(dpy, "Composite", &op, &evb, &errb)) {
+            void *lib = dlopen("libXcomposite.so.1", RTLD_LAZY | RTLD_GLOBAL);
+            if (lib) {
+                f_redirect_subwindows   = (FN_RedirectSubwindows)dlsym(lib, "XCompositeRedirectSubwindows");
+                f_unredirect_subwindows = (FN_UnredirectSubwindows)dlsym(lib, "XCompositeUnredirectSubwindows");
+                f_name_window_pixmap    = (FN_NameWindowPixmap)dlsym(lib, "XCompositeNameWindowPixmap");
+                if (f_redirect_subwindows && f_name_window_pixmap) {
+                    f_redirect_subwindows(dpy, root, COMPOSITE_REDIRECT_MANUAL);
+                    XRenderPictFormat *fmt =
+                        XRenderFindVisualFormat(dpy, DefaultVisual(dpy, nscreen));
+                    if (fmt)
+                        root_pic = XRenderCreatePicture(dpy, root, fmt, 0, nullptr);
+                    if (root_pic) {
+                        /* The scene is painted through a window-backed
+                         * picture; without IncludeInferiors every draw
+                         * would be clipped by the very windows we are
+                         * compositing.  (This is what xcompmgr does too.) */
+                        XRenderPictureAttributes pa;
+                        pa.subwindow_mode = IncludeInferiors;
+                        XRenderChangePicture(dpy, root_pic, CPSubwindowMode, &pa);
+                        g_composite = true;
+                        shadow_pic = make_shadow();
+                        pre_scan_existing();
+                    } else {
+                        fprintf(stderr, GALAXY_NAME ": root picture failed, "
+                                        "falling back to server rendering\n");
+                    }
+                }
+            }
+        }
+    }
+
+    wallpaper_init();                     /* the nebula exists either way */
+
+    if (!g_composite) {
+        /* Software path: the wallpaper becomes the root background. */
+        wallpaper_install_root_background();
+    } else {
+        fprintf(stderr, GALAXY_NAME ": compositor active "
+                        "(Manual redirect, %d fps animation)\n", GALAXY_FPS);
+    }
+}
+
+/*
+ * compositor_shutdown() — undo the redirect and free every resource.
+ * Unredirecting hands real drawing duty back to the server, so the
+ * desktop stays visible after the shell exits.
+ */
+void compositor_shutdown(void)
+{
+    if (!g_composite)
+        return;
+    if (shadow_pic)
+        XRenderFreePicture(dpy, shadow_pic);
+    if (root_pic)
+        XRenderFreePicture(dpy, root_pic);
+    if (f_unredirect_subwindows)
+        f_unredirect_subwindows(dpy, root);
+    while (tops) {                        /* drain the tracking list */
+        Top *t = tops;
+        tops = t->next;
+        top_release_buffers(t);
+        free(t);
+    }
+    shadow_pic = root_pic = None;
+    g_composite = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tracking hooks (called from the main event loop)                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * compositor_track_create() — a new toplevel appeared on the root.
+ * Registering it up front (even while unmapped) keeps draw_top() from
+ * having to handle windows it has never seen.
+ */
+void compositor_track_create(Window w, bool override_redirect)
+{
+    (void)override_redirect;              /* even OR windows composite */
+    if (g_composite)
+        top_get(w);
+}
+
+/*
+ * compositor_track_map() — a toplevel mapped: mark it visible and
+ * start its fade-in (every map fades in over ~200 ms — 15 fps with
+ * the 0.24 convergence step in draw_top).
+ */
+void compositor_track_map(Window w)
+{
+    if (!g_composite)
+        return;
+    Top *t = top_get(w);
+    t->mapped = true;
+    t->alpha = 0.0;
+    t->target = 1.0;           /* every map fades in over ~200 ms */
+}
+
+/*
+ * compositor_track_unmap() — a toplevel unmapped: stop drawing it and
+ * release its named pixmap (an unviewable window's pixmap is dead).
+ */
+void compositor_track_unmap(Window w)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    t->mapped = false;
+    top_release_buffers(t);    /* unviewable: named pixmap is dead */
+}
+
+/*
+ * compositor_track_destroy() — a toplevel left the tree for good:
+ * forget it completely.
+ */
+void compositor_track_destroy(Window w)
+{
+    top_destroy(w);
+}
+
+/*
+ * compositor_track_geometry() — a toplevel resized/moved enough to
+ * invalidate its named pixmap: drop the buffers so the next paint
+ * re-names them at the new size.
+ */
+void compositor_track_geometry(Window w)
+{
+    Top *t = top_find(w);
+    if (t)
+        top_release_buffers(t);  /* size changed: refetch on next paint */
+}
+
+/*
+ * compositor_set_alpha() — set a toplevel's fade target (OSD fade-
+ * outs, bubble re-shows).  animate=true lets draw_top() glide toward
+ * the target; otherwise the opacity snaps.
+ */
+void compositor_set_alpha(Window w, double target, bool animate)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    t->target = target;
+    if (!animate)
+        t->alpha = target;
+}
+
+/* ------------------------------------------------------------------ */
+/* Backdrop blur (Material frosted glass)                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * blur_enabled() — is backdrop blur on?  Reads galaxy.conf
+ * ([material] blur, default on) once; strength < 2 behaves as off.
+ */
+static bool blur_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = cfg_bool("material.blur", true) &&
+                  cfg_int("material.blur_strength", 12, 0, 16) >= 2;
+    return enabled != 0;
+}
+
+/*
+ * blur_region() — soften a rectangle of the current scene in place.
+ *
+ * Cheap-but-good blur: downscale the region into a small scratch
+ * picture with the server's best filter, then scale it back up —
+ * each step averages pixels, and two passes (down+up, repeated for
+ * stronger settings) approximate a gaussian frost well enough for
+ * glass surfaces.  This runs every frame for the panel strip, so it
+ * must stay proportional to the blurred area, not the screen.
+ */
+static void blur_region(int x, int y, int w, int h)
+{
+    if (!root_pic)
+        return;
+    /* clamp the region to the screen */
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > sw) w = sw - x;
+    if (y + h > sh) h = sh - y;
+    if (w < 8 || h < 8)
+        return;                              /* too small to matter */
+
+    int s = cfg_int("material.blur_strength", 12, 0, 16);
+    int f = s / 3;                           /* downscale factor       */
+    if (f < 2) f = 2;
+    if (f > 5) f = 5;
+    int passes = s >= 8 ? 2 : 1;             /* heavier = two passes   */
+    int tw = w / f, th = h / f;              /* scratch size           */
+    if (tw < 1) tw = 1;
+    if (th < 1) th = 1;
+
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)tw, (unsigned)th, 32);
+    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    if (!fmt) {
+        XFreePixmap(dpy, pm);
+        return;
+    }
+    Picture tmp = XRenderCreatePicture(dpy, pm, fmt, 0, nullptr);
+    XFreePixmap(dpy, pm);                    /* picture keeps it alive */
+    if (!tmp)
+        return;
+
+    for (int i = 0; i < passes; i++) {       /* down, then back up     */
+        XRenderSetPictureFilter(dpy, root_pic, FilterBest, nullptr, 0);
+        XRenderComposite(dpy, PictOpSrc, root_pic, None, tmp,
+                         x, y, 0, 0, 0, 0, (unsigned)tw, (unsigned)th);
+        XRenderSetPictureFilter(dpy, root_pic, FilterNearest, nullptr, 0);
+        XRenderSetPictureFilter(dpy, tmp, FilterBest, nullptr, 0);
+        XRenderComposite(dpy, PictOpSrc, tmp, None, root_pic,
+                         0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
+        XRenderSetPictureFilter(dpy, tmp, FilterNearest, nullptr, 0);
+    }
+    XRenderFreePicture(dpy, tmp);
+}
+
+/* ------------------------------------------------------------------ */
+/* Compiz-style minimize/restore warp ("magic lamp")                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * warp — one in-progress genie animation.  The window is drawn as a
+ * stack of horizontal strips whose widths and positions funnel toward
+ * a target point (its taskbar button); the bottom strips lead, which
+ * is what gives the classic pour-your-window-into-the-dock look.
+ * t is the shared progress: 0 = window rect, 1 = funneled.  MINIMIZE
+ * runs 0→1 and asks the WM to perform the actual hide on completion
+ * (wm_on_warp_done); RESTORE runs 1→0 and then hands over to normal
+ * drawing.  Timing comes from the compositor's paint clock, so the
+ * first frame after warp_start only latches the start time.
+ */
+typedef struct Warp {
+    Window   frame;         /* the frame being warped                    */
+    int      mode;          /* WARP_MINIMIZE / WARP_RESTORE             */
+    double   t;             /* progress: 0 window .. 1 funneled         */
+    double   t0;            /* paint time (s) when the anim started     */
+    bool     started;       /* t0 captured on first paint?               */
+    int      fx, fy, fw, fh;/* the window's on-screen rect              */
+    int      tx, ty;        /* the funnel point (button center)         */
+    struct Warp *next;
+} Warp;
+
+static Warp *warps = nullptr;            /* active genie animations      */
+#define WARP_SECONDS 0.42                /* one funnel run's duration    */
+#define WARP_STRIPS  26                  /* strips per warped window     */
+
+/*
+ * warp_find() — the animation tracking <frame>, or nullptr.
+ */
+static Warp *warp_find(Window frame)
+{
+    for (Warp *w = warps; w; w = w->next)
+        if (w->frame == frame)
+            return w;
+    return nullptr;
+}
+
+/*
+ * compositor_warp_start() — begin funneling <frame> between its rect
+ * and the target point.  Any animation already running on the window
+ * is replaced.  For restores the frame's fade is pinned opaque so
+ * the normal fade-in doesn't fight the genie.
+ */
+void compositor_warp_start(Window frame, int mode,
+                           int fx, int fy, int fw, int fh, int tx, int ty)
+{
+    compositor_warp_cancel(frame);
+    Warp *w = xmalloc(sizeof *w);
+    w->frame = frame;
+    w->mode = mode;
+    w->t = (mode == WARP_RESTORE) ? 1.0 : 0.0;
+    w->t0 = 0;
+    w->started = false;
+    w->fx = fx; w->fy = fy; w->fw = fw; w->fh = fh;
+    w->tx = tx; w->ty = ty;
+    w->next = warps;
+    warps = w;
+
+    if (mode == WARP_RESTORE) {              /* no fade on top of the genie */
+        for (Top *tp = tops; tp; tp = tp->next)
+            if (tp->w == frame) {
+                tp->alpha = 1.0;
+                tp->target = 1.0;
+                break;
+            }
+    }
+}
+
+/*
+ * compositor_warp_active() — is <frame> mid-warp?
+ */
+bool compositor_warp_active(Window frame)
+{
+    return warp_find(frame) != nullptr;
+}
+
+/*
+ * compositor_warp_cancel() — drop <frame>'s animation silently (used
+ * when the window unmanages or switches workspaces: nobody is left to
+ * receive the completion).
+ */
+void compositor_warp_cancel(Window frame)
+{
+    Warp **pp = &warps;
+    while (*pp) {
+        if ((*pp)->frame == frame) {
+            Warp *dead = *pp;
+            *pp = dead->next;
+            free(dead);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/*
+ * warp_advance() — move every animation one paint tick forward.
+ *
+ * <t> is the compositor's paint clock in seconds.  A MINIMIZE warp
+ * reaching 1.0 completes: the entry is removed first (the callback
+ * may legally start a RESTORE warp on the same frame), then the WM
+ * performs the real hide via wm_on_warp_done().  A RESTORE warp at 0
+ * simply ends and normal drawing resumes next frame.
+ */
+static void warp_advance(double t)
+{
+    Warp **pp = &warps;
+    while (*pp) {
+        Warp *w = *pp;
+        if (!w->started) {                 /* first frame after start */
+            w->started = true;
+            w->t0 = t;
+        }
+        double prog = (t - w->t0) / WARP_SECONDS;
+        if (w->mode == WARP_MINIMIZE) {
+            w->t = prog;                   /* 0 → 1 */
+            if (w->t >= 1.0) {
+                Window frame = w->frame;   /* remember before the free */
+                *pp = w->next;
+                free(w);
+                wm_on_warp_done(frame);    /* the real hide happens now */
+                continue;
+            }
+        } else {
+            w->t = 1.0 - prog;             /* 1 → 0 */
+            if (w->t <= 0.0) {
+                *pp = w->next;
+                free(w);
+                continue;
+            }
+        }
+        pp = &w->next;
+    }
+}
+
+/*
+ * warp_draw() — paint one warped frame: WARP_STRIPS horizontal strips
+ * of its picture, each with its own width, center and height.
+ *
+ * The per-strip progress p = t·(1 + 0.9·v) (v = 0 top .. 1 bottom)
+ * makes the bottom of the window run ahead of the top, and the
+ * smoothstep ease keeps the motion liquid.  A strip's width funnels
+ * from the window's to a 4 px neck, its center slides toward the
+ * target, and strips near the target compress vertically — together
+ * the strips read as the window pouring itself into the button.
+ */
+static void warp_draw(Warp *w, Top *tp)
+{
+    XRenderSetPictureFilter(dpy, tp->pic, FilterBest, nullptr, 0);
+    int N = WARP_STRIPS;
+    for (int i = 0; i < N; i++) {
+        double v = (double)i / (N - 1);       /* 0 top .. 1 bottom */
+        double p = w->t * (1.0 + 0.9 * v);    /* bottom leads      */
+        if (p > 1.0) p = 1.0;
+        double e = p * p * (3.0 - 2.0 * p);  /* smoothstep ease   */
+        double bw = (double)w->fw * (1.0 - e) + 4.0 * e;   /* → 4px neck */
+        double cx = (w->fx + w->fw / 2.0) * (1.0 - e) + w->tx * e;
+        double sy = (double)w->fy + v * (w->fh - 1);        /* source row  */
+        double dy = sy * (1.0 - e) + (double)w->ty * e;     /* target row  */
+        double sh = (double)w->fh / N * (1.0 - e * 0.55);   /* compress    */
+        XRenderComposite(dpy, PictOpOver, tp->pic, None, root_pic,
+                         0, (int)sy, 0, 0,
+                         (int)(cx - bw / 2), (int)(dy - sh / 2),
+                         (int)bw + 1, (int)sh + 1);
+    }
+    XRenderSetPictureFilter(dpy, tp->pic, FilterNearest, nullptr, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Painting                                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * want_shadow() — should this window cast a soft shadow?
+ * No shadow resource or nearly transparent windows: no.  The panel
+ * (short strip at the top), the taskbar (short strip at the bottom),
+ * full-screen covers (launcher, fully maximized clients) and windows
+ * mid-genie-warp sit flush or morph, so their shadow would smear.
+ */
+static bool want_shadow(Top *t, int x, int y, int w, int h)
+{
+    (void)x;
+    if (!shadow_pic || t->alpha < 0.4)
+        return false;
+    if (h <= GALAXY_PANEL_H + 4 && y <= 2)          /* the panel             */
+        return false;
+    if (w >= sw - 4 && h >= sh - 4)                /* launcher / fullscreen */
+        return false;
+    if (t->w == taskbar_window())                  /* the taskbar           */
+        return false;
+    if (warp_find(t->w))                            /* mid-genie             */
+        return false;
+    return true;
+}
+
+/*
+ * draw_top() — draw one tracked toplevel into the scene.
+ *
+ * Lazily (re)creates the named-window pixmap + picture, skipping
+ * windows that are unmapped, unfetchable or resized since last frame
+ * (the resize case releases its buffers and waits one frame).  The
+ * fade curve advances geometrically toward t->target.  Drawing order:
+ * shadow stamp first, then the window — either directly when fully
+ * opaque, or through an alpha-multiplied scratch buffer while fading
+ * (premultiplied content × opacity, then over the scene).
+ *
+ * Frosted glass: before the panel and the launcher's dialog draw over
+ * the backdrop, their regions of the scene are blurred in place, so
+ * their translucent glass surfaces show a soft blur of what is behind
+ * them (Material blur, galaxy.conf [material] blur / blur_strength).
+ */
+static void draw_top(Top *t)
+{
+    if (!t->mapped || t->no_pic)
+        return;
+
+    /* Material frosted glass: blur the backdrop behind the panel strip,
+     * the taskbar strip and the launcher's dialog before they are drawn
+     * over it. */
+    if (blur_enabled()) {
+        if (t->w == g_panel_win) {
+            blur_region(0, 0, sw, GALAXY_PANEL_H);
+        } else if (t->w == taskbar_window()) {
+            blur_region(0, sh - taskbar_height(), sw, taskbar_height());
+        } else if (t->w == launcher_window()) {
+            int dx, dy, dw, dh;
+            launcher_dialog_rect(&dx, &dy, &dw, &dh);
+            blur_region(dx - 8, dy - 8, dw + 16, dh + 16);
+        }
+    }
+
+    XWindowAttributes wa;
+    if (!XGetWindowAttributes(dpy, t->w, &wa) || wa.class != InputOutput) {
+        t->no_pic = true;                    /* unusable as a source */
+        return;
+    }
+    XRenderPictFormat *fmt = nullptr;
+    if (!t->pic) {
+        t->pm = f_name_window_pixmap(dpy, t->w);
+        if (!t->pm) {                    /* not viewable yet: try next frame */
+            t->no_pic = false;
+            return;
+        }
+        fmt = XRenderFindVisualFormat(dpy, wa.visual);
+        if (!fmt) {
+            XFreePixmap(dpy, t->pm);
+            t->pm = None;
+            t->no_pic = true;
+            return;
+        }
+        t->pic = XRenderCreatePicture(dpy, t->pm, fmt, 0, nullptr);
+        t->wd = wa.width;
+        t->ht = wa.height;
+    }
+    if (t->wd != wa.width || t->ht != wa.height) {
+        top_release_buffers(t);          /* stale size; refetch next frame */
+        return;
+    }
+
+    /* advance the fade curve */
+    t->alpha += (t->target - t->alpha) * 0.24;
+    if (fabs(t->target - t->alpha) < 0.02)
+        t->alpha = t->target;
+
+    int x = wa.x, y = wa.y, w = wa.width, h = wa.height;
+
+    /* mid-warp: draw the genie strips instead of the window, with no
+     * shadow and no fade (the warp owns the window's opacity) */
+    Warp *wp = warp_find(t->w);
+    if (wp) {
+        wp->fx = x; wp->fy = y;             /* track any live geometry */
+        wp->fw = w;  wp->fh = h;
+        warp_draw(wp, t);
+        return;
+    }
+
+    if (want_shadow(t, x, y, w, h)) {
+        int m = 34;                            /* shadow margin */
+        XRenderComposite(dpy, PictOpOver, shadow_pic, None, root_pic,
+                          0, 0, 0, 0, x - m + 6, y - m + 10, w + 2 * m, h + 2 * m);
+    }
+
+    if (t->alpha >= 0.999) {
+        /* fully opaque: draw the window directly over the scene */
+        XRenderComposite(dpy, PictOpOver, t->pic, None, root_pic,
+                         0, 0, 0, 0, x, y, w, h);
+    } else if (t->alpha > 0.01) {
+        /* fading: composite the window through an alpha mask.  The
+         * mask picture's alpha channel scales the source, so this is
+         * correct for translucent windows too (the earlier
+         * PictOpMultiply trick leaked the mask color through the
+         * blend terms whenever the source alpha was below 1). */
+        if (!t->fade_pic) {
+            t->fade_pm = XCreatePixmap(dpy, root, (unsigned)w, (unsigned)h, 32);
+            XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+            t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt, 0, nullptr);
+        }
+        if (t->fade_pic) {
+            unsigned short a = (unsigned short)(t->alpha * 65535.0);
+            XRenderColor m = { 0, 0, 0, a };      /* solid alpha mask */
+            XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
+                                 0, 0, (unsigned)w, (unsigned)h);
+            XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic, root_pic,
+                             0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
+        }
+    }
+}
+
+/*
+ * compositor_paint() — one full scene repaint (called from main.c at
+ * the frame rate).
+ *
+ * Order: the animated wallpaper first (bottom of the scene), then
+ * every current toplevel in stacking order (XQueryTree returns
+ * bottom-to-top, so later children land on top).  Afterwards, Tops
+ * that did not appear in the tree this frame are forgotten — they
+ * left the root.  The final XSync commits the frame: some servers
+ * (Xvfb notably) only make the last render requests of a burst durable
+ * once the connection is synchronized, and without it the final
+ * window composited in a pass can vanish from the root when the next
+ * burst starts.  One round trip per frame is cheap (15/s) and makes
+ * rendering stable.
+ */
+void compositor_paint(double t)
+{
+    if (!g_composite || !root_pic)
+        return;
+
+    Window rret, pret, *children;
+    unsigned n;
+    if (!XQueryTree(dpy, root, &rret, &pret, &children, &n))
+        return;
+
+    wallpaper_paint(root_pic, t);            /* animated galaxy backdrop */
+
+    warp_advance(t);                        /* genie timers tick with us */
+
+    for (unsigned i = 0; i < n; i++) {      /* bottom → top */
+        Top *tp = top_get(children[i]);
+        tp->seen = true;                    /* still in the tree */
+        draw_top(tp);
+    }
+    XFree(children);
+
+    /* forget windows that left the tree */
+    Top **pp = &tops;
+    while (*pp) {
+        if (!(*pp)->seen) {                 /* absent this frame: dead */
+            Top *dead = *pp;
+            *pp = dead->next;
+            top_release_buffers(dead);
+            free(dead);
+        } else {
+            (*pp)->seen = false;            /* reset for the next frame */
+            pp = &(*pp)->next;
+        }
+    }
+
+    /* Commit the frame.  Some servers (Xvfb in particular) only make the
+     * last render requests of a burst durable once the connection has
+     * been synchronized; without this, the final window composited in a
+     * pass can vanish from the root when the next burst starts.  One
+     * round trip per frame is cheap (15/s) and makes rendering stable. */
+    XSync(dpy, False);
+}

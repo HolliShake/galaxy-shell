@@ -1,0 +1,391 @@
+/*
+ * ewmh.c — EWMH/_NET and ICCCM protocol support (Window/): the
+ * properties that make GalaxyShell a well-behaved citizen (pagers,
+ * taskbars, apps that ask to be fullscreen or moved to another
+ * desktop).
+ *
+ * Two halves: publishing state (which desktops exist, which is
+ * current, which clients are managed, which is active, per-client
+ * state and allowed actions) and consuming requests — _NET client
+ * messages let external tools (and tools/galaxy-test) switch desktops,
+ * activate, close, move and fullscreen windows exactly like a user
+ * would.
+ */
+#include "galaxy/galaxy.h"
+
+/* --- ICCCM atoms (some read via macros like XA_WM_NAME, some here) -- */
+
+Atom a_wm_protocols, a_wm_delete_window, a_wm_take_focus, a_wm_state;
+Atom a_wm_normal_hints_client;                 /* XA_WM_NORMAL_HINTS  */
+Atom a_wm_transient_for;                        /* XA_WM_TRANSIENT_FOR */
+
+/* --- EWMH atoms: everything we publish or accept --------------------- */
+
+Atom a_net_supported, a_net_number_of_desktops, a_net_desktop_names;
+Atom a_net_current_desktop, a_net_active_window, a_net_client_list;
+Atom a_net_client_list_stacking, a_net_close_window;
+Atom a_net_wm_name, a_net_wm_state, a_net_wm_state_fullscreen;
+Atom a_net_wm_state_maximized_vert, a_net_wm_state_maximized_horz;
+Atom a_net_wm_state_demands_attention, a_net_wm_state_skip_taskbar;
+Atom a_net_wm_desktop, a_net_wm_window_type;
+Atom a_net_wm_window_type_dock, a_net_wm_window_type_dialog;
+Atom a_net_wm_window_type_utility, a_net_wm_window_type_splash;
+Atom a_net_wm_window_type_toolbar, a_net_wm_window_type_menu;
+Atom a_net_wm_window_type_tooltip;
+Atom a_net_wm_allowed_actions, a_net_wm_action_move, a_net_wm_action_resize;
+Atom a_net_wm_action_close, a_net_wm_action_fullscreen, a_net_wm_action_maximize;
+Atom a_net_wm_icon;
+Atom a_net_workarea;
+Atom a_motif_wm_hints;
+
+/* supported — the atom list published as _NET_SUPPORTED (what a pager
+ * may rely on us understanding).  Sized for every atom we register. */
+static Atom supported[64];
+
+/*
+ * set_atoms() — intern every protocol atom once, in one batch, and
+ * hand them out to the globals above.
+ *
+ * The names[] table and the assignments below must stay in exactly
+ * the same order: atom i of the table goes to the i-th assignment.
+ */
+static void set_atoms(void)
+{
+    static const char *names[] = {
+        "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "WM_STATE",
+        "WM_TRANSIENT_FOR",
+        "_NET_SUPPORTED", "_NET_NUMBER_OF_DESKTOPS", "_NET_DESKTOP_NAMES",
+        "_NET_CURRENT_DESKTOP", "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST",
+        "_NET_CLIENT_LIST_STACKING", "_NET_CLOSE_WINDOW",
+        "_NET_WM_NAME", "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
+        "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
+        "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_STATE_SKIP_TASKBAR",
+        "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE",
+        "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_WINDOW_TYPE_DIALOG",
+        "_NET_WM_WINDOW_TYPE_UTILITY", "_NET_WM_WINDOW_TYPE_SPLASH",
+        "_NET_WM_WINDOW_TYPE_TOOLBAR", "_NET_WM_WINDOW_TYPE_MENU",
+        "_NET_WM_WINDOW_TYPE_TOOLTIP",
+        "_NET_WM_ALLOWED_ACTIONS", "_NET_WM_ACTION_MOVE",
+        "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_CLOSE",
+        "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
+        "_NET_WORKAREA", "_NET_WM_ICON", "_MOTIF_WM_HINTS",
+        /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
+    };
+    enum { N = sizeof names / sizeof names[0] };
+    (void)N;
+    Atom atoms[N];
+    for (size_t i = 0; i < N; i++)             /* intern the whole batch */
+        atoms[i] = XInternAtom(dpy, names[i], False);
+
+    /* hand the atoms out — MUST follow the table order above */
+    size_t i = 0;
+    a_wm_protocols        = atoms[i++];
+    a_wm_delete_window    = atoms[i++];
+    a_wm_take_focus       = atoms[i++];
+    a_wm_state            = atoms[i++];
+    a_wm_transient_for    = atoms[i++];
+    a_net_supported        = atoms[i++];
+    a_net_number_of_desktops = atoms[i++];
+    a_net_desktop_names   = atoms[i++];
+    a_net_current_desktop = atoms[i++];
+    a_net_active_window   = atoms[i++];
+    a_net_client_list     = atoms[i++];
+    a_net_client_list_stacking = atoms[i++];
+    a_net_close_window    = atoms[i++];
+    a_net_wm_name         = atoms[i++];
+    a_net_wm_state        = atoms[i++];
+    a_net_wm_state_fullscreen = atoms[i++];
+    a_net_wm_state_maximized_vert = atoms[i++];
+    a_net_wm_state_maximized_horz = atoms[i++];
+    a_net_wm_state_demands_attention = atoms[i++];
+    a_net_wm_state_skip_taskbar = atoms[i++];
+    a_net_wm_desktop      = atoms[i++];
+    a_net_wm_window_type  = atoms[i++];
+    a_net_wm_window_type_dock = atoms[i++];
+    a_net_wm_window_type_dialog = atoms[i++];
+    a_net_wm_window_type_utility = atoms[i++];
+    a_net_wm_window_type_splash = atoms[i++];
+    a_net_wm_window_type_toolbar = atoms[i++];
+    a_net_wm_window_type_menu = atoms[i++];
+    a_net_wm_window_type_tooltip = atoms[i++];
+    a_net_wm_allowed_actions = atoms[i++];
+    a_net_wm_action_move  = atoms[i++];
+    a_net_wm_action_resize = atoms[i++];
+    a_net_wm_action_close = atoms[i++];
+    a_net_wm_action_fullscreen = atoms[i++];
+    a_net_wm_action_maximize = atoms[i++];
+    a_net_workarea        = atoms[i++];
+    a_net_wm_icon         = atoms[i++];
+    a_motif_wm_hints      = atoms[i++];
+}
+
+/*
+ * ewmh_init() — publish the root-level EWMH state once at startup:
+ * _NET_SUPPORTED (the capabilities list), the desktop count and their
+ * names (NUL-separated UTF-8, per spec), and the usable work area
+ * (everything below our panel).  The current desktop is published by
+ * ewmh_update_current_desktop() since it changes at runtime.
+ */
+void ewmh_init(void)
+{
+    set_atoms();
+
+    size_t n = 0;                              /* build the supported list */
+    supported[n++] = a_net_supported;
+    supported[n++] = a_net_number_of_desktops;
+    supported[n++] = a_net_desktop_names;
+    supported[n++] = a_net_current_desktop;
+    supported[n++] = a_net_active_window;
+    supported[n++] = a_net_client_list;
+    supported[n++] = a_net_client_list_stacking;
+    supported[n++] = a_net_close_window;
+    supported[n++] = a_net_wm_name;
+    supported[n++] = a_net_wm_state;
+    supported[n++] = a_net_wm_desktop;
+    supported[n++] = a_net_wm_window_type;
+    supported[n++] = a_net_wm_allowed_actions;
+    supported[n++] = a_net_workarea;
+    supported[n++] = a_net_wm_icon;          /* we read taskbar icons */
+    XChangeProperty(dpy, root, a_net_supported, XA_ATOM, 32, PropModeReplace,
+                     (unsigned char *)supported, (int)n);
+
+    long nd = GALAXY_WS_COUNT;                 /* the six desktops */
+    XChangeProperty(dpy, root, a_net_number_of_desktops, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&nd, 1);
+
+    /* desktop names, NUL separated */
+    char buf[256];
+    int len = 0;
+    for (int i = 0; i < GALAXY_WS_COUNT; i++) {
+        int l = (int)strlen(ws_names[i]);
+        if (len + l + 1 > (int)sizeof buf)     /* stay in the buffer */
+            break;
+        memcpy(buf + len, ws_names[i], (size_t)l + 1);   /* copy the NUL too */
+        len += l + 1;
+    }
+    XChangeProperty(dpy, root, a_net_desktop_names,
+                    XInternAtom(dpy, "UTF8_STRING", False), 8, PropModeReplace,
+                    (unsigned char *)buf, len);
+
+    /* work area: the whole screen minus the panel strip */
+    long workarea[4] = { 0, 0, sw,
+                        sh - GALAXY_PANEL_H - taskbar_height() };
+    XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)workarea, 4);
+
+    ewmh_update_current_desktop();
+}
+
+/*
+ * ewmh_update_current_desktop() — republish _NET_CURRENT_DESKTOP
+ * after every workspace switch.
+ */
+void ewmh_update_current_desktop(void)
+{
+    long d = ws_current;
+    XChangeProperty(dpy, root, a_net_current_desktop, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&d, 1);
+}
+
+/*
+ * ewmh_update_net_client_list() — republish _NET_CLIENT_LIST (and its
+ * _STACKING twin) from the MRU client list.  Called whenever a client
+ * is managed or unmanaged; both properties use the same window array
+ * here because the WM keeps a single order.
+ */
+void ewmh_update_net_client_list(void)
+{
+    Window wins[256];
+    int n = 0;
+    for (Client *c = g_clients; c && n < 256; c = c->next)   /* MRU walk */
+        wins[n++] = c->win;
+    if (n) {
+        XChangeProperty(dpy, root, a_net_client_list, XA_WINDOW, 32,
+                        PropModeReplace, (unsigned char *)wins, n);
+    } else {
+        /* an empty desktop must have no stale list left behind */
+        XDeleteProperty(dpy, root, a_net_client_list);
+        XDeleteProperty(dpy, root, a_net_client_list_stacking);
+        return;
+    }
+    XChangeProperty(dpy, root, a_net_client_list_stacking, XA_WINDOW, 32,
+                    PropModeReplace, (unsigned char *)wins, n);
+}
+
+/*
+ * ewmh_update_active() — republish _NET_ACTIVE_WINDOW (the focused
+ * client, or None).  The long data[5] matches the spec's shape; only
+ * the first word (the window) is set.
+ */
+void ewmh_update_active(void)
+{
+    long data[5] = { (long)(g_focused ? g_focused->win : None), 1, None, 0, 0 };
+    XChangeProperty(dpy, root, a_net_active_window, XA_WINDOW, 32,
+                    PropModeReplace, (unsigned char *)data, 1);
+}
+
+/*
+ * set_client_props() — write one client's own EWMH properties: which
+ * desktop it lives on (_NET_WM_DESKTOP), what a taskbar may ask it to
+ * do (_NET_WM_ALLOWED_ACTIONS) and its current state atoms
+ * (fullscreen / maximized pair / demands-attention).
+ */
+static void set_client_props(Client *c)
+{
+    long desk = c->ws;
+    XChangeProperty(dpy, c->win, a_net_wm_desktop, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)&desk, 1);
+
+    Atom actions[] = {
+        a_net_wm_action_move, a_net_wm_action_resize, a_net_wm_action_close,
+        a_net_wm_action_fullscreen, a_net_wm_action_maximize,
+    };
+    XChangeProperty(dpy, c->win, a_net_wm_allowed_actions, XA_ATOM, 32,
+                    PropModeReplace, (unsigned char *)actions, 5);
+
+    Atom states[8];
+    int n = 0;
+    if (c->fullscreen) {
+        states[n++] = a_net_wm_state_fullscreen;
+    } else {
+        /* EWMH maximize is one VERT + one HORZ atom together */
+        if (c->maximized) {
+            states[n++] = a_net_wm_state_maximized_vert;
+            states[n++] = a_net_wm_state_maximized_horz;
+        }
+    }
+    if (c->urgent)
+        states[n++] = a_net_wm_state_demands_attention;
+    if (n)
+        XChangeProperty(dpy, c->win, a_net_wm_state, XA_ATOM, 32,
+                        PropModeReplace, (unsigned char *)states, n);
+    else
+        XDeleteProperty(dpy, c->win, a_net_wm_state);
+}
+
+/*
+ * ewmh_set_client_states() — refresh a client's EWMH properties
+ * (published wrapper around set_client_props for the rest of the WM).
+ */
+void ewmh_set_client_states(Client *c)
+{
+    set_client_props(c);
+}
+
+/*
+ * icccm_set_state() — write the ICCCM WM_STATE property on a client
+ * (NormalState when viewable, IconicState when hidden by a workspace
+ * switch).  Classic toolkits use it to decide whether they may draw.
+ */
+void icccm_set_state(Client *c, int state)
+{
+    long data[2] = { state, None };            /* { state, icon window } */
+    XChangeProperty(dpy, c->win, a_wm_state, a_wm_state, 32,
+                    PropModeReplace, (unsigned char *)data, 2);
+}
+
+/*
+ * ewmh_no_decor_hint() — did the app request "no frame chrome" via
+ * _MOTIF_WM_HINTS?  The decorations field (bit 1 of the flags) being
+ * explicitly 0 means the window draws all of its own borders.
+ */
+bool ewmh_no_decor_hint(Window w)
+{
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    bool no = false;
+    if (XGetWindowProperty(dpy, w, a_motif_wm_hints, 0, 5, False,
+                            a_motif_wm_hints, &type, &fmt, &nitems, &bytes,
+                            &data) == Success && data) {
+        if (type == a_motif_wm_hints && nitems >= 3) {
+            unsigned long *hints = (unsigned long *)data;
+            const unsigned long MWM_HINTS_DECORATIONS = 1 << 1;
+            if ((hints[0] & MWM_HINTS_DECORATIONS) && hints[2] == 0)
+                no = true;                     /* decorations := 0 */
+        }
+        XFree(data);
+    }
+    return no;
+}
+
+/*
+ * window_type_is() — does <w>'s _NET_WM_WINDOW_TYPE list contain
+ * <which>?  (Apps may set several types; the first match wins here.)
+ */
+static bool window_type_is(Window w, Atom which)
+{
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    bool match = false;
+    if (XGetWindowProperty(dpy, w, a_net_wm_window_type, 0, 32, False,
+                            XA_ATOM, &type, &fmt, &nitems, &bytes,
+                            &data) == Success && data) {
+        Atom *types = (Atom *)data;
+        for (unsigned long i = 0; i < nitems; i++)   /* scan the list */
+            if (types[i] == which)
+                match = true;
+        XFree(data);
+    }
+    return match;
+}
+
+/*
+ * ewmh_is_dock() — is <w> a dock/panel (adopted frameless)?
+ */
+bool ewmh_is_dock(Window w)
+{
+    return window_type_is(w, a_net_wm_window_type_dock);
+}
+
+/*
+ * ewmh_client_message() — act on an external _NET request.
+ *
+ * Root messages: switch the visible desktop.  Client messages:
+ * activate (focus), close, move to desktop, and _NET_WM_STATE changes
+ * (fullscreen / maximized, with remove / add / toggle semantics per
+ * the spec).  Only requests for windows we actually manage are
+ * honored; everything else is ignored.
+ */
+void ewmh_client_message(XClientMessageEvent *e)
+{
+    if (e->window == root) {
+        if (e->message_type == a_net_current_desktop) {
+            int target = (int)e->data.l[0];
+            if (target >= 0 && target < GALAXY_WS_COUNT)
+                wm_switch_ws(target, true);
+        }
+        return;
+    }
+
+    Client *c = wm_find_client(e->window);
+    if (!c)
+        return;
+
+    if (e->message_type == a_net_active_window) {
+        wm_focus(c);
+    } else if (e->message_type == a_net_close_window) {
+        wm_close(c);
+    } else if (e->message_type == a_net_wm_desktop) {
+        int target = (int)e->data.l[0];
+        if (target >= 0 && target < GALAXY_WS_COUNT)
+            wm_send_to_ws(c, target);
+    } else if (e->message_type == a_net_wm_state) {
+        /* data.l[0]: _NET_WM_STATE_REMOVE 0 / ADD 1 / TOGGLE 2 */
+        long action = e->data.l[0];
+        bool on;
+        for (int i = 1; i <= 2; i++) {   /* spec: up to two state atoms */
+            if (e->data.l[i] == (long)a_net_wm_state_fullscreen) {
+                on = action == 2 ? !c->fullscreen : action == 1;
+                wm_set_fullscreen(c, on);
+            } else if (e->data.l[i] == (long)a_net_wm_state_maximized_vert ||
+                       e->data.l[i] == (long)a_net_wm_state_maximized_horz) {
+                on = action == 2 ? !c->maximized : action == 1;
+                wm_set_maximized(c, on);
+            }
+        }
+    }
+}
