@@ -699,6 +699,8 @@ void panel_motion(const GalaxyPointerEvent *ev)
         return;
     const HitRegion *r = region_find(g_panel_win, ev->x, ev->y);
     int target = (r && r->applet >= 0) ? r->applet : -1;
+    if (target >= 0 && strcmp(g_panel_applets[target].name, "pills") == 0)
+        target = -1;
 
     int previous = -1;
     for (int i = 0; i < g_panel_applet_count; i++) {
