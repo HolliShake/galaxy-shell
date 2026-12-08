@@ -1018,6 +1018,9 @@ static void warp_advance(double t)
                 Window frame = w->frame;   /* remember before the free */
                 *pp = w->next;
                 free(w);
+                Top *top = top_find(frame);
+                if (top)
+                    top->mapped = false;
                 wm_on_warp_done(frame);    /* the real hide happens now */
                 continue;
             }
