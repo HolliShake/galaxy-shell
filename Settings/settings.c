@@ -187,7 +187,6 @@ static GalaxyToggle s_toggles[N_ROWS];
 static GalaxyStepper s_steppers[N_ROWS];
 static GalaxyChoiceGroup s_choices[N_ROWS];
 static GalaxyButton s_btn_save, s_btn_reset;
-static int s_ctl_x[N_ROWS], s_ctl_w[N_ROWS];
 
 /* ------------------------------------------------------------------ */
 /* Value access (all through the live config store)                     */
@@ -561,8 +560,6 @@ void settings_paint(void)
                     .active = row_get_bool(r),
                 };
                 galaxy_toggle_draw(w, &s_toggles[row_i]);
-                s_ctl_x[row_i] = right - 48;
-                s_ctl_w[row_i] = 48;
             } else if (r->kind == SET_STEPPER) {
                 char value[48];
                 if (r->unit && *r->unit)
@@ -578,8 +575,6 @@ void settings_paint(void)
                 } else {
                     galaxy_stepper_draw(w, &s_steppers[row_i]);
                 }
-                s_ctl_x[row_i] = right - 130;
-                s_ctl_w[row_i] = 130;
             } else {
                 if (!galaxy_choice_group_init(&s_choices[row_i], right, cy,
                                               BTN_H - 4, r->labels,
@@ -591,8 +586,6 @@ void settings_paint(void)
                 } else {
                     galaxy_choice_group_draw(w, &s_choices[row_i]);
                 }
-                s_ctl_x[row_i] = s_choices[row_i].x - 6;
-                s_ctl_w[row_i] = right - s_choices[row_i].x + 6;
             }
             y += s_row_h_used;
             row_i++;
@@ -694,25 +687,27 @@ void settings_button(const GalaxyPointerEvent *ev)
             continue;
         const SettingRow *r = &s_rows[i];
         if (r->kind == SET_TOGGLE) {
+            if (!galaxy_toggle_hit(&s_toggles[i], x, y))
+                continue;
             row_store(r, s_toggles[i].active ? "false" : "true");
         } else if (r->kind == SET_STEPPER) {
-            /* Keep the established row-wide hit zone and click split. */
-            int left = s_ctl_x[i], width = s_ctl_w[i];
-            if (width < 30)
-                width = 30;
+            int direction = galaxy_stepper_hit(&s_steppers[i], x, y);
+            if (direction == 0)
+                continue;
             int val = row_get_int(r);
-            if (x < left + width / 3)
-                val -= r->step;
-            else
-                val += r->step;
+            val += direction * r->step;
             if (val < r->lo) val = r->lo;
             if (val > r->hi) val = r->hi;
             char buf[32];
             snprintf(buf, sizeof buf, "%d", val);
             row_store(r, buf);
         } else {
-            int pick = (row_get_choice(r) + 1) % r->n_choices;
-            row_store(r, r->values[pick]);
+            size_t selected = 0;
+            if (!galaxy_choice_group_hit(&s_choices[i], x, y, &selected))
+                continue;
+            if (selected >= (size_t)r->n_choices)
+                continue;
+            row_store(r, r->values[selected]);
         }
         settings_paint();
         return;

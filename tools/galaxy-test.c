@@ -103,6 +103,42 @@ static void send_key(Display *d, Window root, KeySym sym, unsigned state)
     XFlush(d);
 }
 
+static Window find_shell_strip(Display *d, Window root, bool at_top,
+                               int px, int py, int *strip_x, int *strip_y)
+{
+    int screen_h = DisplayHeight(d, DefaultScreen(d));
+    Window rret, pret, *children;
+    unsigned n;
+    Window strip = None;
+    if (!XQueryTree(d, root, &rret, &pret, &children, &n))
+        return None;
+    for (unsigned i = 0; i < n; i++) {
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, children[i], &wa))
+            continue;
+        if (!wa.override_redirect || wa.class != InputOutput ||
+                wa.map_state != IsViewable)
+            continue;
+        bool match = at_top &&
+            wa.width >= wa.screen->width - 2 && wa.y == 0;
+        if (!at_top)
+            match = px >= wa.x && px < wa.x + wa.width &&
+                    py >= wa.y && py < wa.y + wa.height &&
+                    wa.y > screen_h / 2;
+        if (match) {
+            strip = children[i];
+            if (strip_x)
+                *strip_x = wa.x;
+            if (strip_y)
+                *strip_y = wa.y;
+            if (at_top)
+                break;
+        }
+    }
+    XFree(children);
+    return strip;
+}
+
 /*
  * main() — dispatch on argv[1]; each branch connects, acts, exits.
  * The command modes are handled in argument order: workspace switch,
@@ -380,6 +416,41 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (argc >= 2 && strcmp(argv[1], "--taskbar-geometry") == 0) {
+        int H = DisplayHeight(d, DefaultScreen(d));
+        XWarpPointer(d, None, root, 0, 0, 0, 0,
+                     DisplayWidth(d, DefaultScreen(d)) / 2, H - 1);
+        XFlush(d);
+        usleep(500000);
+        Window rret, pret, *children;
+        unsigned n;
+        Window best = None;
+        XWindowAttributes found;
+        memset(&found, 0, sizeof found);
+        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
+            for (unsigned i = 0; i < n; i++) {
+                XWindowAttributes wa;
+                if (!XGetWindowAttributes(d, children[i], &wa))
+                    continue;
+                if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
+                        wa.y > H / 2 && wa.width >= 100 &&
+                        (!best || wa.y > found.y)) {
+                    best = children[i];
+                    found = wa;
+                }
+            }
+            XFree(children);
+        }
+        if (!best) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        printf("%d %d %d %d\n", found.x, found.y, found.width, found.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
     /*
      * --osd-window — print "x y w h" of the tallest small mapped
      * override-redirect window in the bottom-right corner: with an
@@ -401,7 +472,7 @@ int main(int argc, char **argv)
                     continue;
                 if (wa.override_redirect && wa.class == InputOutput &&
                         wa.map_state == IsViewable &&
-                        wa.width < sw / 2 && wa.height >= 80 &&
+                        wa.width < sw / 2 && wa.height >= 44 &&
                         wa.x + wa.width > sw - 60 &&
                         wa.y + wa.height < sh - 10) {
                     if (wa.height > bh) {
@@ -473,7 +544,7 @@ int main(int argc, char **argv)
         ev.x_root = px;
         ev.y_root = py;
         ev.same_screen = True;
-        ev.button = (argc >= 5) ? (unsigned)atoi(argv[4]) : Button1;
+        ev.button = Button1;
         ev.state = 0;
         XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
         XFlush(d);
@@ -490,24 +561,15 @@ int main(int argc, char **argv)
         int px = atoi(argv[2]), py = atoi(argv[3]);
         bool at_top = strcmp(argv[1], "--click-panel") == 0;
         int H = DisplayHeight(d, DefaultScreen(d));
-        Window rret, pret, *children;
-        unsigned n;
-        Window strip = None;
-        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
-            for (unsigned i = 0; i < n; i++) {   /* scan toplevels */
-                XWindowAttributes wa;
-                if (!XGetWindowAttributes(d, children[i], &wa))
-                    continue;
-                if (wa.override_redirect && wa.class == InputOutput &&
-                        wa.map_state == IsViewable &&
-                        wa.width >= wa.screen->width - 2 &&
-                        ((at_top && wa.y == 0) ||
-                         (!at_top && wa.y > H / 2))) {
-                    strip = children[i];         /* the shell strip */
-                    break;
-                }
-            }
-            XFree(children);
+        int strip_x = 0, strip_y = 0;
+        Window strip = find_shell_strip(d, root, at_top, px, py,
+                                        &strip_x, &strip_y);
+        if (!strip && !at_top) {
+            XWarpPointer(d, None, root, 0, 0, 0, 0, px, H - 1);
+            XFlush(d);
+            usleep(500000);
+            strip = find_shell_strip(d, root, false, px, py,
+                                     &strip_x, &strip_y);
         }
         if (!strip) {
             fprintf(stderr, "galaxy-test: shell strip not found\n");
@@ -521,10 +583,11 @@ int main(int argc, char **argv)
         ev.root = root;
         ev.subwindow = None;
         ev.time = CurrentTime;
-        ev.x = px; ev.y = py;
+        ev.x = px - strip_x; ev.y = py - strip_y;
         ev.x_root = px; ev.y_root = py;
         ev.same_screen = True;
-        ev.button = 1;
+        ev.button = (!at_top && argc >= 5)
+            ? (unsigned)atoi(argv[4]) : Button1;
         ev.state = 0;
         XSendEvent(d, strip, False, ButtonPressMask, (XEvent *)&ev);
         XFlush(d);

@@ -81,6 +81,7 @@ factory values.
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
 | `[theme] dark` | `true` | Gruvbox dark scheme (`false` = light) |
 | `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
+| `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
 | `[panel] height` | `36` | top panel height, 28..56 px |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
@@ -101,8 +102,10 @@ factory values.
   and launcher blur their backdrops in composited mode.
 - **macOS-style window decorations**: shell-owned rounded frames with a
   matching solid background and edge, centered title, and a persistent app
-  icon. Close, minimize, and maximize buttons show their glyphs on hover;
-  app content is clipped to the rounded frame.
+  icon. The titlebar can be placed at the top or along the left edge; left
+  mode stacks close, minimize, maximize, and the rotated title vertically.
+  Controls show their glyphs on hover, and app content is clipped to the
+  rounded frame.
 - **Window management and stacking**: raise-on-focus, title-bar drags, edge
   and Super+drag resize, double-click maximize, master/stack tiling, six
   named workspaces, focus cycling, Alt-Tab, fullscreen, ICCCM

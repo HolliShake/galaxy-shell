@@ -533,6 +533,22 @@ sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1200 18
 sleep 0.5                                 # the bubble fades in
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/06-osd.ppm"
+OSD_GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --osd-window)
+if [ -n "$OSD_GEO" ] && python3 - "$ART/06-osd.ppm" "$OSD_GEO" <<'PY'
+import sys
+from PIL import Image
+x, y, w, h = map(int, sys.argv[2].split())
+im = Image.open(sys.argv[1]).convert("RGB")
+body = im.crop((x + 14, y + 34, x + w - 14, y + h - 4))
+ink = sum(1 for r, g, b in body.getdata()
+          if r > 125 and g > 110 and b > 90)
+raise SystemExit(0 if ink > 35 else 1)
+PY
+then
+    echo "OSD body text:    OK (${OSD_GEO})"
+else
+    fail "OSD body text:    FAILED (body line did not paint)"
+fi
 
 # The pinned rightmost session applet opens its native dropdown; assert
 # that the menu actually paints, then toggle it closed again.
@@ -649,6 +665,8 @@ cat >"$ART/xdg/galaxyshell/galaxy.conf" <<'NARROW_CONF'
 [clock]
 date_format = %A %d %B
 time_format = %H:%M:%S
+[windows]
+titlebar_position = left
 NARROW_CONF
 Xvfb "$NARROW_ID" -screen 0 640x480x24 -nolisten tcp \
     >"$ART/xvfb-narrow.log" 2>&1 &
@@ -669,6 +687,15 @@ DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&
 TEST_PID=$!
 sleep 1.2
 DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/11-narrow-bar.ppm"
+LEFT_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" \
+    --active-client-offset)
+LEFT_X=$(echo "$LEFT_OFFSET" | cut -d' ' -f1)
+LEFT_Y=$(echo "$LEFT_OFFSET" | cut -d' ' -f2)
+if [ "$LEFT_X" = "30" ] && [ "$LEFT_Y" = "8" ]; then
+    echo "left titlebar:    OK (client inset $LEFT_OFFSET)"
+else
+    fail "left titlebar:    FAILED (client inset $LEFT_OFFSET)"
+fi
 
 CHEVX=$(python3 - "$ART/11-narrow-bar.ppm" <<'PY'
 import sys

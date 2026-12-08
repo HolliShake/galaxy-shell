@@ -559,28 +559,25 @@ void frame_draw(Client *c)
             const char *family = cfg_str("fonts.family",
                                          DEFAULT_CONFIG_FONTS_FAMILY);
             int size = cfg_int("fonts.size", DEFAULT_CONFIG_FONTS_SIZE, 8, 24) + 1;
-            double extent = 0.0, height = 0.0;
             cairo_text_extents_t ext;
             cairo_select_font_face(canvas.context, family, CAIRO_FONT_SLANT_NORMAL,
                                    CAIRO_FONT_WEIGHT_BOLD);
             cairo_set_font_size(canvas.context, size);
             cairo_text_extents(canvas.context, c->name, &ext);
-            extent = ext.width;
-            height = ext.height;
-            (void)height;
             cairo_save(canvas.context);
             cairo_rectangle(canvas.context, 0, 80, T, fmax(0, H - 120));
             cairo_clip(canvas.context);
             cairo_translate(canvas.context, T / 2,
                             88 + (H - 88 - 40) / 2);
             cairo_rotate(canvas.context, -M_PI / 2);
+            XRenderColor text_color =
+                active ? pal(PAL_TEXT) : pal(PAL_TEXT_DIM);
             cairo_set_source_rgba(canvas.context,
-                                  active ? 0.91 : 0.58,
-                                  active ? 0.89 : 0.56,
-                                  active ? 0.82 : 0.52, 1.0);
-            cairo_move_to(canvas.context, -fmin(extent,
-                                               fmax(0.0, H - 132.0)) / 2,
-                          4);
+                                  text_color.red / 65535.0,
+                                  text_color.green / 65535.0,
+                                  text_color.blue / 65535.0,
+                                  text_color.alpha / 65535.0);
+            cairo_move_to(canvas.context, -ext.width / 2, 4);
             cairo_show_text(canvas.context, c->name);
             cairo_restore(canvas.context);
             galaxy_cairo_end(&canvas);
