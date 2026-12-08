@@ -11,7 +11,8 @@ void galaxy_button_draw(Window window, const GalaxyButton *button)
     XRenderColor fill = rc8(0, 0, 0, 0);
     XRenderColor border = rc8(0, 0, 0, 0);
     XRenderColor text = pal(PAL_TEXT);
-    int radius = component_shape_radius(button->h);
+    int radius = button->radius > 0
+        ? button->radius : component_shape_radius(button->h);
 
     if (button->disabled) {
         text = pal_alpha(PAL_TEXT_DIM, 0xa0);
@@ -23,6 +24,10 @@ void galaxy_button_draw(Window window, const GalaxyButton *button)
         case GALAXY_BUTTON_FILLED:
             fill = emphasized ? pal(PAL_PRIMARY) : pal(PAL_PRIMARY_CONTAINER);
             text = emphasized ? pal(PAL_BG) : pal(PAL_ON_PRIMARY);
+            break;
+        case GALAXY_BUTTON_PRIMARY:
+            fill = pal(PAL_PRIMARY);
+            text = pal(PAL_BG);
             break;
         case GALAXY_BUTTON_TONAL:
             fill = emphasized ? pal_alpha(PAL_PRIMARY, 0x38) : pal(PAL_PANEL);
@@ -47,8 +52,8 @@ void galaxy_button_draw(Window window, const GalaxyButton *button)
                                     button->y, button->w, button->h, radius, 1);
         galaxy_cairo_end(&canvas);
     }
-    component_draw_label(window, button->label, button->x, button->y,
-                         button->w, button->h, text);
+    component_draw_label_font(window, font_get(FONT_PANEL_BOLD), button->label,
+                              button->x, button->y, button->w, button->h, text);
 }
 
 bool galaxy_button_hit(const GalaxyButton *button, int x, int y)

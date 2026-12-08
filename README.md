@@ -168,9 +168,10 @@ factory values.
   from `_NET_WM_ICON`; missing icons fall back to letter tiles.
   `Terminal=true` entries use `x-terminal-emulator -e`.
 - **OSD and reusable controls**: workspace and Alt-Tab pills,
-  notifications, and full-date clock popup. `Components/` provides themed
-  filled, tonal, outlined, and text buttons, single-choice selects, and
-  editable comboboxes.
+  notifications, and full-date clock popup. `Components/` provides Gruvbox-
+  themed Material buttons, toggles, steppers, choice groups, single-choice
+  selects, and editable comboboxes; the Settings GUI uses these shared
+  controls.
 - **GTK desktop notifications**: GalaxyShell owns
   `org.freedesktop.Notifications` on the session D-Bus and displays
   notification summaries and bodies in its OSD. Do not run a second

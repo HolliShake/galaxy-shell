@@ -66,6 +66,9 @@ GALAXY_SRC  := main.c \
              Settings/settings.c \
              Components/common.c \
              Components/button.c \
+             Components/toggle.c \
+             Components/stepper.c \
+             Components/choice_group.c \
              Components/select.c \
              Components/combobox.c \
              OSD/osd.c
@@ -98,8 +101,11 @@ tools/galaxy-settings: tools/galaxy-settings.o
 %.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+Settings/settings.o: include/galaxy/components.h include/galaxy/cairo_draw.h
+
 Components/%.o: Components/%.c Components/components_internal.h \
                  include/galaxy/components.h include/galaxy/galaxy.h \
+                 include/galaxy/cairo_draw.h \
                  include/galaxy/default_config_value.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 

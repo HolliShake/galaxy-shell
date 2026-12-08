@@ -55,13 +55,14 @@ void galaxy_select_draw(Window window, const GalaxySelect *select)
                                               component_shape_radius(select->h));
             }
         }
+        component_draw_chevron(canvas.context,
+                               select->x + select->w - 16,
+                               select->y + select->h / 2,
+                               7, select->open, pal(PAL_TEXT_DIM));
         galaxy_cairo_end(&canvas);
     }
     component_draw_label(window, label, select->x + 8, select->y,
                          select->w - 32, select->h, pal(PAL_TEXT));
-    draw_text(window, font_get(FONT_PANEL), select->x + select->w - 20,
-              select->y + select->h / 2 + 4, "v", pal(PAL_TEXT_DIM));
-
     if (!select->open || !select->option_count)
         return;
 

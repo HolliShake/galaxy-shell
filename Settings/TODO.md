@@ -204,7 +204,7 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 
 ## Suggested order
 
-1. Cairo drawing layer for panels (section 0)
+1. Cairo drawing layer for panels, taskbar (section 0)
 2. StatusNotifierItem (section 1)
 3. Backend and canvas abstraction (section 2), building on the Cairo canvas from step 1
 4. Multi-monitor support (section 3)

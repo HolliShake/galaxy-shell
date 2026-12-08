@@ -1,7 +1,8 @@
 /*
  * components.h — reusable Material controls for GalaxyShell windows.
  *
- * Components draw into a caller-owned X window. Their geometry and
+ * components draw into a caller-owned X window using the shared Gruvbox
+ * semantic palette. Their geometry and
  * pointer coordinates are local to that window; option arrays and strings
  * are borrowed, and the caller owns widget state, event routing and redraw
  * scheduling. Draw popup widgets after content they should overlay.
@@ -13,6 +14,7 @@
 
 typedef enum {
     GALAXY_BUTTON_FILLED,
+    GALAXY_BUTTON_PRIMARY,
     GALAXY_BUTTON_TONAL,
     GALAXY_BUTTON_OUTLINED,
     GALAXY_BUTTON_TEXT
@@ -20,6 +22,7 @@ typedef enum {
 
 typedef struct {
     int x, y, w, h;
+    int radius;
     const char *label;
     GalaxyButtonVariant variant;
     bool disabled;
@@ -29,6 +32,41 @@ typedef struct {
 
 void galaxy_button_draw(Window window, const GalaxyButton *button);
 bool galaxy_button_hit(const GalaxyButton *button, int x, int y);
+
+typedef struct {
+    int x, y, w, h;
+    bool active;
+} GalaxyToggle;
+
+void galaxy_toggle_draw(Window window, const GalaxyToggle *toggle);
+bool galaxy_toggle_hit(const GalaxyToggle *toggle, int x, int y);
+
+#define GALAXY_STEPPER_VALUE_MAX 64
+
+typedef struct {
+    int x, y, w, h;
+    char value[GALAXY_STEPPER_VALUE_MAX];
+} GalaxyStepper;
+
+bool galaxy_stepper_init(GalaxyStepper *stepper, int right, int y, int h,
+                         const char *value);
+void galaxy_stepper_draw(Window window, const GalaxyStepper *stepper);
+/* Returns -1 for decrement, +1 for increment, and 0 outside either button. */
+int galaxy_stepper_hit(const GalaxyStepper *stepper, int x, int y);
+
+typedef struct {
+    int x, y, w, h;
+    const char *const *options;
+    size_t option_count;
+    size_t selected;
+} GalaxyChoiceGroup;
+
+bool galaxy_choice_group_init(GalaxyChoiceGroup *group, int right, int y, int h,
+                              const char *const *options, size_t option_count,
+                              size_t selected);
+void galaxy_choice_group_draw(Window window, const GalaxyChoiceGroup *group);
+bool galaxy_choice_group_hit(const GalaxyChoiceGroup *group, int x, int y,
+                             size_t *selected);
 
 typedef struct {
     int x, y, w, h;

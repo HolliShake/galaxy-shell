@@ -17,12 +17,25 @@ int component_shape_radius(int h)
     return radius < 14 ? radius : 14;
 }
 
+int component_text_baseline(XftFont *font, int y, int h)
+{
+    return font
+        ? y + (h - font->height) / 2 + font->ascent
+        : y + h / 2;
+}
+
 void component_draw_label(Window window, const char *text, int x, int y,
                           int w, int h, XRenderColor color)
 {
-    if (!text || w < 1 || h < 1)
+    component_draw_label_font(window, font_get(FONT_PANEL), text,
+                              x, y, w, h, color);
+}
+
+void component_draw_label_font(Window window, XftFont *font, const char *text,
+                               int x, int y, int w, int h, XRenderColor color)
+{
+    if (!font || !text || w < 1 || h < 1)
         return;
-    XftFont *font = font_get(FONT_PANEL);
     int maxw = w - 12;
     if (maxw < 1)
         maxw = 1;
@@ -41,7 +54,24 @@ void component_draw_label(Window window, const char *text, int x, int y,
         shown[length] = '\0';
     }
     int tx = x + (w - text_width(font, shown)) / 2;
-    draw_text(window, font, tx, y + h / 2 + 4, shown, color);
+    draw_text(window, font, tx, component_text_baseline(font, y, h),
+              shown, color);
+}
+
+void component_draw_chevron(cairo_t *context, double center_x, double center_y,
+                            double size, bool up, XRenderColor color)
+{
+    if (!context || size <= 0.0 || color.alpha == 0)
+        return;
+    double half = size / 2.0;
+    double direction = up ? -1.0 : 1.0;
+    cairo_new_path(context);
+    cairo_move_to(context, center_x - half, center_y - direction * half / 2.0);
+    cairo_line_to(context, center_x, center_y + direction * half / 2.0);
+    cairo_line_to(context, center_x + half, center_y - direction * half / 2.0);
+    galaxy_cairo_source(context, color);
+    cairo_set_line_width(context, 1.5);
+    cairo_stroke(context);
 }
 
 bool component_options_valid(const char *const *options, size_t count, int row_h)

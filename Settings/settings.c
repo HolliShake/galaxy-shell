@@ -21,6 +21,7 @@
  * runs tools/galaxy-settings), or any launcher.  Esc closes.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/components.h"
 #include "galaxy/cairo_draw.h"
 #include <ctype.h>
 
@@ -167,12 +168,13 @@ static int    s_row_y[N_ROWS];          /* y of each row top          */
 static int    s_row_h_used;             /* row height in use          */
 static int    s_head_y[N_HEADS];
 
-/* footer hit zones, recomputed on every paint */
-static int s_btn_save_x, s_btn_save_w, s_btn_reset_x, s_btn_reset_w;
-static int s_btn_y, s_btn_h;
 #define BTN_H 30
 
-/* per-row control zones (the clickable right side of a row) */
+/* Component geometry is refreshed with every paint for matching hit tests. */
+static GalaxyToggle s_toggles[N_ROWS];
+static GalaxyStepper s_steppers[N_ROWS];
+static GalaxyChoiceGroup s_choices[N_ROWS];
+static GalaxyButton s_btn_save, s_btn_reset;
 static int s_ctl_x[N_ROWS], s_ctl_w[N_ROWS];
 
 /* ------------------------------------------------------------------ */
@@ -472,115 +474,6 @@ void settings_reset(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * draw_toggle() — a 44x20 switch at (x, y): filled aqua with the knob
- * right when on; outlined with the knob left when off.
- */
-static void draw_toggle(Window w, int x, int y, bool on)
-{
-    int kw = 18;                                   /* the knob */
-    GalaxyCairo canvas;
-    if (!galaxy_cairo_begin(&canvas, w))
-        return;
-    if (on) {
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_AQUA),
-                                  x, y, 44, 20, 10);
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_BG),
-                                  x + 44 - kw - 2, y + 2, kw, 16, 8);
-    } else {
-        galaxy_cairo_stroke_rounded(canvas.context,
-                                    pal_alpha(PAL_FRAME, 0xc0),
-                                    x, y, 44, 20, 10, 1);
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_TEXT_DIM),
-                                  x + 2, y + 2, kw, 16, 8);
-    }
-    galaxy_cairo_end(&canvas);
-}
-
-/*
- * draw_stepper() — "[-] value unit [+]" ending at <right>.
- */
-static void draw_stepper(Window w, const SettingRow *r, int right, int y)
-{
-    XftFont *f = font_get(FONT_PANEL);
-    char val[48];
-    if (r->unit && *r->unit)
-        snprintf(val, sizeof val, "%d %s", row_get_int(r), r->unit);
-    else
-        snprintf(val, sizeof val, "%d", row_get_int(r));
-    int vw = text_width(f, val);
-
-    int bw = 26, gap = 6;                          /* chip width */
-    int plus_x = right - bw;
-    int val_x = plus_x - gap - vw;
-    int minus_x = val_x - gap - bw;
-
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        galaxy_cairo_fill_rounded(canvas.context,
-                                  pal(PAL_PRIMARY_CONTAINER),
-                                  minus_x, y, bw, BTN_H - 4, 8);
-        galaxy_cairo_stroke_rounded(canvas.context,
-                                    pal_alpha(PAL_FRAME, 0x90),
-                                    minus_x, y, bw, BTN_H - 4, 8, 1);
-        galaxy_cairo_fill_rounded(canvas.context,
-                                  pal(PAL_PRIMARY_CONTAINER),
-                                  plus_x, y, bw, BTN_H - 4, 8);
-        galaxy_cairo_stroke_rounded(canvas.context,
-                                    pal_alpha(PAL_FRAME, 0x90),
-                                    plus_x, y, bw, BTN_H - 4, 8, 1);
-        galaxy_cairo_end(&canvas);
-    }
-    draw_text(w, f, minus_x + bw / 2 - text_width(f, "-") / 2,
-              y + 15, "-", pal(PAL_ON_PRIMARY));
-    draw_text(w, f, val_x, y + 15, val, pal(PAL_TEXT));
-    draw_text(w, f, plus_x + bw / 2 - text_width(f, "+") / 2,
-              y + 15, "+", pal(PAL_ON_PRIMARY));
-}
-
-/*
- * draw_choice() — one filled/outlined chip per option, ending at
- * <right>; returns the zone's left edge.
- */
-static int draw_choice(Window w, const SettingRow *r, int right, int y)
-{
-    XftFont *f = font_get(FONT_PANEL_BOLD);
-    int gap = 6, x = right;
-    int n = r->n_choices > 8 ? 8 : r->n_choices;
-    int cw[8];
-    int xpos[8];
-    GalaxyCairo canvas;
-    bool drawing = galaxy_cairo_begin(&canvas, w);
-    for (int i = n - 1; i >= 0; i--) {             /* right to left */
-        cw[i] = 14 + text_width(f, r->labels[i]);
-        x -= cw[i];
-        xpos[i] = x;
-        if (drawing) {
-            if (row_get_choice(r) == i) {
-                galaxy_cairo_fill_rounded(canvas.context, pal(PAL_AQUA),
-                                          x, y, cw[i], BTN_H - 4, 10);
-            } else {
-                galaxy_cairo_stroke_rounded(
-                    canvas.context, pal_alpha(PAL_FRAME, 0x90),
-                    x, y, cw[i], BTN_H - 4, 10, 1);
-            }
-        }
-        x -= gap;
-    }
-    if (drawing)
-        galaxy_cairo_end(&canvas);
-    for (int i = 0; i < n; i++) {
-        if (row_get_choice(r) == i) {
-            draw_text(w, f, xpos[i] + 7, y + 15,
-                      r->labels[i], pal(PAL_BG));
-        } else {
-            draw_text(w, f, xpos[i] + 7, y + 15,
-                      r->labels[i], pal(PAL_TEXT_DIM));
-        }
-    }
-    return x + gap;                                /* left edge */
-}
-
-/*
  * settings_paint() — full repaint: glass card, two columns of rows
  * with their section headers, footer buttons and the hint line.
  */
@@ -642,18 +535,46 @@ void settings_paint(void)
 
             int right = x + col_w - 44;            /* control right edge */
             if (r->kind == SET_TOGGLE) {
-                draw_toggle(w, right - 44, y + s_row_h_used / 2 - 10,
-                            row_get_bool(r));
+                s_toggles[row_i] = (GalaxyToggle){
+                    .x = right - 44,
+                    .y = y + s_row_h_used / 2 - 10,
+                    .w = 44,
+                    .h = 20,
+                    .active = row_get_bool(r),
+                };
+                galaxy_toggle_draw(w, &s_toggles[row_i]);
                 s_ctl_x[row_i] = right - 48;
                 s_ctl_w[row_i] = 48;
             } else if (r->kind == SET_STEPPER) {
-                draw_stepper(w, r, right, cy);
+                char value[48];
+                if (r->unit && *r->unit)
+                    snprintf(value, sizeof value, "%d %s",
+                             row_get_int(r), r->unit);
+                else
+                    snprintf(value, sizeof value, "%d", row_get_int(r));
+                if (!galaxy_stepper_init(&s_steppers[row_i], right, cy,
+                                         BTN_H - 4, value)) {
+                    fprintf(stderr, GALAXY_NAME
+                            ": could not lay out settings stepper for %s\n",
+                            r->key);
+                } else {
+                    galaxy_stepper_draw(w, &s_steppers[row_i]);
+                }
                 s_ctl_x[row_i] = right - 130;
                 s_ctl_w[row_i] = 130;
             } else {
-                int left = draw_choice(w, r, right, cy);
-                s_ctl_x[row_i] = left - 6;
-                s_ctl_w[row_i] = right - left + 6;
+                if (!galaxy_choice_group_init(&s_choices[row_i], right, cy,
+                                              BTN_H - 4, r->labels,
+                                              (size_t)r->n_choices,
+                                              (size_t)row_get_choice(r))) {
+                    fprintf(stderr, GALAXY_NAME
+                            ": could not lay out settings choices for %s\n",
+                            r->key);
+                } else {
+                    galaxy_choice_group_draw(w, &s_choices[row_i]);
+                }
+                s_ctl_x[row_i] = s_choices[row_i].x - 6;
+                s_ctl_w[row_i] = right - s_choices[row_i].x + 6;
             }
             y += s_row_h_used;
             row_i++;
@@ -667,29 +588,25 @@ void settings_paint(void)
     }
 
     /* footer: Save + Reset to defaults + hint */
-    s_btn_y = set_h - BOTTOM_H + 20;
-    s_btn_h = BTN_H;
+    int button_y = set_h - BOTTOM_H + 20;
     XftFont *fb = font_get(FONT_PANEL_BOLD);
-    s_btn_reset_w = 30 + text_width(fb, "Reset to defaults");
-    s_btn_reset_x = set_w - 24 - s_btn_reset_w;
-    s_btn_save_w = 30 + text_width(fb, "Save");
-    s_btn_save_x = s_btn_reset_x - 14 - s_btn_save_w;
+    int reset_w = 30 + text_width(fb, "Reset to defaults");
+    int reset_x = set_w - 24 - reset_w;
+    int save_w = 30 + text_width(fb, "Save");
+    int save_x = reset_x - 14 - save_w;
+    s_btn_save = (GalaxyButton){
+        .x = save_x, .y = button_y, .w = save_w, .h = BTN_H,
+        .radius = 10, .label = "Save", .variant = GALAXY_BUTTON_PRIMARY,
+    };
+    s_btn_reset = (GalaxyButton){
+        .x = reset_x, .y = button_y, .w = reset_w, .h = BTN_H,
+        .radius = 10, .label = "Reset to defaults",
+        .variant = GALAXY_BUTTON_OUTLINED,
+    };
+    galaxy_button_draw(w, &s_btn_save);
+    galaxy_button_draw(w, &s_btn_reset);
 
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PRIMARY),
-                                  s_btn_save_x, s_btn_y,
-                                  s_btn_save_w, s_btn_h, 10);
-        galaxy_cairo_stroke_rounded(
-            canvas.context, pal_alpha(PAL_FRAME, 0xc0),
-            s_btn_reset_x, s_btn_y, s_btn_reset_w, s_btn_h, 10, 1);
-        galaxy_cairo_end(&canvas);
-    }
-    draw_text(w, fb, s_btn_save_x + 15, s_btn_y + 21, "Save", pal(PAL_BG));
-    draw_text(w, fb, s_btn_reset_x + 15, s_btn_y + 21,
-              "Reset to defaults", pal(PAL_TEXT));
-
-    draw_text(w, font_get(FONT_LAUNCH_TINY), 24, s_btn_y + 21,
+    draw_text(w, font_get(FONT_LAUNCH_TINY), 24, button_y + 21,
               "writes ~/.config/galaxyshell/galaxy.conf · Esc closes",
               pal(PAL_TEXT_DIM));
 }
@@ -744,9 +661,8 @@ bool settings_is_open(void)          { return set_open; }
 bool settings_is_window(Window w)    { return set_open && w == set_win; }
 
 /*
- * settings_button() — one click: footer buttons first, then the row
- * whose y band contains it.  Toggles flip anywhere in the row;
- * steppers take the click's side of the value zone; choices cycle.
+ * settings_button() — the row table owns settings input policy; the
+ * reusable components provide the shared control geometry and drawing.
  */
 void settings_button(XButtonEvent *ev)
 {
@@ -754,19 +670,19 @@ void settings_button(XButtonEvent *ev)
         return;
     int x = ev->x, y = ev->y;
 
-    if (y >= s_btn_y && y <= s_btn_y + s_btn_h) {  /* footer first */
-        if (x >= s_btn_save_x && x <= s_btn_save_x + s_btn_save_w) {
-            if (settings_save())
-                osd_message("Settings", "saved to galaxy.conf");
-            else
-                osd_message("Settings", "could not write galaxy.conf");
-            return;
-        }
-        if (x >= s_btn_reset_x && x <= s_btn_reset_x + s_btn_reset_w) {
-            settings_reset();
-            settings_paint();
-            return;
-        }
+    if (galaxy_button_hit(&s_btn_save, x, y)) {
+        if (settings_save())
+            osd_message("Settings", "saved to galaxy.conf");
+        else
+            osd_message("Settings", "could not write galaxy.conf");
+        return;
+    }
+    if (galaxy_button_hit(&s_btn_reset, x, y)) {
+        settings_reset();
+        settings_paint();
+        return;
+    }
+    if (y >= s_btn_save.y && y < s_btn_save.y + s_btn_save.h) {
         return;
     }
 
@@ -775,9 +691,9 @@ void settings_button(XButtonEvent *ev)
             continue;
         const SettingRow *r = &s_rows[i];
         if (r->kind == SET_TOGGLE) {
-            row_store(r, row_get_bool(r) ? "false" : "true");
+            row_store(r, s_toggles[i].active ? "false" : "true");
         } else if (r->kind == SET_STEPPER) {
-            /* [-] .. value .. [+]: left third = minus, right = plus */
+            /* Keep the established row-wide hit zone and click split. */
             int left = s_ctl_x[i], width = s_ctl_w[i];
             if (width < 30)
                 width = 30;
@@ -791,9 +707,8 @@ void settings_button(XButtonEvent *ev)
             char buf[32];
             snprintf(buf, sizeof buf, "%d", val);
             row_store(r, buf);
-        } else {                                   /* SET_CHOICE */
-            int pick = row_get_choice(r);
-            pick = (pick + 1) % r->n_choices;      /* any click cycles */
+        } else {
+            int pick = (row_get_choice(r) + 1) % r->n_choices;
             row_store(r, r->values[pick]);
         }
         settings_paint();

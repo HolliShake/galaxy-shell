@@ -77,13 +77,14 @@ void galaxy_combobox_draw(Window window, const GalaxyComboBox *combo)
                         component_shape_radius(combo->h));
             }
         }
+        component_draw_chevron(canvas.context,
+                               combo->x + combo->w - 16,
+                               combo->y + combo->h / 2,
+                               7, combo->open, pal(PAL_TEXT_DIM));
         galaxy_cairo_end(&canvas);
     }
     component_draw_label(window, label, combo->x + 8, combo->y,
                          combo->w - 32, combo->h, label_color);
-    draw_text(window, font_get(FONT_PANEL), combo->x + combo->w - 20,
-              combo->y + combo->h / 2 + 4, "v", pal(PAL_TEXT_DIM));
-
     if (!combo->open || !matches)
         return;
 
