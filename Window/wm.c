@@ -1178,6 +1178,10 @@ void wm_dispatch(XEvent *e)
             panel_click(ev);
             break;
         }
+        if (popover_is_window(ev->window)) {  /* the overflow popover   */
+            popover_button(ev);
+            break;
+        }
         if (ev->window == taskbar_window()) {  /* a taskbar button was hit */
             taskbar_click(ev);
             break;
@@ -1289,6 +1293,10 @@ void wm_dispatch(XEvent *e)
         Window w = e->xexpose.window;
         if (w == g_panel_win) {
             panel_update();                    /* repaint the panel */
+            break;
+        }
+        if (popover_is_window(w)) {
+            popover_paint();                   /* redraw the strip */
             break;
         }
         if (w == taskbar_window()) {

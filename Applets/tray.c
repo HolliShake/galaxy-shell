@@ -10,6 +10,12 @@
 #define TRAY_ICON_GAP   4
 #define TRAY_MAX_ICONS 32
 
+/* The tray never overflows into the popover — it is the "system tray"
+ * anchor users expect on the bar — so its width is capped like a real
+ * tray: only the first icons that fit in TRAY_MAX_W px are slotted
+ * (mapped); the rest stay hidden, exactly like KDE's collapsed tray. */
+#define TRAY_MAX_W 200
+
 enum { SYSTEM_TRAY_REQUEST_DOCK = 0, XEMBED_EMBEDDED_NOTIFY = 0,
        XEMBED_MAPPED = 1 };
 
@@ -24,6 +30,11 @@ static Atom s_visual, s_xembed, s_xembed_info;
 static TrayIcon s_icons[TRAY_MAX_ICONS];
 static int s_icon_count;
 static bool s_selection_owned;
+
+/* Screen x of the host window, assigned by the panel layout (the
+ * applet's draw hook).  Kept so tray_layout() can re-position after
+ * icon changes without waiting for the next layout pass. */
+static int s_pos_x;
 
 static TrayIcon *tray_find_icon(Window w)
 {
@@ -52,40 +63,82 @@ static bool tray_icon_mapped(Window w)
     return mapped;
 }
 
+/* How many icons fit in the capped zone, and the width they use. */
+static int tray_visible_count(void)
+{
+    int max_fit = (TRAY_MAX_W - TRAY_ICON_GAP) /
+                  (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+    if (max_fit < 1)
+        max_fit = 1;
+    int visible = 0, width = 0;
+    for (int i = 0; i < s_icon_count && visible < max_fit; i++) {
+        if (s_icons[i].mapped) {
+            visible++;
+            width += TRAY_ICON_SIZE + TRAY_ICON_GAP;
+        }
+    }
+    return width ? width + TRAY_ICON_GAP : 0;
+}
+
+int applet_tray_width(void)
+{
+    if (!s_traywin || !s_selection_owned)
+        return 0;
+    return tray_visible_count();
+}
+
 static void tray_layout(void)
 {
     if (!s_traywin || !s_selection_owned)
         return;
 
-    int visible = 0;
-    for (int i = 0; i < s_icon_count; i++)
-        if (s_icons[i].mapped)
-            visible++;
-
-    int width = visible
-        ? visible * TRAY_ICON_SIZE + (visible + 1) * TRAY_ICON_GAP
-        : 1;
-    int x = sw - 150 - width;
+    int width = tray_visible_count();
+    int x = s_pos_x;
+    if (x + width > sw)                     /* never run off the screen */
+        x = sw - width;
     if (x < 0)
         x = 0;
-    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
+    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)(width ? width : 1),
                       panel_height());
 
     int slot = 0;
+    int max_fit = (TRAY_MAX_W - TRAY_ICON_GAP) /
+                  (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+    if (max_fit < 1)
+        max_fit = 1;
+    int used = 0;
     for (int i = 0; i < s_icon_count; i++) {
         if (!s_icons[i].mapped)
             continue;
+        if (used >= max_fit) {              /* beyond the cap: hidden */
+            XUnmapWindow(dpy, s_icons[i].win);
+            continue;
+        }
         int ix = TRAY_ICON_GAP + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
         int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
         XMoveResizeWindow(dpy, s_icons[i].win, ix, iy,
                           TRAY_ICON_SIZE, TRAY_ICON_SIZE);
         slot++;
+        used++;
     }
 
-    if (visible)
+    if (width)
         XMapWindow(dpy, s_traywin);
     else
         XUnmapWindow(dpy, s_traywin);
+}
+
+/*
+ * tray_relayout() — re-slot the icons after a change and ask the
+ * panel for a fresh layout (the right segment's width changed, so
+ * the clock and friends must shift).  panel_update() calls back into
+ * applet_tray_draw()/tray_layout() — safe: tray_layout() never calls
+ * panel_update() itself, so there is no recursion.
+ */
+static void tray_relayout(void)
+{
+    tray_layout();
+    panel_update();
 }
 
 static void tray_remove_icon(Window w, bool reparent)
@@ -107,7 +160,7 @@ static void tray_remove_icon(Window w, bool reparent)
     for (int i = index; i + 1 < s_icon_count; i++)
         s_icons[i] = s_icons[i + 1];
     s_icon_count--;
-    tray_layout();
+    tray_relayout();
 }
 
 static void tray_dock_icon(Window w)
@@ -145,7 +198,7 @@ static void tray_dock_icon(Window w)
         XMapWindow(dpy, w);
     else
         XUnmapWindow(dpy, w);
-    tray_layout();
+    tray_relayout();
 }
 
 static void tray_update_icon(Window w)
@@ -158,7 +211,7 @@ static void tray_update_icon(Window w)
         XMapWindow(dpy, w);
     else
         XUnmapWindow(dpy, w);
-    tray_layout();
+    tray_relayout();
 }
 
 /*
@@ -186,7 +239,7 @@ void tray_init(void)
     attrs.border_pixel = 0;
 
     if (g_composite && g_have_argb) {
-        s_traywin = XCreateWindow(dpy, root, sw - 151, 0, 1,
+        s_traywin = XCreateWindow(dpy, root, 0, 0, 1,
                                   panel_height(), 0, 32, InputOutput,
                                   g_argb_visual,
                                   CWEventMask | CWBackPixmap |
@@ -199,7 +252,7 @@ void tray_init(void)
         if (!XAllocColor(dpy, DefaultColormap(dpy, nscreen), &color))
             color.pixel = BlackPixel(dpy, nscreen);
         attrs.background_pixel = color.pixel;
-        s_traywin = XCreateWindow(dpy, root, sw - 151, 0, 1,
+        s_traywin = XCreateWindow(dpy, root, 0, 0, 1,
                                   panel_height(), 0, CopyFromParent,
                                   InputOutput, CopyFromParent,
                                   CWEventMask | CWBackPixel |
@@ -279,7 +332,7 @@ void tray_dispatch(XEvent *e)
             if (icon) {
                 icon->mapped = true;
                 XMapWindow(dpy, icon->win);
-                tray_layout();
+                tray_relayout();
             }
         }
         break;
@@ -289,7 +342,7 @@ void tray_dispatch(XEvent *e)
             TrayIcon *icon = tray_find_icon(e->xconfigurerequest.window);
             if (icon) {
                 icon->mapped = tray_icon_mapped(icon->win);
-                tray_layout();
+                tray_relayout();
             }
         }
         break;
@@ -303,7 +356,7 @@ void tray_dispatch(XEvent *e)
         TrayIcon *icon = tray_find_icon(e->xunmap.window);
         if (icon) {
             icon->mapped = false;
-            tray_layout();
+            tray_relayout();
         }
         break;
     }
@@ -321,7 +374,7 @@ void tray_dispatch(XEvent *e)
     case SelectionClear:
         if (e->xselectionclear.selection == s_selection) {
             s_selection_owned = false;
-            tray_layout();
+            tray_relayout();
         }
         break;
     }
@@ -349,12 +402,18 @@ void tray_shutdown(void)
 }
 
 /*
- * applet_tray_draw() — position the host; icons paint themselves as
- * child windows, so the applet does not draw decorative placeholders.
+ * applet_tray_draw() — position the host window at the layout-assigned
+ * cursor; icons paint themselves as child windows, so the applet does
+ * not draw decorative placeholders.  The next layout pass re-reads
+ * applet_tray_width(), so the neighbors (clock) shift when an icon
+ * docks or undocks.
  */
 int applet_tray_draw(Window w, int x)
 {
     (void)w;
-    tray_panel_update();
-    return x;
+    if (!s_traywin || !s_selection_owned)
+        return x;
+    s_pos_x = x;
+    tray_layout();
+    return x + applet_tray_width();
 }

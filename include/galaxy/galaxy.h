@@ -446,13 +446,49 @@ void wallpaper_reapply(void);                  /* Settings changed a key   */
 void wallpaper_shutdown(void);                 /* free the backdrop        */
 
 /* ------------------------------------------------------------------ */
-/* Panel (Panel/panel.c)                                                 */
+/* Panel (Panel/panel.c + Panel/popover.c)                               */
 /* ------------------------------------------------------------------ */
 
+/* The bar is divided into three segments — left, center, right — that
+ * are guaranteed never to collide: the layout engine measures every
+ * applet, packs each segment into its own box, and moves anything a
+ * segment cannot fit into the overflow popover (Panel/popover.c), a
+ * system-tray-style popup that slides out below the bar. */
+typedef enum {
+    SEG_LEFT = 0,                            /* logo, workspace pills      */
+    SEG_CENTER,                              /* focused-window title        */
+    SEG_RIGHT,                               /* status group, tray, clock   */
+} PanelSegment;
+
 void panel_init(void);
-void panel_update(void);                     /* redraw                      */
+void panel_update(void);                     /* relayout + redraw           */
 void panel_resize(void);                     /* apply a new [panel] height  */
 void panel_click(XButtonEvent *b);
+void panel_tick(void);                       /* glide + popover animation   */
+
+/* Is applet <i> currently living in the overflow popover? */
+bool panel_applet_overflows(int i);
+
+/* The center segment's current box (panel-local x + width); the title
+ * applet centers and truncates itself inside it. */
+void panel_center_box(int *x, int *w);
+
+/* Screen x under which the popover should appear (the overflowing
+ * segment's chevron), or -1 when nothing overflows. */
+int panel_overflow_anchor(void);
+
+/* The overflow popover (Panel/popover.c): renders applets a segment
+ * could not fit, system-tray style, sliding out below the bar. */
+void popover_toggle(PanelSegment seg);
+void popover_hide(void);
+bool popover_is_open(void);
+bool popover_is_window(Window w);            /* event routing              */
+void popover_button(XButtonEvent *b);        /* clicks + wheel inside      */
+void popover_paint(void);                    /* repaint the strip          */
+void popover_tick(void);                     /* slide animation driver     */
+void popover_panel_changed(void);            /* relayout while open        */
+void popover_shutdown(void);
+
 extern Window g_panel_win;
 void tray_init(void);
 void tray_shutdown(void);
@@ -461,36 +497,45 @@ void tray_panel_update(void);
 Window tray_window(void);
 
 /* ------------------------------------------------------------------ */
-/* Panel applets (Applets/, laid out left-to-right by Panel/panel.c)    */
+/* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/
 /* ------------------------------------------------------------------ */
 
 /* A panel applet is one self-contained unit of the top bar (the logo /
  * launcher button, the workspace pills, the focused-window title, the
- * decorative tray, the clock).  Each applet:
+ * tray, the clock).  Each applet:
  *
- *   draw(w, x)  paints itself onto the panel window <w>.  <x> is the
- *               cursor where the previous left-aligned applet ended;
- *               centered or right-aligned applets may ignore it.  The
- *               return value is the new cursor (drawn width + spacing).
- *   hit(px)     reports whether a click at panel-local x coordinate
- *               <px> landed inside this applet.  Applets with several
+ *   width()     reports the desired on-bar width (0 = hidden).  The
+ *               layout engine measures every applet first and only
+ *               then assigns positions, so width() must be cheap and
+ *               side-effect free beyond caching a snapshot.
+ *   draw(w, x)  paints itself onto window <w> at the cursor <x> given
+ *               by the layout (panel window or the popover window —
+ *               the same hook serves both).  Records its hit rectangle
+ *               relative to that cursor.  Returns the cursor's end.
+ *   hit(px)     reports whether a click at window-local x coordinate
+ *               <px> landed inside this applet (the hit rectangles
+ *               the last draw() recorded).  Applets with several
  *               interactive parts (the pills) remember which part was
  *               hit so click() can act on it; pure display applets
  *               (title, tray) provide no hit/click at all.
  *   click()     runs the action for the most recent hit().
+ *   wheel(up)   optional: scroll wheel over the applet (+1/-1).
  *
- * panel_update() calls the draw hooks in registry order and panel_click()
- * routes button presses to the first applet whose hit() matches. */
+ * panel_update() calls the draw hooks at their laid-out positions and
+ * panel_click()/popover_button() route presses to the matching applet. */
 typedef struct PanelApplet {
     const char *name;                       /* applet id, for docs/debug  */
-    int  (*draw)(Window w, int x);           /* paint; return new cursor  */
-    bool (*hit)(int px);                     /* click inside this applet? */
-    void (*click)(void);                    /* action for the last hit   */
-    void (*wheel)(int up);                  /* scroll over it (+1/-1)    */
+    PanelSegment segment;                    /* which third of the bar     */
+    bool pinned;                             /* never moves to the popover */
+    int  (*width)(void);                     /* desired width; 0 = hidden  */
+    int  (*draw)(Window w, int x);           /* paint at x; return end     */
+    bool (*hit)(int px);                     /* click inside this applet?  */
+    void (*click)(void);                    /* action for the last hit    */
+    void (*wheel)(int up);                  /* scroll over it (+1/-1)     */
 } PanelApplet;
 
-/* The registry lives in Applets/applets.c and lists applets in the exact
- * left-to-right order they appear on the panel. */
+/* The registry lives in Applets/applets.c and lists applets in the
+ * order they appear inside their segment. */
 extern const PanelApplet g_panel_applets[];
 extern const int g_panel_applet_count;
 

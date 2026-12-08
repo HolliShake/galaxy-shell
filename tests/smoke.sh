@@ -25,6 +25,8 @@
 # clients after launching the app and shrink back after Super+Q,
 # proving external apps open, are managed + decorated, and close cleanly.
 set -u
+FAILURES=0
+fail() { echo "$1"; FAILURES=$((FAILURES+1)); }
 
 HERE="$(cd "$(dirname "$0")" && pwd)"   # tests/ directory         */
 ART="$HERE/artifacts"                    # screenshots + logs land here
@@ -109,7 +111,7 @@ CLIENTS=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state \
 if [ "$CLIENTS" = "4" ]; then
     echo "real-app launch: OK ($CLIENTS clients managed + decorated)"
 else
-    echo "real-app launch: FAILED (expected 4 clients, got '$CLIENTS')"
+    fail "real-app launch: FAILED (expected 4 clients, got '$CLIENTS')"
 fi
 
 # close it with Super+Q (same WM_DELETE_WINDOW path as the title-bar button)
@@ -120,7 +122,7 @@ CLIENTS=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state \
 if [ "$CLIENTS" = "3" ]; then
     echo "real-app close:  OK (back to $CLIENTS clients)"
 else
-    echo "real-app close:  FAILED (expected 3 clients, got '$CLIENTS')"
+    fail "real-app close:  FAILED (expected 3 clients, got '$CLIENTS')"
 fi
 
 # back to workspace 1 and an OSD bubble via the panel clock click
@@ -155,7 +157,7 @@ PY
 then
     echo "settings GUI:     OK (galaxy-settings opened the dialog)"
 else
-    echo "settings GUI:     FAILED (galaxy-settings rc=$rc, dialog not visible)"
+    fail "settings GUI:     FAILED (galaxy-settings rc=$rc, dialog not visible)"
 fi
 rm -f "$ART/.set-before.ppm"
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --esc
@@ -181,7 +183,7 @@ MINI=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state \
 if [ "$MINI" = "1" ]; then
     echo "minimize genie: OK (1 window iconic in its taskbar button)"
 else
-    echo "minimize genie: FAILED (expected 1 minimized, got '$MINI')"
+    fail "minimize genie: FAILED (expected 1 minimized, got '$MINI')"
 fi
 
 kill "$TEST_PID" 2>/dev/null              # end of the composited run
@@ -206,7 +208,122 @@ kill "$GALAXY_PID" 2>/dev/null
 wait "$TEST_PID" 2>/dev/null
 wait "$GALAXY_PID" 2>/dev/null
 
+# --- narrow screen: 3-segment layout + overflow popover ---------------
+# A 640 px bar cannot fit both side segments, so the layout engine
+# sheds the innermost right-segment applet (sysmon) into the popover
+# and shows a chevron.  Asserted: the chevron chip is really painted
+# (a PRIMARY_CONTAINER-colored chip left of the status group), the
+# popover opens on click (pixel diff below the bar), and the chevron
+# toggles it closed again.
+NARROW_ID=":94"
+Xvfb "$NARROW_ID" -screen 0 640x480x24 -nolisten tcp \
+    >"$ART/xvfb-narrow.log" 2>&1 &
+XVFB_PID=$!
+for _ in $(seq 1 50); do
+    if DISPLAY="$NARROW_ID" timeout 2 "$HERE/../tools/xshot" \
+            "$ART/.probe.ppm" >/dev/null 2>&1; then
+        rm -f "$ART/.probe.ppm"
+        break
+    fi
+    sleep 0.1
+done
+DISPLAY="$NARROW_ID" "$HERE/../galaxy" >"$ART/galaxy-narrow.log" 2>&1 &
+GALAXY_PID=$!
+sleep 1
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&1 &
+TEST_PID=$!
+sleep 1.2
+DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/11-narrow-bar.ppm"
+
+CHEVX=$(python3 - "$ART/11-narrow-bar.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+
+# The overflow chevron is the only solid PRIMARY (Gruvbox orange
+# #fe8019) chip on the bar; find its 18-34 px wide run.
+def primary(x, y):
+    r, g, b = px[x, y]
+    return r > 200 and 90 < g < 175 and b < 90
+
+best = None
+for y in range(6, min(30, H)):
+    start = None
+    for x in range(W // 3, W):
+        if primary(x, y) and start is None:
+            start = x
+        elif not primary(x, y) and start is not None:
+            if 18 <= x - start <= 34:
+                best = (start + x) // 2
+                break
+            start = None
+    if best:
+        break
+print(best if best else -1)
+PY
+)
+if [ "$CHEVX" -ge 0 ] 2>/dev/null; then
+    echo "panel overflow:   OK (chevron chip at x=$CHEVX on the 640px bar)"
+else
+    fail "panel overflow:   FAILED (no chevron chip found on the narrow bar)"
+fi
+
+# open the popover, assert a strip painted below the bar, then close
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel "$CHEVX" 18
+sleep 0.5                                 # the strip slides out
+DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/12-popover.ppm"
+if python3 - "$ART/11-narrow-bar.ppm" "$ART/12-popover.ppm" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+W, H = a.size
+box = (W // 4, 36, 3 * W // 4, 100)        # just below the 36px bar
+pa = a.crop(box).tobytes()
+pb = b.crop(box).tobytes()
+diff = sum(abs(x - y) for x, y in zip(pa, pb)) / len(pa)
+sys.exit(0 if diff > 3.0 else 1)          # the popover strip painted
+PY
+then
+    echo "overflow popover: OK (strip opened below the bar)"
+else
+    fail "overflow popover: FAILED (nothing appeared below the bar)"
+fi
+
+# toggle closed again
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel "$CHEVX" 18
+sleep 0.7                                 # slide home + unmap
+DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/13-popover-closed.ppm"
+if python3 - "$ART/12-popover.ppm" "$ART/13-popover-closed.ppm" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+W, H = a.size
+box = (W // 4, 36, 3 * W // 4, 100)        # just below the 36px bar
+pa = a.crop(box).tobytes()
+pb = b.crop(box).tobytes()
+diff = sum(abs(x - y) for x, y in zip(pa, pb)) / len(pa)
+sys.exit(0 if diff > 3.0 else 1)          # the strip slid away again
+PY
+then
+    echo "popover close:   OK (chevron toggled the strip closed)"
+else
+    fail "popover close:   FAILED (strip still open below the bar)"
+fi
+
+kill "$TEST_PID" 2>/dev/null              # end of the narrow run
+kill "$GALAXY_PID" 2>/dev/null
+wait "$TEST_PID" 2>/dev/null
+wait "$GALAXY_PID" 2>/dev/null
+kill "$XVFB_PID" 2>/dev/null
+wait "$XVFB_PID" 2>/dev/null
+
 stop_xvfb
 
 echo "artifacts:"
 ls -la "$ART"
+
+exit $FAILURES

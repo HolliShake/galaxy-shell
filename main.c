@@ -138,6 +138,7 @@ static void shutdown_shell(void)
     free(closing);
     XSync(dpy, False);
     syspoll_shutdown();                      /* abort pending queries */
+    popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
     compositor_shutdown();
@@ -234,6 +235,7 @@ int main(void)
         unsigned long now = now_ms();
         osd_tick();                            /* expire/fade notifications */
         taskbar_tick();                        /* intellihide + slide animation */
+        panel_tick();                          /* applet glide + popover slide */
 
         /* Cap scene paints at the detected display refresh rate. */
         unsigned long long frame_now_us = now_us();

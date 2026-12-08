@@ -3,39 +3,38 @@
  *
  * The leftmost element of the panel: the same 3x3 grid launcher button
  * used in the taskbar. A left click opens/closes the run dialog.
+ * Lays out at whatever cursor the segment layout hands it.
  */
 #include "applets.h"
 
-/* Hit rectangle for the launcher button, in panel-local coordinates.
- * Refreshed by every draw so clicks always match what is on screen. */
+/* Hit rectangle in window-local coordinates; refreshed by every draw
+ * so clicks always match what is on screen. */
 static int s_hit_x, s_hit_w;
 
+int applet_logo_width(void)
+{
+    return 28;                                /* the icon square          */
+}
+
 /*
- * applet_logo_draw() — paint the shared grid icon and reserve its hit target.
- *
- * The icon is vertically centered with a fixed left inset. The hit
- * rectangle starts at panel x = 0, and the workspace pills follow with
- * a compact gap after the button.
+ * applet_logo_draw() — paint the shared grid icon at the incoming
+ * cursor and reserve its hit target around it.
  */
 int applet_logo_draw(Window w, int x)
 {
-    (void)x;                                 /* fixed left inset, see above */
     int H = panel_height();                  /* panel height, for centering */
-
-    int size = 28;
-    int lx = 14;
+    int size = applet_logo_width();
     int y = (H - size) / 2;
-    win_launcher_icon(w, lx, y, size, size / 4);
+    win_launcher_icon(w, x, y, size, size / 4);
 
-    /* the entire logo zone (including the inset) is the launcher button */
-    s_hit_x = 0;
-    s_hit_w = lx + size;
-    return s_hit_w + 8;
+    s_hit_x = x - 4;                          /* a little slop either side */
+    s_hit_w = size + 8;
+    return x + size;
 }
 
 /*
  * applet_logo_hit() — did a click land on the launcher button?
- * px is the panel-local x coordinate of the press.
+ * px is the window-local x coordinate of the press.
  */
 bool applet_logo_hit(int px)
 {

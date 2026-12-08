@@ -1134,6 +1134,12 @@ static void draw_top(Top *t)
             int dx, dy, dw, dh;
             launcher_dialog_rect(&dx, &dy, &dw, &dh);
             blur_region(dx - 8, dy - 8, dw + 16, dh + 16);
+        } else if (popover_is_window(t->w)) {
+            XWindowAttributes pop_wa;
+            if (XGetWindowAttributes(dpy, t->w, &pop_wa) &&
+                    pop_wa.class == InputOutput)
+                blur_region(pop_wa.x - 8, pop_wa.y - 8,
+                            pop_wa.width + 16, pop_wa.height + 16);
         } else if (osd_is_window(t->w)) {
             XWindowAttributes osd_wa;
             if (XGetWindowAttributes(dpy, t->w, &osd_wa) &&

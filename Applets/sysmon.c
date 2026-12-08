@@ -84,15 +84,12 @@ static void refresh(void)
 }
 
 /*
- * applet_sysmon_draw() — paint "CPU n% · RAM n%" right-aligned into the
- * status group (its right edge is the fixed anchor sw - 430).  The
- * incoming cursor is ignored and passed through: like the tray and
- * clock, this applet places itself.
+ * measure() — build both strings and the group's width.  Shared by
+ * the width hook and draw() (DRY): the snapshot refresh is time-gated
+ * so calling it twice a second is free.
  */
-int applet_sysmon_draw(Window w, int x)
+static int measure(char *cpu_s, size_t cpu_n, char *mem_s, size_t mem_n)
 {
-    if (!cfg_bool("applets.sysmon", DEFAULT_CONFIG_APPLETS_SYSMON))
-        return x;                        /* hidden by config */
     refresh();
 
     /* CPU% over the last interval needs two generations; keep the
@@ -120,28 +117,47 @@ int applet_sysmon_draw(Window w, int x)
         mem_pct = (int)((double)used / snap.mem_total_kb * 100.0 + 0.5);
     }
 
+    snprintf(cpu_s, cpu_n, "CPU %d%%", snap.cpu);
+    snprintf(mem_s, mem_n, "RAM %d%%", mem_pct);
+
+    XftFont *f = font_get(FONT_PANEL);
+    int dot = text_width(f, "·") ? text_width(f, "·") : 6;
+    return text_width(f, cpu_s) + dot + text_width(f, mem_s) + 4;
+}
+
+int applet_sysmon_width(void)
+{
+    if (!cfg_bool("applets.sysmon", DEFAULT_CONFIG_APPLETS_SYSMON))
+        return 0;                             /* hidden by config */
     char cpu_s[24], mem_s[24];
-    snprintf(cpu_s, sizeof cpu_s, "CPU %d%%", snap.cpu);
-    snprintf(mem_s, sizeof mem_s, "RAM %d%%", mem_pct);
+    return measure(cpu_s, sizeof cpu_s, mem_s, sizeof mem_s);
+}
+
+/*
+ * applet_sysmon_draw() — paint "CPU n% · RAM n%" at the incoming
+ * cursor (the layout assigns the slot inside the right segment, or
+ * the overflow popover hands it one).
+ */
+int applet_sysmon_draw(Window w, int x)
+{
+    if (!cfg_bool("applets.sysmon", DEFAULT_CONFIG_APPLETS_SYSMON))
+        return x;                            /* hidden by config */
+
+    char cpu_s[24], mem_s[24];
+    int width = measure(cpu_s, sizeof cpu_s, mem_s, sizeof mem_s);
 
     XftFont *f = font_get(FONT_PANEL);
     int cw = text_width(f, cpu_s);
-    int mw = text_width(f, mem_s);
     int dot = text_width(f, "·") ? text_width(f, "·") : 6;
+    int y = panel_height() / 2 + 4;
 
-    int H = panel_height();
-    int right = sw - 430;               /* group anchor, see header   */
-    int width = cw + dot + mw + 4;
-    int sx = right - width;
-    int y = H / 2 + 4;
+    draw_text(w, f, x, y, cpu_s, pal(PAL_TEXT_DIM));
+    draw_text(w, f, x + cw + 4, y, "·", pal(PAL_TEXT_DIM));
+    draw_text(w, f, x + cw + 4 + dot, y, mem_s, pal(PAL_TEXT_DIM));
 
-    draw_text(w, f, sx, y, cpu_s, pal(PAL_TEXT_DIM));
-    draw_text(w, f, sx + cw + 4, y, "·", pal(PAL_TEXT_DIM));
-    draw_text(w, f, sx + cw + 4 + dot, y, mem_s, pal(PAL_TEXT_DIM));
-
-    s_hit_x = sx - 6;
+    s_hit_x = x - 6;
     s_hit_w = width + 12;
-    return x;                            /* places itself */
+    return x + width;
 }
 
 bool applet_sysmon_hit(int px)

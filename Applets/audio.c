@@ -215,44 +215,57 @@ static void draw_glyph(Window w, int x, int y, bool muted)
 }
 
 /*
- * applet_audio_draw() — glyph + volume percent, right-aligned at the
- * fixed anchor sw - 270.  Unknown state renders "n/a" and keeps the
- * applet silent rather than showing a wrong number.
+ * measure() — build the percent label and compute the group width
+ * (glyph box + gap + text).  Shared by the width hook and draw().
+ */
+static int measure(char *pct, size_t n)
+{
+    query();
+    if (audio.volume < 0)
+        snprintf(pct, n, "n/a");
+    else if (audio.muted)
+        snprintf(pct, n, "muted");
+    else
+        snprintf(pct, n, "%d%%", audio.volume);
+    return 14 + 6 + text_width(font_get(FONT_PANEL), pct);
+}
+
+int applet_audio_width(void)
+{
+    if (!cfg_bool("applets.audio", DEFAULT_CONFIG_APPLETS_AUDIO))
+        return 0;                             /* hidden by config */
+    if (probe_backend() == AUDIO_BACKEND_NONE)
+        return 0;                             /* no helper on this machine */
+    char pct[24];
+    return measure(pct, sizeof pct);
+}
+
+/*
+ * applet_audio_draw() — glyph + volume percent at the incoming cursor.
+ * Unknown state renders "n/a" and keeps the applet silent rather than
+ * showing a wrong number.
  */
 int applet_audio_draw(Window w, int x)
 {
     if (!cfg_bool("applets.audio", DEFAULT_CONFIG_APPLETS_AUDIO))
-        return x;                        /* hidden by config */
-
-    query();
+        return x;                            /* hidden by config */
     if (probe_backend() == AUDIO_BACKEND_NONE)
-        return x;                        /* no helper on this machine */
+        return x;                            /* no helper on this machine */
+
+    char pct[24];
+    int width = measure(pct, sizeof pct);
 
     XftFont *f = font_get(FONT_PANEL);
     int H = panel_height();
+    int y = (H - 13) / 2;                    /* glyph vertical centering */
 
-    char pct[24];
-    if (audio.volume < 0)
-        snprintf(pct, sizeof pct, "n/a");
-    else if (audio.muted)
-        snprintf(pct, sizeof pct, "muted");
-    else
-        snprintf(pct, sizeof pct, "%d%%", audio.volume);
-
-    int gw = 14;                          /* glyph box */
-    int tw = text_width(f, pct);
-    int width = gw + 6 + tw;
-    int right = sw - 270;                /* group anchor, see header */
-    int sx = right - width;
-    int y = (H - 13) / 2;                /* glyph vertical centering  */
-
-    draw_glyph(w, sx, y, audio.muted);
-    draw_text(w, f, sx + gw + 6, H / 2 + 4, pct,
+    draw_glyph(w, x, y, audio.muted);
+    draw_text(w, f, x + 14 + 6, H / 2 + 4, pct,
               audio.muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT));
 
-    s_hit_x = sx - 6;
+    s_hit_x = x - 6;
     s_hit_w = width + 12;
-    return x;                            /* places itself */
+    return x + width;
 }
 
 bool applet_audio_hit(int px)

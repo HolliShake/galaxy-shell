@@ -137,15 +137,12 @@ static void scan_links(void)
 }
 
 /*
- * applet_netstatus_draw() — paint the three chips right-aligned at the
- * fixed anchor sw - 360.  Up links: filled aqua chip with BG-colored
- * label; down links: outlined chip with a dim label.
+ * measure() — refresh the link snapshot (time-gated) and compute the
+ * three chips' widths plus the group total.  Shared by the width hook
+ * and draw() so measurement and painting always agree.
  */
-int applet_netstatus_draw(Window w, int x)
+static int measure(int chip_w[3])
 {
-    if (!cfg_bool("applets.netstatus", DEFAULT_CONFIG_APPLETS_NETSTATUS))
-        return x;                        /* hidden by config */
-
     unsigned long now = now_ms();
     if (!net.taken_ms || now - net.taken_ms >= 1000) {
         scan_links();
@@ -153,21 +150,44 @@ int applet_netstatus_draw(Window w, int x)
     }
 
     static const char *labels[3] = { "LAN", "WIFI", "BT" };
+    XftFont *f = font_get(FONT_PANEL_BOLD);
+    int total = 0;
+    for (int i = 0; i < 3; i++) {
+        chip_w[i] = 12 + text_width(f, labels[i]);
+        total += chip_w[i];
+    }
+    return total + 2 * 6;                    /* two 6 px chip gaps */
+}
+
+int applet_netstatus_width(void)
+{
+    if (!cfg_bool("applets.netstatus", DEFAULT_CONFIG_APPLETS_NETSTATUS))
+        return 0;                             /* hidden by config */
+    int chip_w[3];
+    return measure(chip_w);
+}
+
+/*
+ * applet_netstatus_draw() — paint the three chips at the incoming
+ * cursor.  Up links: filled aqua chip with BG-colored label; down
+ * links: outlined chip with a dim label.
+ */
+int applet_netstatus_draw(Window w, int x)
+{
+    if (!cfg_bool("applets.netstatus", DEFAULT_CONFIG_APPLETS_NETSTATUS))
+        return x;                            /* hidden by config */
+
+    static const char *labels[3] = { "LAN", "WIFI", "BT" };
     bool on[3] = { net.lan_up, net.wifi_up, net.bt_on };
+
+    int chip_w[3];
+    int width = measure(chip_w);
 
     XftFont *f = font_get(FONT_PANEL_BOLD);
     int H = panel_height();
-    int right = sw - 360;               /* group anchor, see header */
     int gap = 6;
-    int width = 0;
-    int chip_w[3];
-    for (int i = 0; i < 3; i++) {
-        chip_w[i] = 12 + text_width(f, labels[i]);
-        width += chip_w[i];
-    }
-    width += 2 * gap;
+    int sx = x;
 
-    int sx = right - width;
     s_hit_x = sx - 6;
     s_hit_w = width + 12;
 
@@ -185,7 +205,7 @@ int applet_netstatus_draw(Window w, int x)
         }
         sx += chip_w[i] + gap;
     }
-    return x;                            /* places itself */
+    return x + width;
 }
 
 bool applet_netstatus_hit(int px)

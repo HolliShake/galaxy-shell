@@ -8,7 +8,7 @@
  */
 #include "applets.h"
 
-/* Hit rectangle of every pill, in panel-local x coordinates.  Refreshed
+/* Hit rectangle of every pill, in window-local x coordinates.  Refreshed
  * by every draw so clicks always match what is on screen. */
 static int s_pill_x[GALAXY_WS_COUNT];
 static int s_pill_w[GALAXY_WS_COUNT];
@@ -18,51 +18,73 @@ static int s_pill_w[GALAXY_WS_COUNT];
 static int s_hit_ws = -1;
 
 /*
+ * pill_widths() — measure every pill (the active one fits its label,
+ * inactive ones stay circular) and return the group's total width
+ * including the 6 px gaps between pills.  Shared by the width hook and
+ * draw() so measurement and painting can never disagree.
+ */
+static int pill_widths(int pw[])
+{
+    XftFont *f = font_get(FONT_PANEL_BOLD);
+    int total = 0;
+    for (int i = 0; i < GALAXY_WS_COUNT; i++) {
+        pw[i] = (i == ws_current) ? 20 + text_width(f, ws_names[i]) : 24;
+        total += pw[i];
+    }
+    return total + 6 * (GALAXY_WS_COUNT - 1);
+}
+
+int applet_pills_width(void)
+{
+    int pw[GALAXY_WS_COUNT];
+    return pill_widths(pw);
+}
+
+/*
  * applet_pills_draw() — paint one pill per workspace, left to right
  * starting at the incoming cursor <x>.
  *
  * The active pill is a filled Material selection chip with its label;
- * inactive pills are outlined number chips.
- * The loop stores each pill's hit rectangle and advances the cursor by
- * pill width + 8 px gap.  Returns the cursor after the last pill
- * (including its trailing gap — the same convention the original
- * monolithic panel used).
+ * inactive pills are outlined number chips.  The loop stores each
+ * pill's hit rectangle and advances the cursor by pill width + 6 px
+ * gap; the returned cursor has no trailing gap.
  */
 int applet_pills_draw(Window w, int x)
 {
     int H = panel_height();                  /* panel height, for centering */
+    int pw[GALAXY_WS_COUNT];
+    (void)pill_widths(pw);                   /* widths match the measure */
 
     for (int i = 0; i < GALAXY_WS_COUNT; i++) {
-        bool active = (i == ws_current);     /* is this the visible workspace? */
+        bool active = (i == ws_current);     /* the visible workspace?  */
         XftFont *f = font_get(FONT_PANEL_BOLD);
 
-        /* active pills fit their label; inactive remain circular */
         int ph = 24;
-        int pw = active ? 20 + text_width(f, ws_names[i]) : ph;
+        int width = pw[i];
         int py = (H - ph) / 2;               /* vertically centered */
         int radius = ph / 2;
 
         if (active) {
             /* Material selected chip: primaryContainer, no extra outline */
             win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
-                        x, py, pw, ph, radius);
-            draw_text(w, f, x + pw / 2 - text_width(f, ws_names[i]) / 2,
+                        x, py, width, ph, radius);
+            draw_text(w, f, x + width / 2 - text_width(f, ws_names[i]) / 2,
                       py + ph / 2 + 4, ws_names[i], pal(PAL_ON_PRIMARY));
         } else {
             /* Material outlined chips keep the panel surface visible */
             win_rounded(w, rc8(0, 0, 0, 0), pal_alpha(PAL_FRAME, 0x90),
-                        x, py, pw, ph, radius);
+                        x, py, width, ph, radius);
             char num[2] = { (char)('1' + i), 0 };
-            draw_text(w, f, x + pw / 2 - text_width(f, num) / 2,
+            draw_text(w, f, x + width / 2 - text_width(f, num) / 2,
                       py + ph / 2 + 4, num, pal(PAL_TEXT_DIM));
         }
 
         /* record the hit rectangle and advance to the next pill */
         s_pill_x[i] = x;
-        s_pill_w[i] = pw;
-        x += pw + 6;                         /* 6 px chip gap */
+        s_pill_w[i] = width;
+        x += width + 6;                      /* 6 px chip gap */
     }
-    return x;
+    return x - 6;                            /* no trailing gap */
 }
 
 /*

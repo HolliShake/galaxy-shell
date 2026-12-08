@@ -6,8 +6,9 @@ worse, re-break) something that exists.  Everything listed here is
 **verified by `make test`** unless marked otherwise.  Update this file
 whenever a feature lands.
 
-Last verified: 2026-12-08 — `make test` green (4 assertions), `make asan`
-green (zero leaks, zero UB), build clean under `-Wall -Wextra`.
+Last verified: 2026-12-08 — `make test` green (7 assertions incl. the
+narrow-screen overflow run), `make asan` green (zero leaks, zero UB),
+build clean under `-Wall -Wextra`.
 
 ## Window management (Window/)
 - [x] Reparenting WM: frames, decorations, ICCCM (WM_DELETE,
@@ -36,14 +37,35 @@ green (zero leaks, zero UB), build clean under `-Wall -Wextra`.
       handler queues the id; the main loop unmanages the ghost)
 
 ## Panel & applets (Panel/, Applets/)
+- [x] **Three-segment layout engine** (added 2026-12-08): left / center /
+      right segments packed into non-overlapping boxes (SEG_GAP 24 px);
+      measure-then-place — every applet has a width() hook, layout
+      assigns exact positions, so segments can never collide (the old
+      hardcoded sw-430/360/270/170 anchors are gone)
+- [x] **Overflow popover** (Panel/popover.c): when the bar does not fit,
+      the title truncates → hides, then the innermost applets of the
+      wider side move into a system-tray-style glass strip that slides
+      out below the bar; menu-style pointer grab dismisses on outside
+      click; applets inside stay fully interactive (click + wheel).
+      ButtonRelease is ignored — the release of the opening click
+      arrives above the strip and would instantly dismiss it
+- [x] **Smooth animation**: applet x positions glide to layout targets
+      (anim_exp_approach τ=110 ms, driven by panel_tick in the main
+      loop); the popover slides out from behind the raised panel
+      (τ=90 ms); the tray host window glides with its slot
+- [x] The tray is pinned (never overflows) and capped at 200 px;
+      icon dock/undock re-triggers panel_update via tray_relayout
+      (tray_layout itself never calls panel_update — no recursion)
+- [x] Chevron chip is the only solid PRIMARY (orange) chip on the bar
+      — the affordance AND what the smoke test scans for
 - [x] Top panel (height configurable 28..56, live), click/wheel routing
 - [x] Applets: logo/launcher, workspace pills, title, **sysmon (CPU +
       RAM from /proc)**, **netstatus (LAN/WIFI/BT from sysfs+rfkill)**,
       **audio (pactl→amixer auto-detect, click=mute, wheel=volume)**,
       **battery (sysfs uevent)**, XEmbed tray, clock (configurable
       strftime formats, 12/24 h)
-- [x] Each status applet hides via its `[applets]` key; each opens a
-      detail OSD bubble on click
+- [x] Each status applet hides via its `[applets]` key (width() reports
+      0); each opens a detail OSD bubble on click
 
 ## Taskbar (Taskbar/)
 - [x] Floating intellihide dock: hover magnification (eased), running
@@ -98,9 +120,10 @@ green (zero leaks, zero UB), build clean under `-Wall -Wextra`.
 ## Infrastructure
 - [x] One process, one X connection, one event loop; select() watches
       the X socket + syspoll pipes
-- [x] `make` / `make test` (Xvfb smoke, 10 screenshots, 4 assertions) /
-      `make asan` (ASan+UBSan+LSan, clean) / `make install` (freedesktop
-      layout: xsessions + applications + xdg config)
+- [x] `make` / `make test` (Xvfb smoke at 1280×800 + 640×480 narrow run,
+      13 screenshots, 7 assertions) / `make asan` (ASan+UBSan+LSan,
+      clean) / `make install` (freedesktop layout: xsessions +
+      applications + xdg config)
 - [x] Tools: xshot (PPM), galaxy-test (remote control + test clients),
       galaxy-settings (`_GALAXY_COMMAND` opener + WM diagnostics)
 - [x] freedesktop.org compliance: EWMH, ICCCM, XEmbed tray, Icon Theme

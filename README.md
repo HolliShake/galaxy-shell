@@ -119,8 +119,21 @@ factory values.
 - **macOS-inspired floating dock**: centered icons, launcher button, running
   indicators, eased hover magnification, intellihide, click to focus /
   minimize / restore, automatic height.
-- **Top panel and applets**: workspace switcher, launcher button, window
-  title, and a right-hand status group —
+- **Top panel — three segments, no collisions**: the bar is laid out as
+  left (launcher button, workspace pills), center (focused-window title)
+  and right (status group) segments, each packed into its own box with a
+  guaranteed gap between boxes.  The layout engine measures every applet
+  first and then assigns positions, so segments can never overlap no
+  matter how wide the content grows.  When the three boxes do not fit the
+  screen the title truncates, then hides, and finally the innermost
+  applets of the wider side collapse into a **system-tray-style overflow
+  popover** — a glass strip that slides out below the bar with eased
+  (frame-rate independent) animation, fully interactive (clicks and the
+  audio applet's wheel), dismissed by clicking anywhere outside.  The
+  XEmbed tray itself is pinned to the bar and capped at 200 px, like a
+  real tray.  Applet positions glide to their new places whenever the
+  content changes (tray icon docks, pill widens, applet hidden in
+  Settings) instead of snapping. Status applets:
   **sysmon** (CPU/RAM from /proc, click for details),
   **netstatus** (LAN/WIFI/Bluetooth chips from sysfs and rfkill, click for
   a per-link summary),
@@ -187,13 +200,18 @@ switch, launcher, filtered launcher, a **real external app** (a Tk window
 launched through the launcher's "Run:" row, verified to be managed *and*
 decorated), OSD bubbles, the taskbar with icon buttons, the minimize genie
 caught mid-warp, the **Settings GUI opened by the standalone
-galaxy-settings tool**, and the software fallback.  Four steps are asserted:
+galaxy-settings tool**, and the software fallback — plus a narrow-screen
+(640 px) run for the three-segment layout: the overflow chevron must
+really paint, its popover must open below the bar and toggle closed
+again.  Seven steps are asserted:
 `_NET_CLIENT_LIST` must grow from 3 to 4 clients after launch and shrink
 back after Super+Q (external apps open, get managed and close cleanly), the
 genie step must leave exactly one window iconic while all three stay
 managed, the settings frame must differ substantially from the frame
-before it (the dialog really paints), and the whole run must survive
-querying a dead window.
+before it (the dialog really paints), the narrow-screen chevron must be
+found by a color scan, its popover must change the pixels below the bar,
+the toggle must close it again, and the whole run must survive querying
+a dead window.
 
 `make asan` rebuilds everything from scratch with `-fsanitize=address,
 undefined -fno-omit-frame-pointer` and reruns the same suite underneath;

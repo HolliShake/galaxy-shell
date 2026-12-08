@@ -160,6 +160,7 @@ int main(int argc, char **argv)
                 if (!XGetWindowAttributes(d, children[i], &wa))
                     continue;
                 if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
                         wa.width >= wa.screen->width - 2 &&
                         ((at_top && wa.y == 0) ||
                          (!at_top && wa.y > H / 2))) {

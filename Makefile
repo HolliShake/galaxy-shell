@@ -36,6 +36,7 @@ GALAXY_SRC  := main.c \
              Window/tiling.c \
              Window/ewmh.c \
              Panel/panel.c \
+             Panel/popover.c \
              Taskbar/taskbar.c \
              Applets/applets.c \
              Applets/logo.c \

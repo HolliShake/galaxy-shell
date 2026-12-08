@@ -1,7 +1,7 @@
 /*
  * clock.c — the date + clock applet (Applets/).
  *
- * Right-aligned at the panel's right edge: the date (weekday and
+ * The rightmost element of the panel: the date (weekday and
  * day-of-month by default) in the dim body font, then the time in the
  * mono display font.  Both strings are strftime formats from
  * galaxy.conf ([clock] date_format / time_format — the Settings GUI's
@@ -11,52 +11,62 @@
  */
 #include "applets.h"
 
-/* Hit rectangle in panel-local x coordinates; refreshed by every draw. */
+/* Hit rectangle in window-local x coordinates; refreshed by every draw. */
 static int s_hit_x, s_hit_w;
 
 /*
- * applet_clock_draw() — render "<weekday> <day>" and "HH:MM".
- *
- * Right-aligned: positions are computed backwards from the right panel
- * margin (14 px).  The incoming cursor is ignored (the tray owns the
- * left side of this region) and returned unchanged.  The hit rectangle
- * covers both the date and the clock, and is remembered for clicks.
+ * measure() — build both strings and compute the group width
+ * (date + 10 px gap + clock).  Shared by the width hook and draw().
+ */
+static int measure(char *date, size_t date_n, char *clock_s, size_t clock_n)
+{
+    time_t t = time(nullptr);
+    struct tm tmv;
+    localtime_r(&t, &tmv);
+    strftime(date, date_n,
+             cfg_str("clock.date_format", DEFAULT_CONFIG_CLOCK_DATE_FORMAT),
+             &tmv);                              /* e.g. "Mon 07"      */
+    strftime(clock_s, clock_n,
+             cfg_str("clock.time_format", DEFAULT_CONFIG_CLOCK_TIME_FORMAT),
+             &tmv);                              /* e.g. "20:15"       */
+
+    int dw = text_width(font_get(FONT_PANEL), date) + 10;
+    int cw = text_width(font_get(FONT_CLOCK), clock_s);
+    return dw + cw;
+}
+
+int applet_clock_width(void)
+{
+    char date[64], clock_s[64];
+    return measure(date, sizeof date, clock_s, sizeof clock_s);
+}
+
+/*
+ * applet_clock_draw() — render "<weekday> <day>" and "HH:MM" at the
+ * incoming cursor: date first (dim), then the clock (bright).  The
+ * hit rectangle covers both and is remembered for clicks.
  */
 int applet_clock_draw(Window w, int x)
 {
     int H = panel_height();                  /* panel height, for centering */
 
-    /* current local time — read fresh so the panel can tick every second */
-    time_t t = time(nullptr);
-    struct tm tmv;
-    localtime_r(&t, &tmv);
-    char date[64], clock[64];
-    strftime(date, sizeof date,
-             cfg_str("clock.date_format", DEFAULT_CONFIG_CLOCK_DATE_FORMAT),
-             &tmv);                              /* e.g. "Mon 07"      */
-    strftime(clock, sizeof clock,
-             cfg_str("clock.time_format", DEFAULT_CONFIG_CLOCK_TIME_FORMAT),
-             &tmv);                              /* e.g. "20:15"       */
+    char date[64], clock_s[64];
+    (void)measure(date, sizeof date, clock_s, sizeof clock_s);
 
-    /* measure both parts so the group can be right-aligned exactly */
-    XftFont *fc = font_get(FONT_CLOCK);          /* mono clock font   */
-    XftFont *fd = font_get(FONT_PANEL);           /* body date font    */
-    int cw = text_width(fc, clock);              /* clock width       */
-    int dw = text_width(fd, date) + 10;           /* date width + gap  */
+    int dw = text_width(font_get(FONT_PANEL), date) + 10;
 
-    /* hit rectangle spans date + gap + clock, ending 14 px from the edge */
-    s_hit_x = sw - 14 - cw - 10 - dw;
-    s_hit_w = cw + 10 + dw;
+    s_hit_x = x - 4;
+    s_hit_w = dw + text_width(font_get(FONT_CLOCK), clock_s) + 8;
 
-    /* date first (dim), then the clock (bright) to its right */
-    draw_text(w, fd, s_hit_x, H / 2 + 4, date, pal(PAL_TEXT_DIM));
-    draw_text(w, fc, s_hit_x + dw, H / 2 + 5, clock, pal(PAL_TEXT));
-    return x;                                /* consumes no left-side space */
+    draw_text(w, font_get(FONT_PANEL), x, H / 2 + 4, date, pal(PAL_TEXT_DIM));
+    draw_text(w, font_get(FONT_CLOCK), x + dw, H / 2 + 5, clock_s,
+              pal(PAL_TEXT));
+    return s_hit_x + s_hit_w - 4;
 }
 
 /*
  * applet_clock_hit() — did the click land on the date/clock group?
- * px is the panel-local x coordinate of the press.
+ * px is the window-local x coordinate of the press.
  */
 bool applet_clock_hit(int px)
 {
