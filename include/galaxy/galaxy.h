@@ -370,6 +370,7 @@ void frame_pointer_hover(Client *c, int x, int y);
 void frame_pointer_press(Client *c, XButtonEvent *b);
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root);
 void frame_pointer_motion(XMotionEvent *m);
+void frame_cancel_drag(Client *c);
 void frame_pointer_release(void);
 bool frame_dragging(void);
 

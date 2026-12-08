@@ -3,7 +3,7 @@
  *
  * One pill per workspace (GALAXY_WS_COUNT of them).  The pill of the
  * workspace you are on is wide and carries the workspace name; the
- * others are compact circles showing just their number.  Clicking a
+ * others are compact rounded-square chips showing just their number. Clicking a
  * pill switches to that workspace (with the usual workspace OSD).
  */
 #include "applets.h"
@@ -19,7 +19,7 @@ static int s_hit_ws = -1;
 
 /*
  * pill_widths() — measure every pill (the active one fits its label,
- * inactive ones stay circular) and return the group's total width
+ * inactive ones stay square) and return the group's total width
  * including the 6 px gaps between pills.  Shared by the width hook and
  * draw() so measurement and painting can never disagree.
  */
@@ -28,7 +28,9 @@ static int pill_widths(int pw[])
     XftFont *f = font_get(FONT_PANEL_BOLD);
     int total = 0;
     for (int i = 0; i < GALAXY_WS_COUNT; i++) {
-        pw[i] = (i == ws_current) ? 20 + text_width(f, ws_names[i]) : 24;
+        pw[i] = (i == ws_current) ? 20 + text_width(f, ws_names[i]) : 28;
+        if (pw[i] < 28)
+            pw[i] = 28;
         total += pw[i];
     }
     return total + 6 * (GALAXY_WS_COUNT - 1);
@@ -59,10 +61,10 @@ int applet_pills_draw(Window w, int x)
         bool active = (i == ws_current);     /* the visible workspace?  */
         XftFont *f = font_get(FONT_PANEL_BOLD);
 
-        int ph = 24;
+        int ph = 28;
         int width = pw[i];
         int py = (H - ph) / 2;               /* vertically centered */
-        int radius = ph / 2;
+        int radius = ph / 4;
 
         if (active) {
             /* Material selected chip: primaryContainer, no extra outline */

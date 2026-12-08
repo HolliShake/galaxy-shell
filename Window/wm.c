@@ -416,6 +416,7 @@ void wm_manage(Window w)
  */
 void wm_unmanage(Client *c, bool destroyed)
 {
+    frame_cancel_drag(c);
     if (g_focused == c)
         g_focused = nullptr;
     client_unlink(c);

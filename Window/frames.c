@@ -262,6 +262,7 @@ void frame_show(Client *c)
  */
 void frame_hide(Client *c)
 {
+    frame_cancel_drag(c);
     c->hidden = true;
     c->hovered_control = -1;
     XUnmapWindow(dpy, c->win);
@@ -518,6 +519,18 @@ static Cursor cursor_for(int edge)
  */
 static void drag_begin(Client *c, int mode, int edge, int px, int py)
 {
+    int status = XGrabPointer(dpy, root, False,
+                              ButtonPressMask | ButtonReleaseMask |
+                              PointerMotionMask,
+                              GrabModeAsync, GrabModeAsync, None,
+                              mode == DRAG_MOVE ? XCreateFontCursor(dpy, XC_fleur)
+                                                : cursor_for(edge),
+                              CurrentTime);
+    if (status != GrabSuccess) {
+        fprintf(stderr, GALAXY_NAME ": pointer grab for window drag failed "
+                "(status %d)\n", status);
+        return;
+    }
     drag.c = c;
     drag.mode = mode;
     drag.edge = edge;
@@ -525,12 +538,6 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
     drag.py = py;
     drag.ox = c->x; drag.oy = c->y;
     drag.ow = c->w; drag.oh = c->h;
-    XGrabPointer(dpy, root, False,
-                 ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-                 GrabModeAsync, GrabModeAsync, None,
-                 mode == DRAG_MOVE ? XCreateFontCursor(dpy, XC_fleur)
-                                    : cursor_for(edge),
-                 CurrentTime);
 }
 
 /*
@@ -681,11 +688,17 @@ void frame_pointer_motion(XMotionEvent *m)
  * frame_pointer_release() — the drag ends: release the pointer grab
  * and clear the drag state.
  */
-void frame_pointer_release(void)
+void frame_cancel_drag(Client *c)
 {
-    if (!drag.c)
+    if (!drag.c || (c && drag.c != c))
         return;
     XUngrabPointer(dpy, CurrentTime);
     drag.c = nullptr;
     drag.mode = DRAG_NONE;
+    drag.edge = 0;
+}
+
+void frame_pointer_release(void)
+{
+    frame_cancel_drag(nullptr);
 }
