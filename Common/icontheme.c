@@ -20,6 +20,10 @@
 #include <ctype.h>
 #include <dlfcn.h>      /* runtime zlib loading, no build dependency */
 
+#ifndef GALAXY_DATA_DIR
+#define GALAXY_DATA_DIR "/usr/local/share"
+#endif
+
 /* Runtime zlib (only the three inflate entry points are needed). */
 #ifdef __has_include
 #  if __has_include(<zlib.h>)
@@ -797,7 +801,10 @@ static const char *icon_find(const char *name, int size)
 void icons_init(void)
 {
     /* theme + size come from galaxy.conf ([icons] theme =, size =) */
-    const char *t = cfg_str("icons.theme", DEFAULT_CONFIG_ICONS_THEME);
+    const char *session = getenv("GALAXY_SESSION");
+    const char *t = session && strcmp(session, "1") == 0
+                    ? "Gruvbox-Dark"
+                    : cfg_str("icons.theme", DEFAULT_CONFIG_ICONS_THEME);
     snprintf(icon_theme, sizeof icon_theme, "%s", t);
     icon_cfg_size = cfg_int("icons.size", DEFAULT_CONFIG_ICONS_SIZE, 16, 48);
 
@@ -812,6 +819,9 @@ void icons_init(void)
     else if (home && n_search_paths < 8)
         snprintf(search_paths[n_search_paths++], 1024,
                  "%s/.local/share/icons", home);
+    if (n_search_paths < 8)
+        snprintf(search_paths[n_search_paths++], 1024,
+                 "%s/icons", GALAXY_DATA_DIR);
     const char *dd = getenv("XDG_DATA_DIRS");     /* 3. XDG_DATA_DIRS */
     if (!dd || !*dd)
         dd = "/usr/local/share:/usr/share";

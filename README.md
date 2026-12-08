@@ -49,17 +49,19 @@ dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 ```sh
 make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
 ./galaxy        # run (set DISPLAY first)
-make install    # optional: /usr/local layout with xsessions, cursor and GTK themes
+make install    # optional: /usr/local layout with session, icon, cursor and GTK themes
 ```
 
-`make install` also installs the bundled Gruvbox cursor themes. GalaxyShell
-selects **Gruvbox-Charcoal** for the session and passes that choice on to
-applications launched from it. After cloning, initialize the cursor
-submodules with `git submodule update --init`.
-The bundled **Gruvbox-Orange-Dark** GTK theme is installed alongside it and
-forced for GTK applications launched by GalaxyShell. At session startup,
-GalaxyShell also links its GTK4 CSS/assets into the current user's
-`$XDG_CONFIG_HOME/gtk-4.0` (or `~/.config/gtk-4.0`) for libadwaita apps.
+`make install` also installs the bundled **Gruvbox-Dark** icon theme and
+Gruvbox cursor themes. The `galaxy-session` entry selects the bundled
+**Gruvbox-Orange-Dark** GTK theme, **Gruvbox-Dark** icons, and
+**Gruvbox-Charcoal** cursor for the current user, using the active
+`xfconf-query` or `gsettings` service when available and GTK settings files
+as a fallback. Applications launched by GalaxyShell inherit its GTK and
+cursor theme environment. At session startup, GalaxyShell also links its
+GTK4 CSS/assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
+`~/.config/gtk-4.0`) for libadwaita apps. Initialize both bundled submodules
+with `git submodule update --init`.
 
 ## Run
 
@@ -89,7 +91,7 @@ factory values.
 | `[panel] height` | `36` | top panel height, 28..56 px |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
-| `[wallpaper] mode` / `color` | `nebula` / `#28323f` | backdrop: `nebula`, `gradient` or `solid` + its flat color |
+| `[wallpaper] mode` / `color` | `tech` / `#28323f` | backdrop: animated `tech`, `nebula`, `gradient` or `solid` + its flat color |
 | `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
@@ -131,8 +133,11 @@ factory values.
   window map, ghost fade-outs on unmap (a pixel snapshot of the vanishing
   window), soft shadows, frosted blur, rounded antialiased corners, and an
   optional repaint-rate cap.
-- **Animated galaxy wallpaper**: a procedural nebula (or a plain gradient /
-  solid color), two drifting aurora curtains, a twinkling starfield of up
+- **Animated galaxy wallpaper**: the default Gruvbox technical line-art
+  wallpaper with rotating gears, moving packets along commit/branch paths,
+  breathing status lights and blinking terminal cursors, or a procedural
+  nebula / plain gradient / solid color.
+  The galaxy mode adds two drifting aurora curtains, a twinkling starfield of up
   to 400 stars, and shooting stars that streak by every few seconds — all
   refresh-rate-paced and live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running

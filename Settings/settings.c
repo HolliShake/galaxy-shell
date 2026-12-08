@@ -57,8 +57,12 @@ typedef struct {
 } SettingRow;
 
 /* choice label/value tables */
-static const char *const c_wp_labels[]    = { "Nebula", "Gradient", "Solid" };
-static const char *const c_wp_values[]    = { "nebula", "gradient", "solid" };
+static const char *const c_wp_labels[]    = {
+    "Tech", "Nebula", "Gradient", "Solid"
+};
+static const char *const c_wp_values[]    = {
+    "tech", "nebula", "gradient", "solid"
+};
 static const char *const c_clock_labels[] = { "24 h", "12 h" };
 static const char *const c_clock_values[] = { "%H:%M", "%l:%M %p" };
 static const char *const c_title_labels[] = { "Top", "Left" };
@@ -102,7 +106,7 @@ static const SettingRow s_rows[] = {
     /* Wallpaper */
     { .kind = SET_CHOICE,  .label = "Backdrop", .key = "wallpaper.mode",
       .labels = c_wp_labels, .values = c_wp_values,
-      .n_choices = 3, .on_change = hook_wallpaper },
+      .n_choices = 4, .on_change = hook_wallpaper },
     { .kind = SET_TOGGLE,  .label = "Aurora curtains", .key = "wallpaper.aurora",
       .def_bool = true, .on_change = hook_wallpaper },
     { .kind = SET_STEPPER, .label = "Twinkling stars", .key = "wallpaper.stars",

@@ -4,6 +4,7 @@
  * animated layers painted every frame with XRender.
  *
  * [wallpaper] mode picks the static base:
+ *   tech     supplied Gruvbox technical line-art wallpaper
  *   nebula   the full galaxy (deep-space gradient + nebula clouds +
  *            milky-way band + baked star glows) — the default
  *   gradient just the deep-space gradient, for very slow machines
@@ -21,6 +22,7 @@
  */
 #include "galaxy/galaxy.h"
 #include <ctype.h>
+#include <cairo/cairo.h>
 
 /*
  * Star — one twinkling star of the live starfield.  Brightness swings
@@ -89,8 +91,9 @@ static int wallpaper_mode(void)
     static unsigned gen = 0;
     if (mode < 0 || gen != config_generation()) {
         const char *m = cfg_str("wallpaper.mode", DEFAULT_CONFIG_WALLPAPER_MODE);
-        mode = strcmp(m, "gradient") == 0 ? 1 :
-               strcmp(m, "solid")   == 0 ? 2 : 0;
+        mode = strcmp(m, "tech") == 0 ? 3 :
+               strcmp(m, "gradient") == 0 ? 1 :
+               strcmp(m, "solid") == 0 ? 2 : 0;
         gen = config_generation();
     }
     return mode;
@@ -214,8 +217,45 @@ static void base_pixel(double tx, double ty, int mode,
  * (w × h pixels).  In nebula mode a handful of bright stars with
  * baked-in glow are sprinkled over it afterwards.
  */
-static void gen_base(int w, int h, int mode)
+static void gen_base(int w, int h, int mode, double animation_time)
 {
+    if (mode == 3) {
+        cairo_surface_t *source = tech_wallpaper_render(animation_time);
+        cairo_surface_t *target =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+        cairo_t *cr = cairo_create(target);
+        if (source &&
+                cairo_surface_status(source) == CAIRO_STATUS_SUCCESS) {
+            int source_w = cairo_image_surface_get_width(source);
+            int source_h = cairo_image_surface_get_height(source);
+            double sx = (double)w / source_w;
+            double sy = (double)h / source_h;
+            double scale = fmax(sx, sy);
+            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+            cairo_translate(cr, (w - source_w * scale) / 2.0,
+                            (h - source_h * scale) / 2.0);
+            cairo_scale(cr, scale, scale);
+            cairo_set_source_surface(cr, source, 0, 0);
+            cairo_paint(cr);
+        } else {
+            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+            cairo_set_source_rgb(cr, 0x1d / 255.0, 0x20 / 255.0,
+                                 0x21 / 255.0);
+            cairo_paint(cr);
+        }
+        cairo_destroy(cr);
+        cairo_surface_destroy(source);
+        cairo_surface_flush(target);
+        neb = xmalloc((size_t)w * h * 4);
+        unsigned char *pixels = cairo_image_surface_get_data(target);
+        int stride = cairo_image_surface_get_stride(target);
+        for (int y = 0; y < h; y++)
+            memcpy(neb + (size_t)y * w * 4,
+                   pixels + (size_t)y * stride, (size_t)w * 4);
+        cairo_surface_destroy(target);
+        return;
+    }
+
     neb = xmalloc((size_t)w * h * 4);          /* BGRA, 4 bytes/px */
     for (int y = 0; y < h; y++) {              /* every scanline */
         double ty = (double)y / (h - 1);       /* 0..1 top→bottom */
@@ -377,7 +417,7 @@ static void build_static(void)
     neb_h = sh;
 
     int mode = wallpaper_mode();
-    gen_base(neb_w, neb_h, mode);
+    gen_base(neb_w, neb_h, mode, 0.0);
     roll_starfield();
 
     if (g_composite)
@@ -544,9 +584,30 @@ static void draw_shooters(Picture onto, double t)
  */
 void wallpaper_paint(Picture onto, double t)
 {
+    static double tech_last_frame = -1.0;
+    if (wallpaper_mode() == 3 &&
+            (tech_last_frame < 0.0 || t - tech_last_frame >= 1.0 / 30.0)) {
+        tech_last_frame = t;
+        if (neb_pic)
+            XRenderFreePicture(dpy, neb_pic);
+        if (neb_pix)
+            XFreePixmap(dpy, neb_pix);
+        neb_pic = None;
+        neb_pix = None;
+        free(neb);
+        neb = nullptr;
+        gen_base(sw, sh, 3, fmod(t / 8.0, 1.0));
+        if (neb)
+            upload(32, g_argb_visual, &neb_pix, &neb_pic);
+    }
+
     if (neb_pic) {                            /* static base */
         XRenderComposite(dpy, PictOpSrc, neb_pic, None, onto,
                           0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
+    }
+
+    if (wallpaper_mode() == 3) {
+        return;
     }
 
     if (aurora_enabled()) {
