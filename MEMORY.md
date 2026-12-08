@@ -59,6 +59,7 @@ build clean under `-Wall -Wextra`.
 - [x] Chevron chip is the only solid PRIMARY (orange) chip on the bar
       — the affordance AND what the smoke test scans for
 - [x] Top panel (height configurable 28..56, live), click/wheel routing
+- [x] Pinned session-menu applet: Sleep, confirmed Log out and Shut down
 - [x] Applets: logo/launcher, workspace pills, title, **sysmon (CPU +
       RAM from /proc)**, **audio (pactl→amixer, speaker=mute,
       pasystray tray menu, wheel=volume)**, **battery (sysfs uevent)**, XEmbed tray

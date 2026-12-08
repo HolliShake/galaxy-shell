@@ -24,7 +24,9 @@ typedef struct Osd {
     char   title[96];
     char   body[160];
     bool   clock_popup;
+    uint32_t notification_id;
     unsigned long t_die;               /* expiry time               */
+    bool   has_deadline;
     bool   dying;                      /* fade-out in progress      */
     struct Osd *next;
 } Osd;
@@ -182,7 +184,8 @@ void osd_init(void)
  * all slots are full, then creates, paints and maps the window — the
  * compositor's fade-in does the rest.
  */
-static void push_msg(const char *title, const char *body, bool clock_popup)
+static void push_msg(const char *title, const char *body, bool clock_popup,
+                     uint32_t notification_id, int expire_timeout_ms)
 {
     if (clock_popup) {
         for (int i = 0; i < OSD_MAX_MSGS; i++) {
@@ -192,6 +195,7 @@ static void push_msg(const char *title, const char *body, bool clock_popup)
             snprintf(existing->title, sizeof existing->title, "%s", title);
             snprintf(existing->body, sizeof existing->body, "%s", body ? body : "");
             existing->t_die = now_ms() + OSD_LIFE_MS;
+            existing->has_deadline = true;
             existing->dying = false;
             compositor_set_alpha(existing->w, 1.0, true);
             draw_osd(existing);
@@ -204,6 +208,7 @@ static void push_msg(const char *title, const char *body, bool clock_popup)
     snprintf(o->title, sizeof o->title, "%s", title);
     snprintf(o->body, sizeof o->body, "%s", body ? body : "");
     o->clock_popup = clock_popup;
+    o->notification_id = notification_id;
 
     /* measure the text to size the bubble */
     XftFont *ft = font_get(FONT_OSD_TITLE);
@@ -214,7 +219,9 @@ static void push_msg(const char *title, const char *body, bool clock_popup)
     if (o->wd < 240) o->wd = 240;              /* minimum width */
     if (o->wd > sw - 40) o->wd = sw - 40;      /* never off-screen */
     o->ht = o->body[0] ? 64 : 44;               /* one or two lines  */
-    o->t_die = now_ms() + OSD_LIFE_MS;         /* visible lifetime */
+    o->has_deadline = expire_timeout_ms >= 0;
+    o->t_die = now_ms() + (unsigned long)(expire_timeout_ms < 0
+            ? 0 : expire_timeout_ms);
     o->dying = false;
 
     /* stack upward; replace the lowest when full */
@@ -255,7 +262,33 @@ static void push_msg(const char *title, const char *body, bool clock_popup)
  */
 void osd_message(const char *title, const char *body)
 {
-    push_msg(title, body, false);
+    push_msg(title, body, false, 0, (int)OSD_LIFE_MS);
+}
+
+void osd_notification(uint32_t id, const char *title, const char *body,
+                      int expire_timeout_ms)
+{
+    for (int i = 0; i < OSD_MAX_MSGS; i++) {
+        if (msgs[i] && msgs[i]->notification_id == id) {
+            osd_destroy(&msgs[i]);
+            break;
+        }
+    }
+    push_msg(title, body, false, id, expire_timeout_ms);
+}
+
+void osd_notification_close(uint32_t id)
+{
+    for (int i = 0; i < OSD_MAX_MSGS; i++) {
+        Osd *o = msgs[i];
+        if (!o || o->notification_id != id)
+            continue;
+        o->dying = true;
+        o->t_die = now_ms();
+        o->has_deadline = true;
+        compositor_set_alpha(o->w, 0.0, true);
+        return;
+    }
 }
 
 /*
@@ -270,7 +303,7 @@ void osd_clock_popup(void)
     char date[64], time_s[32];
     strftime(date, sizeof date, "%A, %d %B %Y", &tmv);
     strftime(time_s, sizeof time_s, "%H:%M:%S", &tmv);
-    push_msg(date, time_s, true);
+    push_msg(date, time_s, true, 0, (int)OSD_LIFE_MS);
 }
 
 /*
@@ -297,6 +330,7 @@ static void show_pill(const char *title, const char *marker, unsigned life_ms)
     pill->x = sw / 2 - pill->wd / 2;
     pill->y = panel_height() + 48;
     pill->t_die = now_ms() + life_ms;
+    pill->has_deadline = true;
     pill->dying = false;
 
     if (!pill->w) {                             /* first show: create */
@@ -379,7 +413,7 @@ void osd_tick(void)
         Osd *o = msgs[i];
         if (!o)
             continue;
-        if (!o->dying && now > o->t_die) {     /* lifetime over */
+        if (!o->dying && o->has_deadline && now > o->t_die) {
             o->dying = true;
             compositor_set_alpha(o->w, 0.0, true);
         }
@@ -388,7 +422,7 @@ void osd_tick(void)
     }
 
     if (pill) {                                /* same for the pill */
-        if (!pill->dying && now > pill->t_die) {
+        if (!pill->dying && pill->has_deadline && now > pill->t_die) {
             pill->dying = true;
             compositor_set_alpha(pill->w, 0.0, true);
         }

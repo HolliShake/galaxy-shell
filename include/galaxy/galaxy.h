@@ -234,6 +234,13 @@ int  syspoll_fill_fds(fd_set *set);          /* returns max fd, -1 none */
 void syspoll_dispatch(fd_set *set);          /* drain readable pipes    */
 void syspoll_shutdown(void);                 /* abort at shell exit      */
 
+/* Freedesktop Notifications service (Common/notifications.c). */
+void notifications_init(void);
+int  notifications_fill_fds(fd_set *set);
+void notifications_dispatch(fd_set *readable);
+void notifications_tick(void);
+void notifications_shutdown(void);
+
 /* fd_set needs sys/select.h at the user's end: */
 #include <sys/select.h>
 
@@ -294,6 +301,7 @@ struct Client {
     Window   frame;              /* our reparenting frame                  */
     char     name[192];
     int      x, y, w, h;        /* frame geometry on screen                */
+    int      frame_draw_w, frame_draw_h; /* last decorated frame size      */
     int      save_x, save_y, save_w, save_h;      /* pre-maximize geometry   */
     int      min_w, min_h, max_w, max_h;          /* size hints              */
     int      base_w, base_h, inc_w, inc_h;
@@ -426,7 +434,8 @@ void compositor_track_create(Window w, bool override_redirect);
 void compositor_track_map(Window w);
 void compositor_track_unmap(Window w);
 void compositor_track_destroy(Window w);
-void compositor_track_geometry(Window w);    /* size changed: refetch      */
+void compositor_track_geometry(Window w, int width, int height);
+void compositor_track_configure(Window w, int x, int y, int width, int height);
 void compositor_set_alpha(Window w, double target, bool animate);
 void compositor_shutdown(void);
 
@@ -492,6 +501,13 @@ void popover_paint(void);                    /* repaint the strip          */
 void popover_tick(void);                     /* slide animation driver     */
 void popover_panel_changed(void);            /* relayout while open        */
 void popover_shutdown(void);
+
+/* Panel/session_menu.c — session actions dropdown. */
+void session_menu_toggle(int anchor_x, int anchor_w);
+bool session_menu_is_window(Window window);
+void session_menu_button(XButtonEvent *event);
+void session_menu_expose(Window window);
+void session_menu_shutdown(void);
 
 extern Window g_panel_win;
 void tray_init(void);
@@ -565,6 +581,9 @@ void launcher_dialog_rect(int *x, int *y, int *w, int *h);   /* dialog rect */
 
 void osd_init(void);
 void osd_message(const char *title, const char *body);
+void osd_notification(uint32_t id, const char *title, const char *body,
+                      int expire_timeout_ms);
+void osd_notification_close(uint32_t id);
 void osd_desktop(int ws);                    /* workspace switch pill       */
 void osd_alt_tab(const char *title, int idx, int total);
 void osd_alt_tab_clear(void);

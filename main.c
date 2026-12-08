@@ -41,9 +41,18 @@ static void dispatch(XEvent *e)
     switch (e->type) {
     case CreateNotify:
         if (e->xcreatewindow.parent == root &&
-                !wm_find_client(e->xcreatewindow.window))
+                !wm_find_client(e->xcreatewindow.window)) {
             compositor_track_create(e->xcreatewindow.window,
                                      e->xcreatewindow.override_redirect);
+            compositor_track_configure(e->xcreatewindow.window,
+                    e->xcreatewindow.x, e->xcreatewindow.y,
+                    e->xcreatewindow.width, e->xcreatewindow.height);
+        }
+        break;
+    case ConfigureNotify:
+        compositor_track_configure(e->xconfigure.window,
+                e->xconfigure.x, e->xconfigure.y,
+                e->xconfigure.width, e->xconfigure.height);
         break;
     case MapNotify:
         if (!wm_find_client(e->xmap.window))
@@ -138,6 +147,8 @@ static void shutdown_shell(void)
     free(closing);
     XSync(dpy, False);
     syspoll_shutdown();                      /* abort pending queries */
+    notifications_shutdown();
+    session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
@@ -204,6 +215,7 @@ int main(void)
     taskbar_init();                 /* bottom dock + buttons   */
     launcher_init();                /* .desktop scan + overlay */
     osd_init();                      /* bubbles, created later  */
+    notifications_init();            /* session-bus notification endpoint */
 
     osd_message("Welcome to " GALAXY_NAME,
                 "Super+Space launcher · Super+T tiling · Super+Q close");
@@ -218,8 +230,19 @@ int main(void)
         while (XPending(dpy) && g_running) {
             XEvent e;
             XNextEvent(dpy, &e);
+            if (e.type == MotionNotify) {
+                XEvent next;
+                while (XPending(dpy)) {
+                    XPeekEvent(dpy, &next);
+                    if (next.type != MotionNotify ||
+                            next.xmotion.window != e.xmotion.window)
+                        break;
+                    XNextEvent(dpy, &e);
+                }
+            }
             dispatch(&e);
         }
+        notifications_dispatch(nullptr);
         wm_flush_dead_windows();     /* heal clients that died silently */
         if (!g_running)
             break;                             /* a handler asked us to quit */
@@ -229,11 +252,15 @@ int main(void)
         FD_ZERO(&fds);
         FD_SET(xfd, &fds);
         int maxfd = syspoll_fill_fds(&fds);
+        int notifyfd = notifications_fill_fds(&fds);
+        if (notifyfd > maxfd)
+            maxfd = notifyfd;
         if (xfd > maxfd)
             maxfd = xfd;
 
         unsigned long now = now_ms();
         osd_tick();                            /* expire/fade notifications */
+        notifications_tick();
         taskbar_tick();                        /* intellihide + slide animation */
         panel_tick();                          /* applet glide + popover slide */
 
@@ -258,7 +285,7 @@ int main(void)
             ? frame_interval : 200000ULL;
         if (g_composite) {
             unsigned long long elapsed = now_us() - last_paint_us;
-            wait_us = elapsed < frame_interval ? frame_interval - elapsed : 0;
+            wait_us = elapsed < frame_interval ? frame_interval - elapsed : 1000ULL;
         }
         if (next_second > now) {
             unsigned long long clock_wait =
@@ -275,8 +302,10 @@ int main(void)
         if (select(maxfd + 1, &fds, nullptr, nullptr, &tv) < 0 &&
                 errno != EINTR)
             perror(GALAXY_NAME ": select");
-        else if (g_running)
+        if (g_running) {
             syspoll_dispatch(&fds);            /* poll outputs arrived */
+            notifications_dispatch(&fds);
+        }
     }
 
     shutdown_shell();

@@ -27,10 +27,12 @@
 typedef void   (*FN_RedirectSubwindows)(Display *, Window, int);
 typedef void   (*FN_UnredirectSubwindows)(Display *, Window);
 typedef Pixmap (*FN_NameWindowPixmap)(Display *, Window);
+typedef void   (*FN_SelectCursorInput)(Display *, Window, unsigned long);
 
 static FN_RedirectSubwindows   f_redirect_subwindows;
 static FN_UnredirectSubwindows f_unredirect_subwindows;
 static FN_NameWindowPixmap     f_name_window_pixmap;
+static FN_SelectCursorInput    f_select_cursor_input;
 
 typedef struct {
     short x, y;
@@ -43,6 +45,10 @@ static FN_GetCursorImage f_get_cursor_image;
 static Picture cursor_pic = None;
 static unsigned long cursor_serial;
 static bool cursor_serial_valid;
+static int cursor_event_base = -1;
+static int cursor_x, cursor_y;
+static unsigned short cursor_width, cursor_height, cursor_xhot, cursor_yhot;
+static bool cursor_position_valid;
 
 /* ------------------------------------------------------------------ */
 /* Toplevel bookkeeping (direct children of the root window)            */
@@ -70,6 +76,7 @@ typedef struct Top {
     int      shadow_src_w, shadow_src_h;
     int      rounded_mask_w, rounded_mask_h, rounded_mask_radius;
     int      wd, ht;        /* last-known window size                     */
+    int      x, y;          /* root-relative position                     */
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
     double   alpha, target; /* fade animation: current and goal opacity   */
@@ -91,6 +98,8 @@ static unsigned long long frame_interval_us = 16667;
 static bool refresh_rate_detected;
 static bool clip_picture_warned;
 static bool rounded_mask_warned;
+
+static void cursor_refresh_image(void);
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -486,6 +495,15 @@ int compositor_refresh_rate_hz(void)
 
 void compositor_handle_event(XEvent *e)
 {
+    if (e->type == MotionNotify) {
+        cursor_x = e->xmotion.x_root;
+        cursor_y = e->xmotion.y_root;
+        cursor_position_valid = true;
+    }
+    if (cursor_event_base >= 0 && e->type == cursor_event_base + 1) {
+        cursor_refresh_image();
+        return;
+    }
     if (!randr_available)
         return;
     if (e->type == randr_event_base + RRScreenChangeNotify) {
@@ -529,6 +547,10 @@ static void pre_scan_existing(void)
             Top *t = top_get(children[i]);
             t->mapped = true;
             t->alpha = 1.0;              /* no fade for pre-existing ones */
+            t->x = wa.x;
+            t->y = wa.y;
+            t->wd = wa.width;
+            t->ht = wa.height;
         }
     }
     XFree(children);
@@ -582,8 +604,16 @@ void compositor_init(bool force_off)
                                                      &op, &evb, &errb)) {
                             f_get_cursor_image =
                                 (FN_GetCursorImage)dlsym(fixes, "XFixesGetCursorImage");
+                            f_select_cursor_input =
+                                (FN_SelectCursorInput)dlsym(fixes,
+                                        "XFixesSelectCursorInput");
+                            if (f_get_cursor_image && f_select_cursor_input) {
+                                cursor_event_base = evb;
+                                f_select_cursor_input(dpy, root, 1UL);
+                                cursor_refresh_image();
+                            }
                         }
-                        if (!f_get_cursor_image)
+                        if (!f_get_cursor_image || !f_select_cursor_input)
                             fprintf(stderr, GALAXY_NAME
                                     ": XFixes cursor image unavailable; "
                                       "software cursors may be hidden\n");
@@ -642,6 +672,8 @@ void compositor_shutdown(void)
         free(t);
     }
     root_pic = screen_pic = cursor_pic = None;
+    cursor_event_base = -1;
+    cursor_position_valid = false;
     scene_pm = None;
     g_composite = false;
 }
@@ -751,18 +783,29 @@ void compositor_track_destroy(Window w)
 
 /*
  * compositor_track_geometry() — invalidate a toplevel's named pixmap
- * after a resize. Position-only ConfigureNotify events keep the current
- * pixmap; recreating it during a move stalls the compositor needlessly.
+ * after a resize. ConfigureNotify supplies the new size, so position-only
+ * notifications avoid a synchronous XGetWindowAttributes round trip.
  */
-void compositor_track_geometry(Window w)
+void compositor_track_geometry(Window w, int width, int height)
 {
     Top *t = top_find(w);
-    if (!t || !t->pic)
+    if (!t)
         return;
-    XWindowAttributes wa;
-    if (XGetWindowAttributes(dpy, w, &wa) &&
-            (t->wd != wa.width || t->ht != wa.height))
+    bool resized = t->wd != width || t->ht != height;
+    t->wd = width;
+    t->ht = height;
+    if (resized)
         top_release_buffers(t);
+}
+
+void compositor_track_configure(Window w, int x, int y, int width, int height)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    t->x = x;
+    t->y = y;
+    compositor_track_geometry(w, width, height);
 }
 
 /*
@@ -1187,23 +1230,25 @@ static void draw_top(Top *t)
         return;
     }
 
-    XWindowAttributes wa;
-    if (!XGetWindowAttributes(dpy, t->w, &wa) || wa.class != InputOutput) {
-        t->no_pic = true;                    /* unusable as a source */
+    if (t->wd <= 0 || t->ht <= 0) {
+        t->no_pic = true;
         return;
     }
-    if (wa.map_state != IsViewable) {
-        /* Warp completion can unmap during painting, before UnmapNotify
-         * reaches the event loop; never draw that stale named pixmap. */
-        t->mapped = false;
-        top_release_buffers(t);
-        return;
-    }
+    t->no_pic = false;
+    int x = t->x, y = t->y, w = t->wd, h = t->ht;
     XRenderPictFormat *fmt = nullptr;
     if (!t->pic) {
         t->pm = f_name_window_pixmap(dpy, t->w);
         if (!t->pm) {                    /* not viewable yet: try next frame */
             t->no_pic = false;
+            return;
+        }
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(dpy, t->w, &wa) ||
+                wa.class != InputOutput) {
+            XFreePixmap(dpy, t->pm);
+            t->pm = None;
+            t->no_pic = true;
             return;
         }
         fmt = XRenderFindVisualFormat(dpy, wa.visual);
@@ -1214,12 +1259,11 @@ static void draw_top(Top *t)
             return;
         }
         t->pic = XRenderCreatePicture(dpy, t->pm, fmt, 0, nullptr);
-        t->wd = wa.width;
-        t->ht = wa.height;
-    }
-    if (t->wd != wa.width || t->ht != wa.height) {
-        top_release_buffers(t);          /* stale size; refetch next frame */
-        return;
+        if (!t->pic) {
+            XFreePixmap(dpy, t->pm);
+            t->pm = None;
+            return;
+        }
     }
 
     /* advance the fade curve and the pop-in scale together */
@@ -1229,8 +1273,6 @@ static void draw_top(Top *t)
     t->pop += (1.0 - t->pop) * fade_step;
     if (t->pop > 0.995)
         t->pop = 1.0;
-
-    int x = wa.x, y = wa.y, w = wa.width, h = wa.height;
 
     /* mid-warp: draw the genie strips instead of the window, with no
      * shadow and no fade (the warp owns the window's opacity) */
@@ -1410,11 +1452,7 @@ static Picture cursor_picture_create(const CursorImage *image)
     return pic;
 }
 
-/*
- * draw_cursor() — paint the current pointer image over the scene. The
- * XFixes snapshot also supplies its current root-relative position.
- */
-static void draw_cursor(void)
+static void cursor_refresh_image(void)
 {
     if (!f_get_cursor_image)
         return;
@@ -1424,18 +1462,38 @@ static void draw_cursor(void)
 
     if (!cursor_serial_valid || cursor_serial != image->cursor_serial) {
         Picture next = cursor_picture_create(image);
-        if (cursor_pic)
-            XRenderFreePicture(dpy, cursor_pic);
-        cursor_pic = next;
-        cursor_serial = image->cursor_serial;
-        cursor_serial_valid = true;
+        if (next) {
+            if (cursor_pic)
+                XRenderFreePicture(dpy, cursor_pic);
+            cursor_pic = next;
+            cursor_serial = image->cursor_serial;
+            cursor_serial_valid = true;
+        }
     }
-    if (cursor_pic) {
-        XRenderComposite(dpy, PictOpOver, cursor_pic, None, root_pic,
-                         0, 0, 0, 0, image->x - image->xhot,
-                         image->y - image->yhot, image->width, image->height);
-    }
+    cursor_x = image->x;
+    cursor_y = image->y;
+    cursor_width = image->width;
+    cursor_height = image->height;
+    cursor_xhot = image->xhot;
+    cursor_yhot = image->yhot;
+    cursor_position_valid = true;
     XFree(image);
+}
+
+/*
+ * draw_cursor() — paint the current pointer image over the scene. The
+ * cached XFixes image is refreshed when the cursor shape changes;
+ * MotionNotify events keep its position current without a per-frame
+ * server round trip.
+ */
+static void draw_cursor(void)
+{
+    if (!cursor_pic || !cursor_position_valid ||
+            !cursor_width || !cursor_height)
+        return;
+    XRenderComposite(dpy, PictOpOver, cursor_pic, None, root_pic,
+                     0, 0, 0, 0, cursor_x - cursor_xhot,
+                     cursor_y - cursor_yhot, cursor_width, cursor_height);
 }
 
 /*

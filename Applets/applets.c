@@ -14,7 +14,8 @@
  *           audio     volume glyph + percent, wheel-adjustable
  *           battery   battery capsule + percent
  *           tray      XEmbed system-tray icons (nm-applet, pasystray)
- *           clock     weekday + time, rightmost
+ *           clock     weekday + time
+ *           session   sleep / logout / shutdown menu, rightmost
  *
  * Order inside a segment is the on-screen order.  When the right
  * segment must shed applets into the popover it sheds from the front
@@ -23,9 +24,9 @@
  */
 #include "applets.h"
 
-/* See include/galaxy/galaxy.h for the PanelApplet contract.  Each
- * applet can be hidden with its [applets] key (its width hook then
- * reports 0 and it drops out of the layout). */
+/* See include/galaxy/galaxy.h for the PanelApplet contract.  Status
+ * applets can be hidden with their [applets] key (their width hook
+ * then reports 0 and they drop out of the layout). */
 const PanelApplet g_panel_applets[] = {
     { "logo",      SEG_LEFT,   false, applet_logo_width,      applet_logo_draw,
       applet_logo_hit,         applet_logo_click,      nullptr             },
@@ -43,6 +44,8 @@ const PanelApplet g_panel_applets[] = {
       nullptr,                 nullptr,                nullptr             },
     { "clock",     SEG_RIGHT,  false, applet_clock_width,     applet_clock_draw,
       applet_clock_hit,        applet_clock_click,     nullptr             },
+    { "session",   SEG_RIGHT,  true,  applet_session_width,    applet_session_draw,
+      applet_session_hit,      applet_session_click,   nullptr             },
 };
 
 /* How many applets are registered — derived so the count can never

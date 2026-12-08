@@ -68,6 +68,40 @@ DISPLAY="$DISPLAY_ID" "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1                                   # let the shell claim the WM role
 
+# Exercise the same session-bus notification protocol used by GTK/libnotify.
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-before.ppm"
+    NOTIFY_REPLY=$(dbus-send --session --print-reply \
+        --dest=org.freedesktop.Notifications \
+        /org/freedesktop/Notifications \
+        org.freedesktop.Notifications.Notify \
+        string:"Smoke Test" uint32:0 string:'' string:"GTK notification" \
+        string:"Notification body" array:string:'' dict:string:variant:'' int32:4000)
+    if printf '%s\n' "$NOTIFY_REPLY" | grep -q 'uint32'; then
+        sleep 0.2
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-after.ppm"
+        if python3 - "$ART/.notify-before.ppm" "$ART/.notify-after.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+
+before = Image.open(sys.argv[1]).convert("RGB").crop((900, 560, 1280, 740))
+after = Image.open(sys.argv[2]).convert("RGB").crop((900, 560, 1280, 740))
+diff = ImageChops.difference(before, after)
+changed = sum(diff.convert("L").point(
+    lambda value: 255 if value > 25 else 0).histogram()[1:])
+raise SystemExit(0 if changed > 2000 else 1)
+PY
+        then
+            echo "GTK notifications: OK (bubble painted in the shell)"
+        else
+            fail "GTK notifications: FAILED (no notification bubble was painted)"
+        fi
+    else
+        fail "GTK notifications: FAILED (unexpected response: $NOTIFY_REPLY)"
+    fi
+    rm -f "$ART/.notify-before.ppm" "$ART/.notify-after.ppm"
+fi
+
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2                                 # let the clients map + fade in
@@ -131,6 +165,30 @@ sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1200 18
 sleep 0.5                                 # the bubble fades in
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/06-osd.ppm"
+
+# The pinned rightmost session applet opens its native dropdown; assert
+# that the menu actually paints, then toggle it closed again.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.session-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+sleep 0.2
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/14-session-menu.ppm"
+if python3 - "$ART/.session-before.ppm" "$ART/14-session-menu.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+
+before = Image.open(sys.argv[1]).convert("RGB").crop((1000, 36, 1280, 220))
+after = Image.open(sys.argv[2]).convert("RGB").crop((1000, 36, 1280, 220))
+changed = sum(ImageChops.difference(before, after).convert("L").point(
+    lambda value: 255 if value > 25 else 0).histogram()[1:])
+raise SystemExit(0 if changed > 2000 else 1)
+PY
+then
+    echo "session menu:    OK (dropdown painted)"
+else
+    fail "session menu:    FAILED (dropdown not visible)"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+rm -f "$ART/.session-before.ppm"
 
 # --- settings GUI (opened by the standalone galaxy-settings app) -------
 # The .desktop entry runs tools/galaxy-settings, which asks the shell

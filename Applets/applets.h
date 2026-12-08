@@ -61,4 +61,10 @@ int  applet_battery_draw(Window w, int x);
 bool applet_battery_hit(int px);
 void applet_battery_click(void);
 
+/* Applets/session.c — menu for sleep, logout and shutdown. */
+int  applet_session_width(void);
+int  applet_session_draw(Window w, int x);
+bool applet_session_hit(int px);
+void applet_session_click(void);
+
 #endif /* GALAXY_APPLETS_H */

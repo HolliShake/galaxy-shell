@@ -22,9 +22,9 @@ size = 10
 dark = true
 
 [material]
-# Frosted-glass backdrop blur behind the dock and the launcher
-# dialog (composited mode only; ignored in software fallback).
-blur = true
+# Frosted-glass backdrop blur behind translucent surfaces. Disabled by
+# default because it is expensive on some X11 drivers; enable if smooth.
+blur = false
 # Blur strength in pixels, 0..16.
 blur_strength = 12
 # Window border (corner) radius in pixels, 0..24.  Rounded corners
@@ -67,7 +67,7 @@ enabled = true
 # Minimize/restore genie duration in milliseconds, 120..600.
 genie_ms = 280
 # Genie horizontal band count, 16..256 (more = smoother, heavier).
-genie_bands = 96
+genie_bands = 48
 # Map/unmap fade duration in milliseconds, 60..600.
 fade_ms = 200
 

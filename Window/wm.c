@@ -17,7 +17,8 @@
  * MapRequest/ConfigureRequest of new windows before they appear; the
  * pointer/key masks receive the Super-modified drags and shortcuts. */
 #define ROOT_MASK (SubstructureRedirectMask | SubstructureNotifyMask | \
-                   ButtonPressMask | KeyPressMask | KeyReleaseMask)
+                   ButtonPressMask | KeyPressMask | KeyReleaseMask | \
+                   PointerMotionMask)
 
 static int  s_wm_taken = 0;             /* another-WM detector flag       */
 static int  s_alttab_active = 0;        /* inside a Super+Tab cycle       */
@@ -387,7 +388,7 @@ void wm_manage(Window w)
      * interaction lives on the frame anyway; clicks inside the client
      * belong to the application. */
     XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask |
-                          EnterWindowMask);
+                          EnterWindowMask | PointerMotionMask);
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */
@@ -501,6 +502,15 @@ void wm_focus(Client *c)
     }
 
     Client *old = g_focused;
+    if (old == c) {
+        if (c->urgent) {
+            c->urgent = false;
+            frame_draw(c);
+            ewmh_set_client_states(c);
+        }
+        XRaiseWindow(dpy, c->frame);
+        return;
+    }
     if (old && old != c) {                    /* deactivate the old one */
         old->urgent = false;
         frame_draw(old);
@@ -1179,6 +1189,10 @@ void wm_dispatch(XEvent *e)
             panel_click(ev);
             break;
         }
+        if (session_menu_is_window(ev->window)) {
+            session_menu_button(ev);
+            break;
+        }
         if (popover_is_window(ev->window)) {  /* the overflow popover   */
             popover_button(ev);
             break;
@@ -1296,6 +1310,10 @@ void wm_dispatch(XEvent *e)
             panel_update();                    /* repaint the panel */
             break;
         }
+        if (session_menu_is_window(w)) {
+            session_menu_expose(w);
+            break;
+        }
         if (popover_is_window(w)) {
             popover_paint();                   /* redraw the strip */
             break;
@@ -1322,8 +1340,11 @@ void wm_dispatch(XEvent *e)
     case ConfigureNotify: {
         Client *fc = wm_find_frame(e->xconfigure.window);
         if (fc) {
-            frame_draw(fc);                    /* resize exposed the frame */
-            compositor_track_geometry(fc->frame);  /* named pixmap is stale */
+            if (fc->frame_draw_w != e->xconfigure.width ||
+                    fc->frame_draw_h != e->xconfigure.height)
+                frame_draw(fc);               /* resize changed the chrome */
+            compositor_track_geometry(fc->frame, e->xconfigure.width,
+                                      e->xconfigure.height);
         }
         break;
     }

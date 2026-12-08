@@ -9,8 +9,8 @@ CC        ?= gcc                 # any C23-capable compiler works
 
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
-INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr)
-LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr) -lfontconfig -lm -ldl
+INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr dbus-1)
+LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr dbus-1) -lfontconfig -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -29,6 +29,7 @@ GALAXY_SRC  := main.c \
              Common/icontheme.c \
              Common/anim.c \
              Common/syspoll.c \
+             Common/notifications.c \
              Compositor/compositor.c \
              Compositor/wallpaper.c \
              Window/wm.c \
@@ -37,6 +38,7 @@ GALAXY_SRC  := main.c \
              Window/ewmh.c \
              Panel/panel.c \
              Panel/popover.c \
+             Panel/session_menu.c \
              Taskbar/taskbar.c \
              Applets/applets.c \
              Applets/logo.c \
@@ -47,6 +49,7 @@ GALAXY_SRC  := main.c \
              Applets/sysmon.c \
              Applets/audio.c \
              Applets/battery.c \
+             Applets/session.c \
              Launcher/launcher.c \
              Settings/settings.c \
              Components/common.c \
@@ -106,7 +109,7 @@ asan:
 # --- End-to-end test ---------------------------------------------------
 # Builds everything, then drives the shell in Xvfb.
 test: galaxy tools
-	./tests/smoke.sh
+	dbus-run-session -- ./tests/smoke.sh
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # PREFIX default /usr/local; DESTDIR is honored for packaging.

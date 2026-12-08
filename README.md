@@ -36,7 +36,7 @@ verified; it is the checklist to consult before changing anything.
 
 ## Build
 
-Requires X11 dev headers plus Xrender, Xft, Xext and Xrandr (and pkg-config).
+Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr and D-Bus (and pkg-config).
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
@@ -72,13 +72,13 @@ factory values.
 | --- | --- | --- |
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
 | `[theme] dark` | `true` | Gruvbox dark scheme (`false` = light) |
-| `[material] blur` / `blur_strength` / `corner_radius` | `true` / `12` / `16` | frosted glass: blur, radius 0..16 px, window corners 0..24 px |
+| `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
 | `[panel] height` | `36` | top panel height, 28..56 px |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[wallpaper] mode` / `color` | `nebula` / `#28323f` | backdrop: `nebula`, `gradient` or `solid` + its flat color |
 | `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
-| `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `96` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
+| `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
@@ -145,6 +145,9 @@ factory values.
   and audio menus; when another display already has an instance, GalaxyShell
   isolates the new instance's session bus so it can dock here) and
   the clock/date popup (12/24 h).
+- **Session menu**: a pinned panel dropdown provides Sleep, Log out, and
+  Shut down. Logout and shutdown ask for confirmation; requests run
+  asynchronously and report command failures in the OSD.
 - **Settings GUI**: a table-driven window over the whole live config —
   toggles, steppers and choice chips, applied the instant they change,
   persisted on demand. Open with Super+S or the galaxyshell-settings
@@ -165,6 +168,11 @@ factory values.
   notifications, and full-date clock popup. `Components/` provides themed
   filled, tonal, outlined, and text buttons, single-choice selects, and
   editable comboboxes.
+- **GTK desktop notifications**: GalaxyShell owns
+  `org.freedesktop.Notifications` on the session D-Bus and displays
+  notification summaries and bodies in its OSD. Do not run a second
+  notification daemon in the same session; only one service can own this
+  standard bus name.
 - **freedesktop.org compliance**: EWMH and ICCCM support, the XEmbed system
   tray, the Icon Theme and Desktop Entry specifications, XDG config/data
   dirs, and an install target that lays out an X session entry
@@ -227,7 +235,8 @@ the current tree reports **no leaks and no undefined behavior**.
 - Single monitor, fixed screen size at startup (refresh-rate changes are
   detected through RandR, but screen-size changes are not applied yet).
 - The compositor repaints the full scene at the capped/display refresh
-  rate; client updates appear on the next frame.  Blur, rounded corners,
+  rate; client updates appear on the next frame.  Blur is opt-in because it
+  is expensive on some X11 drivers. Rounded corners,
   the minimize genie, pop-ins and ghost fade-outs apply in composited mode
   only (the software fallback renders square, unblurred surfaces and
   minimizes without animation).

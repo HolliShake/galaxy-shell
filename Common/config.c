@@ -86,8 +86,16 @@ bool ini_parse(const char *path, IniCallback cb, void *user)
         rstrip(key, strlen(key));          /* trim both sides */
         while (*val == ' ' || *val == '\t')
             val++;
-        /* strip a trailing comment from the value unless quoted —
-         * ';' and '#' inside values are rare; keep it simple */
+        /* Strip inline comments after whitespace; a leading '#' is also
+         * used by color values such as "#28323f". */
+        for (char *c = val; *c; c++) {
+            if ((*c == '#' || *c == ';') && c > val &&
+                    (c[-1] == ' ' || c[-1] == '\t')) {
+                *c = '\0';
+                break;
+            }
+        }
+        rstrip(val, strlen(val));
         cb(user, section, key, val);
     }
     fclose(f);

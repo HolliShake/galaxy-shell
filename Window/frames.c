@@ -376,6 +376,8 @@ void frame_draw(Client *c)
         return;
     Window f = c->frame;
     int W = c->w, H = c->h;
+    c->frame_draw_w = W;
+    c->frame_draw_h = H;
     bool active = (g_focused == c);            /* primary tones = focus */
     int R = frame_radius();                    /* Material corner radius */
 
