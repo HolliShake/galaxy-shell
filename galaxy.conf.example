@@ -32,9 +32,9 @@ corner_radius = 16
 height = 36
 
 [icons]
-# Icon theme name per the Icon Theme Specification (e.g. hicolor,
-# Adwaita).  Lookups follow the theme's index.theme inheritance chain.
-theme = hicolor
+# Icon theme name per the Icon Theme Specification. The bundled
+# Gruvbox-Dark theme is selected for the GalaxyShell session.
+theme = Gruvbox-Dark
 # Icon size for launcher rows in pixels, 16..48.
 size = 24
 

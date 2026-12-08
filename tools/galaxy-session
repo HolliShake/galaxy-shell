@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -u
+
+gtk_theme=Gruvbox-Orange-Dark
+icon_theme=Gruvbox-Dark
+cursor_theme=Gruvbox-Charcoal
+
+warn() {
+    printf 'galaxy-session: %s\n' "$*" >&2
+}
+
+if [[ -z "${HOME:-}" ]]; then
+    home=$(getent passwd "$(id -u)" 2>/dev/null | awk -F: 'NR == 1 { print $6 }')
+    if [[ -z "$home" || "$home" != /* ]]; then
+        warn "cannot determine the current user's home directory"
+        exit 1
+    fi
+    export HOME="$home"
+fi
+
+export GALAXY_SESSION=1
+export GTK_THEME="$gtk_theme"
+export XCURSOR_THEME="$cursor_theme"
+
+set_xfconf_theme() {
+    command -v xfconf-query >/dev/null 2>&1 || return 127
+    xfconf-query -c xsettings -p /Net/ThemeName \
+        --create -t string -s "$gtk_theme" &&
+        xfconf-query -c xsettings -p /Net/IconThemeName \
+            --create -t string -s "$icon_theme" &&
+        xfconf-query -c xsettings -p /Gtk/CursorThemeName \
+            --create -t string -s "$cursor_theme"
+}
+
+set_gsettings_theme() {
+    command -v gsettings >/dev/null 2>&1 || return 127
+    gsettings set org.gnome.desktop.interface gtk-theme "$gtk_theme" &&
+        gsettings set org.gnome.desktop.interface icon-theme "$icon_theme" &&
+        gsettings set org.gnome.desktop.interface cursor-theme "$cursor_theme"
+}
+
+desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-}}"
+desktop=${desktop,,}
+configured=false
+case "$desktop" in
+    *xfce*)
+        set_xfconf_theme && configured=true
+        if [[ "$configured" != true ]]; then
+            set_gsettings_theme && configured=true
+        fi
+        ;;
+    *gnome*)
+        set_gsettings_theme && configured=true
+        if [[ "$configured" != true ]]; then
+            set_xfconf_theme && configured=true
+        fi
+        ;;
+    *)
+        set_xfconf_theme && configured=true
+        if [[ "$configured" != true ]]; then
+            set_gsettings_theme && configured=true
+        fi
+        ;;
+esac
+
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+if [[ "$config_home" != /* ]]; then
+    config_home="$HOME/.config"
+fi
+
+update_gtk_settings() {
+    local file="$1"
+    local dir="${file%/*}"
+    local tmp
+    local input
+    if [[ -L "$file" ]]; then
+        warn "leaving symlinked GTK settings file unchanged: $file"
+        return 1
+    fi
+    if ! mkdir -p "$dir"; then
+        warn "cannot create GTK settings directory: $dir"
+        return 1
+    fi
+    tmp=$(mktemp "$dir/.settings.ini.XXXXXX") || {
+        warn "cannot create temporary GTK settings file in $dir"
+        return 1
+    }
+    if [[ -f "$file" ]]; then
+        input="$file"
+    else
+        input=/dev/null
+    fi
+    if ! awk -v gtk_theme="$gtk_theme" \
+            -v icon_theme="$icon_theme" \
+            -v cursor_theme="$cursor_theme" '
+        function write_theme_settings() {
+            print "gtk-theme-name=" gtk_theme
+            print "gtk-icon-theme-name=" icon_theme
+            print "gtk-cursor-theme-name=" cursor_theme
+            print "gtk-application-prefer-dark-theme=true"
+            emitted = 1
+        }
+        /^\[[^]]+\][[:space:]]*$/ {
+            if (in_settings && !emitted)
+                write_theme_settings()
+            in_settings = ($0 == "[Settings]")
+            if (in_settings)
+                found_settings = 1
+            print
+            next
+        }
+        in_settings &&
+        /^[[:space:]]*gtk-(theme-name|icon-theme-name|cursor-theme-name|application-prefer-dark-theme)[[:space:]]*=/ {
+            next
+        }
+        { print }
+        END {
+            if (in_settings && !emitted)
+                write_theme_settings()
+            if (!found_settings) {
+                if (NR > 0)
+                    print ""
+                print "[Settings]"
+                write_theme_settings()
+            }
+        }
+    ' "$input" >"$tmp"; then
+        rm -f "$tmp"
+        warn "cannot update GTK settings file: $file"
+        return 1
+    fi
+    if ! chmod 644 "$tmp" || ! mv -f "$tmp" "$file"; then
+        rm -f "$tmp"
+        warn "cannot install GTK settings file: $file"
+        return 1
+    fi
+    return 0
+}
+
+if ! update_gtk_settings "$config_home/gtk-3.0/settings.ini"; then
+    warn "GTK3 may not use the bundled theme"
+fi
+if ! update_gtk_settings "$config_home/gtk-4.0/settings.ini"; then
+    warn "GTK4 may not use the bundled theme"
+fi
+if [[ "$configured" != true ]]; then
+    warn "no session settings service accepted the theme; GTK settings files were updated"
+fi
+
+exec galaxy "$@"

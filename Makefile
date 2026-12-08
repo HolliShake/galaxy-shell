@@ -160,9 +160,8 @@ test: galaxy tools
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
-# Installs the shell binary, the tools, the X session entry, the
-# Settings launcher entry (freedesktop.org Desktop Entry Specification)
-# and the annotated example config into the XDG locations.
+# Installs the shell binary, tools, X session entry, bundled themes and
+# the annotated example config into the XDG locations.
 DESTDIR ?=
 CONFDIR ?= /etc/xdg
 
@@ -173,6 +172,7 @@ install: all
 	install -m 755 tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
 	install -m 755 tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
 	install -m 755 tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
+	install -m 755 tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
 	install -d $(DESTDIR)$(DATADIR)/xsessions
 	install -m 644 data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
 	install -d $(DESTDIR)$(DATADIR)/applications
@@ -181,9 +181,13 @@ install: all
 	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
 	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
 		{ echo "cursor submodule missing; run: git submodule update --init" >&2; exit 1; }
+	@test -f Themes/Gruvbox-GTK-Theme/icons/Gruvbox-Dark/index.theme || \
+		{ echo "Gruvbox icon submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/icons
 	cp -a Icons/gruvbox-cursors/Gruvbox-Charcoal \
 		Icons/gruvbox-cursors/Gruvbox-Cream $(DESTDIR)$(DATADIR)/icons/
+	cp -a Themes/Gruvbox-GTK-Theme/icons/Gruvbox-Dark \
+		$(DESTDIR)$(DATADIR)/icons/
 	@test -f Themes/Gruvbox-GTK-Theme/themes/install.sh || \
 		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/themes

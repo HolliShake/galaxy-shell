@@ -9,6 +9,7 @@
 #include "galaxy/galaxy.h"
 #include <fcntl.h>
 #include <errno.h>
+#include <pwd.h>
 
 /*
  * xmalloc() — allocate n bytes, abort the shell on exhaustion.
@@ -74,7 +75,8 @@ unsigned long long now_us(void)
 
 /*
  * spawn() — run <cmd> via "/bin/sh -c", detached so the child survives
- * the shell and never becomes a zombie.
+ * the shell and never becomes a zombie.  A missing HOME is recovered from
+ * the current UID's passwd entry for applications such as terminal emulators.
  *
  * Classic double-fork: the first child calls setsid() (new session, so
  * the app never dies with us and does not receive our terminal signals)
@@ -96,6 +98,41 @@ void spawn(const char *cmd)
     if (pid == 0) {                          /* intermediate child */
         setsid();                            /* detach: own session */
         if (fork() == 0) {                    /* the actual app */
+            const char *home = getenv("HOME");
+            if (!home || home[0] != '/') {
+                long buf_size = sysconf(_SC_GETPW_R_SIZE_MAX);
+                if (buf_size < 0)
+                    buf_size = 16384;
+                char *buf = malloc((size_t)buf_size);
+                if (!buf) {
+                    perror(GALAXY_NAME ": allocate passwd lookup buffer");
+                    _exit(126);
+                }
+
+                struct passwd pwd, *entry = nullptr;
+                int lookup_error = getpwuid_r(getuid(), &pwd, buf,
+                                              (size_t)buf_size, &entry);
+                if (lookup_error != 0) {
+                    errno = lookup_error;
+                    perror(GALAXY_NAME ": look up current user's home directory");
+                    free(buf);
+                    _exit(126);
+                }
+                if (!entry || !entry->pw_dir || entry->pw_dir[0] != '/') {
+                    fprintf(stderr, GALAXY_NAME
+                            ": no absolute home directory for uid %ld\n",
+                            (long)getuid());
+                    free(buf);
+                    _exit(126);
+                }
+                if (setenv("HOME", entry->pw_dir, 1) != 0) {
+                    perror(GALAXY_NAME ": set HOME for launched app");
+                    free(buf);
+                    _exit(126);
+                }
+                free(buf);
+            }
+
             const char *display_name = DisplayString(dpy);
             if (!display_name || !*display_name) {
                 fputs(GALAXY_NAME ": cannot determine the X display for a launched app\n",

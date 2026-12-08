@@ -49,17 +49,19 @@ dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 ```sh
 make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
 ./galaxy        # run (set DISPLAY first)
-make install    # optional: /usr/local layout with xsessions, cursor and GTK themes
+make install    # optional: /usr/local layout with session, icon, cursor and GTK themes
 ```
 
-`make install` also installs the bundled Gruvbox cursor themes. GalaxyShell
-selects **Gruvbox-Charcoal** for the session and passes that choice on to
-applications launched from it. After cloning, initialize the cursor
-submodules with `git submodule update --init`.
-The bundled **Gruvbox-Orange-Dark** GTK theme is installed alongside it and
-forced for GTK applications launched by GalaxyShell. At session startup,
-GalaxyShell also links its GTK4 CSS/assets into the current user's
-`$XDG_CONFIG_HOME/gtk-4.0` (or `~/.config/gtk-4.0`) for libadwaita apps.
+`make install` also installs the bundled **Gruvbox-Dark** icon theme and
+Gruvbox cursor themes. The `galaxy-session` entry selects the bundled
+**Gruvbox-Orange-Dark** GTK theme, **Gruvbox-Dark** icons, and
+**Gruvbox-Charcoal** cursor for the current user, using the active
+`xfconf-query` or `gsettings` service when available and GTK settings files
+as a fallback. Applications launched by GalaxyShell inherit its GTK and
+cursor theme environment. At session startup, GalaxyShell also links its
+GTK4 CSS/assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
+`~/.config/gtk-4.0`) for libadwaita apps. Initialize both bundled submodules
+with `git submodule update --init`.
 
 ## Run
 
