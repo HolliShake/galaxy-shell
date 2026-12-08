@@ -21,7 +21,7 @@ static const IconStrokeSegment s_shutdown_strokes[] = {
     {  3.5,  5.2,  4.3,  4.3 }
 };
 
-void icon_shutdown_draw(Window w, int x, int y, int size, XRenderColor color)
+void icon_shutdown_draw(Window w, int x, int y, int size, GalaxyColor color)
 {
     icon_strokes_draw(w, x, y, size, color, 2.0,
                       s_shutdown_strokes,

@@ -15,6 +15,7 @@
  * "name:size", so the launcher's repaints cost nothing extra.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/draw.h"
 #include <sys/stat.h>
 #include <ctype.h>
 #include <dlfcn.h>      /* runtime zlib loading, no build dependency */
@@ -999,6 +1000,51 @@ Picture icon_get(const char *name, int size)
     /* smooth scaling when the launcher stretches it to tile size */
     XRenderSetPictureFilter(dpy, pic, FilterBest, nullptr, 0);
     return pic;
+}
+
+/*
+ * icon_surface() — the Cairo counterpart of icon_get(): resolve an
+ * icon by name (or load an absolute file path) and return it as a
+ * PREMULTIPLIED ARGB32 Cairo image surface the caller owns.  Used by
+ * the notification service for app_icon / image-path hints; gdraw_
+ * blit_surface scales it at paint time, so no pre-scaling here.
+ * Returns null when the icon cannot be found or decoded.
+ */
+cairo_surface_t *icon_surface(const char *name, int size)
+{
+    if (!name || !*name || !dpy)
+        return nullptr;
+    const char *path = name[0] == '/' ? name : icon_find(name, size);
+    if (!path)
+        return nullptr;
+
+    uint8_t *bgra = nullptr;
+    int w = 0, h = 0;
+    if (!png_load(path, &bgra, &w, &h) &&
+            !xpm_load(path, &bgra, &w, &h) &&
+            !pixbuf_load(path, size, &bgra, &w, &h))
+        return nullptr;
+
+    /* png_load/xpm_load emit straight-alpha BGRA; Cairo's ARGB32 is
+     * premultiplied, and BGRA byte order on little-endian already
+     * matches Cairo's native word layout — only the scaling is needed */
+    for (int p = 0; p < w * h; p++) {
+        uint8_t b = bgra[p * 4], g = bgra[p * 4 + 1],
+                r = bgra[p * 4 + 2], a = bgra[p * 4 + 3];
+        bgra[p * 4]     = (uint8_t)((unsigned)b * a / 255);
+        bgra[p * 4 + 1] = (uint8_t)((unsigned)g * a / 255);
+        bgra[p * 4 + 2] = (uint8_t)((unsigned)r * a / 255);
+        bgra[p * 4 + 3] = a;
+    }
+    cairo_surface_t *surface = cairo_image_surface_create_for_data(
+        bgra, CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        free(bgra);
+        return nullptr;
+    }
+    cairo_surface_set_user_data(surface, nullptr, bgra, free);
+    return surface;
 }
 
 /*

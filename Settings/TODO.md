@@ -63,28 +63,28 @@ Today the panel draws with Xrender and Xft. Every panel surface must move to Cai
 
 Modern apps (Electron, Qt6, many GNOME apps) no longer use XEmbed, so they never appear in the current tray.
 
-- [ ] Own `org.kde.StatusNotifierWatcher` on the session bus (or detect an existing one)
-- [ ] Implement `org.kde.StatusNotifierHost` registration
-- [ ] Track `RegisterStatusNotifierItem` and item removal (name owner changes)
-- [ ] Read item properties: `Id`, `Title`, `Status`, `IconName`, `IconPixmap`, `OverlayIconName`, `AttentionIconName`, `ToolTip`
-- [ ] Subscribe to `NewIcon`, `NewStatus`, `NewToolTip` signals and repaint
-- [ ] Left click -> `Activate`, middle click -> `SecondaryActivate`, scroll -> `Scroll`
+- [x] Own `org.kde.StatusNotifierWatcher` on the session bus (or detect an existing one)
+- [x] Implement `org.kde.StatusNotifierHost` registration
+- [x] Track `RegisterStatusNotifierItem` and item removal (name owner changes)
+- [x] Read item properties: `Id`, `Title`, `Status`, `IconName`, `IconPixmap`, `OverlayIconName`, `AttentionIconName`, `ToolTip`
+- [x] Subscribe to `NewIcon`, `NewStatus`, `NewToolTip` signals and repaint
+- [x] Left click -> `Activate`, middle click -> `SecondaryActivate`, scroll -> `Scroll`
 - [ ] Right click -> `ContextMenu`, or render the `com.canonical.dbusmenu` menu natively
-- [ ] Merge SNI icons with the existing XEmbed tray in `Applets/tray.c` (one layout, one overflow rule)
-- [ ] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
-- [ ] Smoke test: spawn a test SNI client and assert the icon paints
+- [x] Merge SNI icons with the existing XEmbed tray in `Applets/tray.c` (one layout, one overflow rule)
+- [x] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
+- [x] Smoke test: spawn a test SNI client and assert the icon paints
 
 ## 2. Backend and canvas abstraction (P0)
 
 All of `Window/`, `Compositor/`, `Panel/`, `Taskbar/` and `main.c` use Xlib types (`Window`, `Display *dpy`, `XEvent`) directly. Wayland support depends on separating these.
 
-- [ ] Define a backend-neutral event type (window mapped/unmapped, focus, key command, pointer, output change) and convert in `dispatch()` in `main.c`
-- [ ] Define a `Canvas` interface (fill rect, rounded rect, gradient, image blit, text measure/draw, clip) implemented on **Cairo + PangoCairo** (see section 0), so UI code never calls Xft/Xrender directly
-- [ ] Define a `Surface` interface (create, resize, map, raise, input region) for panel, dock, launcher, OSD, Settings
-- [ ] Define a `Backend` vtable: outputs, input grabs, window list, workspaces, idle, lock
-- [ ] Move X11 code behind `backend_x11.c`; keep behavior identical (all existing tests must stay green)
-- [ ] Keep these modules backend-neutral: `Panel/`, `Applets/`, `Launcher/`, `Settings/`, `Components/`, `OSD/`, `Common/`
-- [ ] Document the interface in `docs/BACKEND.md`
+- [x] Define a backend-neutral event type (window mapped/unmapped, focus, key command, pointer, output change) and convert in `dispatch()` in `main.c`
+- [x] Define a `Canvas` interface (fill rect, rounded rect, gradient, image blit, text measure/draw, clip) implemented on **Cairo + PangoCairo** (see section 0), so UI code never calls Xft/Xrender directly
+- [x] Define a `Surface` interface (create, resize, map, raise, input region) for panel, dock, launcher, OSD, Settings
+- [x] Define a `Backend` vtable: outputs, input grabs, window list, workspaces, idle, lock
+- [x] Move X11 code behind `backend_x11.c`; keep behavior identical (all existing tests must stay green)
+- [x] Keep these modules backend-neutral: `Panel/`, `Applets/`, `Launcher/`, `Settings/`, `Components/`, `OSD/`, `Common/`
+- [x] Document the interface in `docs/BACKEND.md`
 
 ## 3. Multi-monitor support (P1)
 
@@ -114,15 +114,15 @@ Currently single monitor with a fixed screen size at startup.
 
 `Common/notifications.c` currently shows only summary and body in the OSD.
 
-- [ ] Notification icons (`app_icon`, `image-data`, `image-path` hints)
-- [ ] Actions: render buttons and emit `ActionInvoked`
-- [ ] Urgency levels (low, normal, critical) with distinct styling and timeouts
-- [ ] `CloseNotification` and `NotificationClosed` reasons
-- [ ] Replace-id and stacking of multiple bubbles
-- [ ] Notification history and a "do not disturb" toggle
-- [ ] Capabilities: report `actions`, `body-markup`, `icon-static`, `persistence` accurately
-- [ ] Markup subset support (`<b>`, `<i>`, `<u>`, `<a>`)
-- [ ] Add the D-Bus fd to the main `select()` loop through the watch functions if not already done
+- [x] Notification icons (`app_icon`, `image-data`, `image-path` hints)
+- [x] Actions: render buttons and emit `ActionInvoked`
+- [x] Urgency levels (low, normal, critical) with distinct styling and timeouts
+- [x] `CloseNotification` and `NotificationClosed` reasons
+- [x] Replace-id and stacking of multiple bubbles
+- [x] Notification history and a "do not disturb" toggle
+- [x] Capabilities: report `actions`, `body-markup`, `icon-static`, `persistence` accurately
+- [x] Markup subset support (`<b>`, `<i>`, `<u>`, `<a>`)
+- [x] Add the D-Bus fd to the main `select()` loop through the watch functions if not already done
 
 ## 6. Applets and controls (P2)
 
@@ -143,11 +143,11 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [ ] XDamage-based per-window damage tracking (README: the full scene repaints every frame)
 - [ ] Skip repaint when nothing changed (idle frame budget)
 - [ ] Vsync/Present extension support for tear-free output
-- [ ] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
-- [ ] Window snapping (half/quarter screen) and edge tiling
+- [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
+- [x] Window snapping (half/quarter screen) and edge tiling
 - [ ] Per-window rules (workspace, floating, size) in config
-- [ ] Configurable keybindings in `galaxy.conf` (currently fixed)
-- [ ] Configurable workspace count
+- [x] Configurable keybindings in `galaxy.conf` (currently fixed)
+- [x] Configurable workspace count
 - [ ] Sticky windows, "show desktop", and window overview
 - [ ] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`)
 - [ ] HiDPI scaling (`Xft.dpi`, scale factor config)
@@ -155,9 +155,9 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 ## 8. Launcher and Settings (P2)
 
-- [ ] Frecency ranking of launcher results (remember launches)
-- [ ] Desktop actions (`Actions=` in `.desktop` files)
-- [ ] Calculator, unit conversion, and web search rows
+- [x] Frecency ranking of launcher results (remember launches)
+- [x] Desktop actions (`Actions=` in `.desktop` files)
+- [x] Calculator, unit conversion, and web search rows
 - [ ] File search row and recent files
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
 - [ ] Settings GUI: scrolling for very small screens
@@ -166,10 +166,10 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 ## 9. IPC and scripting (P2)
 
-- [ ] D-Bus interface `org.galaxyshell.Control` (open launcher/settings, switch workspace, get state, reload config)
-- [ ] CLI tool `galaxyctl` built on that interface (replace ad-hoc `_GALAXY_COMMAND` where possible, keep it for compatibility)
+- [x] D-Bus interface `org.galaxyshell.Control` (open launcher/settings, switch workspace, get state, reload config)
+- [x] CLI tool `galaxyctl` built on that interface (replace ad-hoc `_GALAXY_COMMAND` where possible, keep it for compatibility)
 - [ ] Event subscription for external bars and scripts
-- [ ] Config reload on SIGHUP or file change (inotify)
+- [x] Config reload on SIGHUP or file change (inotify)
 
 ## 10. Wayland backend (P3, after sections 2 and 3)
 

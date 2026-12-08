@@ -80,6 +80,7 @@ typedef struct Top {
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
     double   alpha, target; /* fade animation: current and goal opacity   */
+    double   opacity;       /* _NET_WM_WINDOW_OPACITY, a constant factor  */
     double   pop;           /* map "pop-in" scale (1.0 = settled)         */
     int      gx, gy;        /* ghost snapshot position (screen coords)    */
     bool     ghost;         /* unmapped, fading out from a snapshot       */
@@ -125,6 +126,7 @@ static Top *top_get(Window w)
     memset(t, 0, sizeof *t);
     t->w = w;
     t->alpha = t->target = 1.0;
+    t->opacity = 1.0;
     t->pop = 1.0;
     t->next = tops;                    /* push at the list head */
     tops = t;
@@ -823,6 +825,25 @@ void compositor_set_alpha(Window w, double target, bool animate)
         t->alpha = target;
 }
 
+/*
+ * compositor_set_opacity() — the _NET_WM_WINDOW_OPACITY factor of a
+ * toplevel (0.0..1.0): a constant that multiplies the fade animation
+ * at paint time, so windows keep fading through their set opacity.
+ * Windows not tracked (or before their first paint) simply ignore it;
+ * the next paint after the property changes picks the new value up.
+ */
+void compositor_set_opacity(Window w, double opacity)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    if (opacity < 0.0)
+        opacity = 0.0;
+    if (opacity > 1.0)
+        opacity = 1.0;
+    t->opacity = opacity;
+}
+
 /* ------------------------------------------------------------------ */
 /* Backdrop blur (Material frosted glass)                              */
 /* ------------------------------------------------------------------ */
@@ -1341,11 +1362,12 @@ static void draw_top(Top *t)
         }
     }
 
-    if (t->alpha >= 0.999 && t->pop >= 0.999) {
+    double eff = t->alpha * t->opacity;      /* fade x _NET_WM_OPACITY */
+    if (eff >= 0.999 && t->pop >= 0.999) {
         /* Rounded alpha coverage preserves smooth antialiased corners. */
         XRenderComposite(dpy, PictOpOver, t->pic, rounded_mask, destination,
                          0, 0, 0, 0, x, y, w, h);
-    } else if (t->alpha > 0.01) {
+    } else if (eff > 0.01) {
         /* fading in (or still popping in): draw through the alpha-mask
          * scratch buffer, optionally scaled around the window center by
          * the pop-in curve — the picture transform maps the source 1:1
@@ -1361,7 +1383,7 @@ static void draw_top(Top *t)
             t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt, 0, nullptr);
         }
         if (t->fade_pic) {
-            unsigned short a = (unsigned short)(t->alpha * 65535.0);
+            unsigned short a = (unsigned short)(eff * 65535.0);
             XRenderColor m = { 0, 0, 0, a };      /* solid alpha mask */
             XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
                                  0, 0, (unsigned)w, (unsigned)h);

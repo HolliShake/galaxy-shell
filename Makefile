@@ -10,8 +10,20 @@ CC        ?= gcc                 # any C23-capable compiler works
 
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
-INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr dbus-1 cairo-xlib)
-LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr dbus-1 cairo-xlib) -lfontconfig -lm -ldl
+
+# xrandr and dbus-1 come from pkg-config when the -dev packages are
+# installed; otherwise the Makefile falls back to the self-contained
+# headers + link symlinks in vendor/ (see vendor/README.md), so the
+# tree builds in containers without root.
+BASE_PKGS  := x11 xrender xft xext cairo-xlib pangocairo
+VENDOR_PKGS:= $(shell for p in xrandr dbus-1; do pkg-config --exists $$p || echo $$p; done)
+ifeq ($(VENDOR_PKGS),)
+INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo)
+LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo) -lfontconfig -lm -ldl
+else
+INCLUDES  := $(shell pkg-config --cflags $(BASE_PKGS)) -Ivendor
+LIBS      := $(shell pkg-config --libs $(BASE_PKGS)) -Lvendor/lib -lXrandr -ldbus-1 -lfontconfig -lm -ldl
+endif
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -28,11 +40,14 @@ GALAXY_SRC  := main.c \
              Common/util.c \
              Common/config.c \
              Common/theme.c \
+             Common/draw.c \
              Common/cairo_draw.c \
              Common/icontheme.c \
              Common/anim.c \
              Common/syspoll.c \
              Common/notifications.c \
+             Common/ipc.c \
+             Backend/backend_x11.c \
              Icons/internal/vector.icon.c \
              Icons/internal/grid.icon.c \
              Icons/internal/session.icon.c \
@@ -57,6 +72,7 @@ GALAXY_SRC  := main.c \
              Applets/pills.c \
              Applets/title.c \
              Applets/tray.c \
+             Applets/sni.c \
              Applets/clock.c \
              Applets/sysmon.c \
              Applets/audio.c \
@@ -76,9 +92,12 @@ GALAXY_SRC  := main.c \
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
 # Tools: xshot (screenshots), galaxy-test (remote control/test clients),
-# galaxy-settings (standalone opener for the Settings GUI).
-TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings
-TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c
+# galaxy-settings (standalone opener for the Settings GUI), sni-test (a
+# StatusNotifierItem client for the tray smoke test).
+TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings \
+               tools/sni-test tools/galaxyctl
+TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c \
+               tools/sni-test.c tools/galaxyctl.c
 
 all: galaxy tools
 
@@ -96,6 +115,12 @@ tools/galaxy-test: tools/galaxy-test.o
 
 tools/galaxy-settings: tools/galaxy-settings.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxy-settings.o $(LIBS)
+
+tools/sni-test: tools/sni-test.o
+	$(CC) $(CFLAGS) -o $@ tools/sni-test.o $(LIBS)
+
+tools/galaxyctl: tools/galaxyctl.o
+	$(CC) $(CFLAGS) -o $@ tools/galaxyctl.o $(LIBS)
 
 # Every object rebuilds when the shared header changes.
 %.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h
@@ -145,6 +170,7 @@ install: all
 	install -m 755 tools/xshot $(DESTDIR)$(PREFIX)/bin/xshot
 	install -m 755 tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
 	install -m 755 tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
+	install -m 755 tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
 	install -d $(DESTDIR)$(DATADIR)/xsessions
 	install -m 644 data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
 	install -d $(DESTDIR)$(DATADIR)/applications
@@ -157,4 +183,16 @@ clean:
 	rm -f $(GALAXY_OBJ) tools/*.o galaxy $(TOOLS)
 	rm -rf tests/artifacts
 
-.PHONY: all clean tools test asan install
+# --- Cairo-only lint for panel surfaces -------------------------------
+# Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code
+# may call Xrender or Xft directly — all of it draws through the Cairo
+# canvas (Common/draw.c).  This gate fails the build on any relapse.
+check-cairo:
+	@if grep -rn --include='*.c' --include='*.h' \
+	        -e 'Xft' -e 'XRender' Panel/ Applets/ Icons/; then \
+	    echo "check-cairo: FAIL (panel-surface code references Xft/XRender)" >&2; \
+	    exit 1; \
+	fi
+	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
+
+.PHONY: all clean tools test asan install check-cairo

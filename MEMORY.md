@@ -68,6 +68,72 @@ build clean under `-Wall -Wextra`.
 - [x] Each status applet hides via its `[applets]` key (width() reports
       0); each opens a detail OSD bubble on click
 
+## StatusNotifierItem tray (Applets/sni.c + tools/sni-test.c)
+- [x] Owns org.kde.StatusNotifierWatcher + host registration on the
+      session bus; name-based and path-based RegisterStatusNotifierItem
+- [x] Async GetAll property reads (Id/Title/Status/IconPixmap/ToolTip)
+      with generation tickets; NewIcon/NewStatus/NewToolTip/NameOwnerChanged
+      tracking; Activate/SecondaryActivate/ContextMenu/Scroll routing
+- [x] Merged into the XEmbed tray module layout (sni_count/sni_paint
+      extend the same host window)
+- [x] **libdbus gotcha that cost a day**: a test client MUST NOT call
+      dbus_connection_dispatch() when it serves method calls by popping
+      them — dispatch runs the built-in default handler, which
+      auto-replies UnknownMethod and CONSUMES the call before pop ever
+      sees it; also close_container(parent, sub) not (sub, sub), and
+      never open_container() a basic type
+
+## Backend seam (Backend/, include/galaxy/backend.h, docs/BACKEND.md)
+- [x] GalaxyEvent translation in dispatch() (main.c): the backend
+      translates every native event; shell_dispatch() routes the
+      neutral events to the UI layer first, wm_dispatch() only sees
+      what it did not consume
+- [x] All shell surfaces created through backend_surface_create()
+      (glass override-redirect windows); lifecycle ops map/unmap/raise/
+      move/configure/destroy/input-region; UI modules use
+      GalaxyPointerEvent/GalaxyKeyEvent (keysym + unicode resolved by
+      the backend), never X event structs
+- [x] Backend vtable: outputs (XRRGetMonitors), lock-tolerant key
+      grabs (all 8 lock states), keyboard/pointer grabs, window list,
+      workspaces, idle (XScreenSaver dlopen), lock (stub, section 4)
+
+## Freedesktop Notifications, complete (Common/notifications.c)
+- [x] Actions render as bubble buttons -> ActionInvoked; urgency
+      low/normal/critical with distinct outline colors and default
+      timeouts (critical never auto-expires); image-data/image-path/
+      app_icon icons; replace-id; NotificationClosed reasons 1/2/3;
+      capabilities: body, body-markup, actions, icon-static
+- [x] Markup subset sanitized to <b>/<i>/<u> (links render underlined
+      — Pango has no <a> tag); history ring (20) + [notifications] dnd
+      with a Settings toggle row
+- [x] OSD bubbles: urgency borders, icons, action buttons recorded as
+      hit rects; a grown bubble MUST restack (restack_msgs) or it
+      overlaps its neighbor and steals clicks
+
+## WM section 7 (Window/, Compositor/)
+- [x] Per-window opacity: _NET_WM_WINDOW_OPACITY read at manage +
+      PropertyNotify, multiplied into the compositor fade at paint
+- [x] wm_snap(): 8 half/quarter zones; Super+arrows snap halves,
+      ctrl/shift variants quarters, nudges moved to Super+Alt;
+      edge tiling on drag release ([windows] edge_snapping)
+- [x] Configurable keybindings: [keys] action = "super+ctrl+left"
+      combos (keysym names are CASE SENSITIVE in XStringToKeysym —
+      parse with case fallbacks); workspace count [workspaces] count
+      (1..12, ws_count replaces GALAXY_WS_COUNT at runtime)
+
+## Launcher section 8 (Launcher/launcher.c)
+- [x] Frecency ranking persisted in $XDG_CACHE_HOME/galaxyshell/
+      frecency (count / (1+hours)^1.25); desktop-entry Actions= parse
+      and run (Ctrl+1..3 on a selected row); calculator row (manual
+      recursive-descent parser, no strtod/locale traps) and web-search
+      row (launcher.search_url)
+
+## IPC section 9 (Common/ipc.c + tools/galaxyctl)
+- [x] org.galaxyshell.Control on the session bus: OpenLauncher,
+      OpenSettings, SwitchWorkspace, SetDnd, GetState, ReloadConfig;
+      galaxyctl CLI; SIGHUP reloads galaxy.conf live (theme, wallpaper,
+      panel, dock)
+
 ## Taskbar (Taskbar/)
 - [x] Floating intellihide dock: hover magnification (eased), running
       dots, click-to-focus/minimize/restore, letter-tile icon fallback

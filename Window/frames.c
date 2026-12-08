@@ -34,6 +34,7 @@ static struct {
     int     mode;                  /* DRAG_NONE / MOVE / RESIZE         */
     int     edge;                  /* resize: which edges move           */
     int     px, py;             /* pointer at grab start (root coords)  */
+    int     lx, ly;             /* pointer's latest position (snapping) */
     int     ox, oy, ow, oh;     /* geometry at grab start                */
 } drag;
 
@@ -555,6 +556,8 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
     drag.edge = edge;
     drag.px = px;
     drag.py = py;
+    drag.lx = px;
+    drag.ly = py;
     drag.ox = c->x; drag.oy = c->y;
     drag.ow = c->w; drag.oh = c->h;
 }
@@ -681,6 +684,8 @@ void frame_pointer_motion(XMotionEvent *m)
         return;                                /* no drag in progress */
     int dx = m->x_root - drag.px;             /* pointer delta since grab */
     int dy = m->y_root - drag.py;
+    drag.lx = m->x_root;                       /* edge-tiling wants the   */
+    drag.ly = m->y_root;                       /* release position        */
     Client *c = drag.c;
 
     if (drag.mode == DRAG_MOVE) {
@@ -717,7 +722,43 @@ void frame_cancel_drag(Client *c)
     drag.edge = 0;
 }
 
+/*
+ * frame_pointer_release() — the drag ends.  For move drags this is
+ * where edge tiling (section 7) applies: releasing a drag with the
+ * pointer near a screen edge snaps the window to that half, near a
+ * corner to that quarter — the classic Aero Snap gesture, gated by
+ * [windows] edge_snapping.  Resizes just end.
+ */
 void frame_pointer_release(void)
 {
+    Client *c = drag.c;
+    bool move = drag.mode == DRAG_MOVE;
+    int px = drag.lx, py = drag.ly;
     frame_cancel_drag(nullptr);
+    if (!c || !move || !cfg_bool("windows.edge_snapping", true))
+        return;
+    if (c->fullscreen || c->dock)
+        return;
+
+    const int edge = 24;                       /* snap proximity, px      */
+    const int corner = 48;
+    bool left = px <= edge, right = px >= sw - edge;
+    bool top = py <= panel_height() + edge, bottom = py >= sh - edge;
+
+    if (px <= corner && py <= panel_height() + corner)
+        wm_snap(c, SNAP_TL);                   /* screen corners: quarter */
+    else if (px >= sw - corner && py <= panel_height() + corner)
+        wm_snap(c, SNAP_TR);
+    else if (px <= corner && py >= sh - corner)
+        wm_snap(c, SNAP_BL);
+    else if (px >= sw - corner && py >= sh - corner)
+        wm_snap(c, SNAP_BR);
+    else if (left)
+        wm_snap(c, SNAP_L);                    /* plain edges: halves    */
+    else if (right)
+        wm_snap(c, SNAP_R);
+    else if (top)
+        wm_snap(c, SNAP_T);
+    else if (bottom)
+        wm_snap(c, SNAP_B);
 }

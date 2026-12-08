@@ -1,0 +1,492 @@
+/*
+ * backend_x11.c — the X11 implementation of the backend contract
+ * (Backend/, see include/galaxy/backend.h and docs/BACKEND.md).
+ *
+ * This is where the X11 lives so the UI modules do not have to:
+ *   - connection: opens the display, claims the globals (dpy, root,
+ *     sw/sh, the 32-bit ARGB visual) and installs the vtable
+ *   - event translation: XEvent -> GalaxyEvent (pointer, key with
+ *     keysym + unicode, window lifecycle, expose, output changes)
+ *   - surfaces: the one XCreateWindow path every shell surface goes
+ *     through (override-redirect, ARGB glass when compositing)
+ *   - grabs: lock-tolerant key grabs (all 8 lock combinations),
+ *     keyboard/pointer grabs
+ *   - outputs: RandR monitor enumeration (XRRGetMonitors)
+ *   - window list / workspaces: delegates to Window/ (the WM core)
+ *   - idle: the XScreenSaver extension's idle counter, dlopened at
+ *     runtime exactly like the compositor dlopens Xcomposite, so no
+ *     build-time dependency appears
+ *
+ * The WM (Window/), the compositor (Compositor/) and the taskbar
+ * (Taskbar/) remain native X11 consumers — they receive the raw
+ * XEvent alongside the neutral one, because they manage the very
+ * objects the backend abstracts (see docs/BACKEND.md for the seam
+ * map).
+ */
+#include "galaxy/galaxy.h"
+#include "galaxy/backend.h"
+
+#include <dlfcn.h>
+
+#include <X11/keysym.h>
+#include <X11/extensions/Xrandr.h>
+#include <X11/extensions/shape.h>
+
+/* ------------------------------------------------------------------ */
+/* Connection                                                          */
+/* ------------------------------------------------------------------ */
+
+static bool x11_connect(void)
+{
+    dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return false;
+    nscreen = DefaultScreen(dpy);
+    root = RootWindow(dpy, nscreen);
+    sw = DisplayWidth(dpy, nscreen);
+    sh = DisplayHeight(dpy, nscreen);
+
+    /* 32-bit ARGB visual for glass surfaces when a compositor is up */
+    XVisualInfo vinfo;
+    if (XMatchVisualInfo(dpy, nscreen, 32, TrueColor, &vinfo)) {
+        g_have_argb = true;
+        g_argb_visual = vinfo.visual;
+        g_argb_cmap = XCreateColormap(dpy, root, vinfo.visual, AllocNone);
+    }
+    return true;
+}
+
+static void x11_disconnect(void)
+{
+    if (dpy)
+        XCloseDisplay(dpy);
+    dpy = nullptr;
+}
+
+static int x11_fd(void)
+{
+    return dpy ? ConnectionNumber(dpy) : -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Event translation                                                   */
+/* ------------------------------------------------------------------ */
+
+static bool x11_pending(void)
+{
+    return XPending(dpy) > 0;
+}
+
+static bool x11_next(void *native_event)
+{
+    XNextEvent(dpy, native_event);
+    return true;
+}
+
+/* Translate the native modifier mask (identical bits on X11 — see the
+ * GMOD_* contract) and fill a GalaxyPointerEvent from a button or
+ * motion event. */
+static void fill_pointer(GalaxyPointerEvent *p, Window window, int x, int y,
+                         int rx, int ry, unsigned button, unsigned state)
+{
+    *p = (GalaxyPointerEvent){
+        .window = window, .x = x, .y = y, .root_x = rx, .root_y = ry,
+        .button = button, .modifiers = state,
+    };
+}
+
+static bool x11_translate(const void *native_event, GalaxyEvent *out)
+{
+    const XEvent *e = native_event;
+    *out = (GalaxyEvent){ .type = GEV_NONE, .window = e->xany.window };
+    switch (e->type) {
+    case ButtonPress:
+    case ButtonRelease:
+        out->type = e->type == ButtonPress ? GEV_POINTER_PRESS
+                                           : GEV_POINTER_RELEASE;
+        fill_pointer(&out->u.pointer, e->xbutton.window, e->xbutton.x,
+                     e->xbutton.y, e->xbutton.x_root, e->xbutton.y_root,
+                     e->xbutton.button, e->xbutton.state);
+        return true;
+    case MotionNotify:
+        out->type = GEV_POINTER_MOTION;
+        fill_pointer(&out->u.pointer, e->xmotion.window, e->xmotion.x,
+                     e->xmotion.y, e->xmotion.x_root, e->xmotion.y_root,
+                     0, e->xmotion.state);
+        return true;
+    case EnterNotify:
+        out->type = GEV_POINTER_ENTER;
+        fill_pointer(&out->u.pointer, e->xcrossing.window, e->xcrossing.x,
+                     e->xcrossing.y, e->xcrossing.x_root, e->xcrossing.y_root,
+                     0, e->xcrossing.state);
+        return true;
+    case LeaveNotify:
+        out->type = GEV_POINTER_LEAVE;
+        fill_pointer(&out->u.pointer, e->xcrossing.window, e->xcrossing.x,
+                     e->xcrossing.y, e->xcrossing.x_root, e->xcrossing.y_root,
+                     0, e->xcrossing.state);
+        return true;
+    case KeyPress:
+    case KeyRelease: {
+        out->type = e->type == KeyPress ? GEV_KEY_PRESS : GEV_KEY_RELEASE;
+        const XKeyEvent *k = &e->xkey;
+        char buf[8];
+        int len = XLookupString((XKeyEvent *)k, buf, sizeof buf - 1,
+                                nullptr, nullptr);
+        out->u.key = (GalaxyKeyEvent){
+            .window = k->window,
+            .keysym = (uint32_t)XLookupKeysym(
+                (XKeyEvent *)k, (k->state & ShiftMask) ? 1 : 0),
+            .unicode = (len >= 1 && (unsigned char)buf[0] >= 32 &&
+                        buf[0] != 127) ? (uint32_t)(unsigned char)buf[0] : 0,
+            .modifiers = k->state,
+        };
+        return true;
+    }
+    case Expose:
+        out->type = GEV_EXPOSE;
+        out->u.expose = (GalaxyRect){ .x = e->xexpose.x, .y = e->xexpose.y,
+                                      .width = e->xexpose.width,
+                                      .height = e->xexpose.height };
+        return true;
+    case MapNotify:
+        out->type = GEV_WINDOW_MAP;
+        out->u.window = e->xmap.window;
+        return true;
+    case UnmapNotify:
+        out->type = GEV_WINDOW_UNMAP;
+        out->u.window = e->xunmap.window;
+        return true;
+    case DestroyNotify:
+        out->type = GEV_WINDOW_DESTROY;
+        out->u.window = e->xdestroywindow.window;
+        return true;
+    case ConfigureNotify:
+        out->type = GEV_WINDOW_CONFIGURE;
+        out->u.configure = (GalaxyRect){ .x = e->xconfigure.x,
+                                         .y = e->xconfigure.y,
+                                         .width = e->xconfigure.width,
+                                         .height = e->xconfigure.height };
+        return true;
+    default:
+        /* RandR output changes surface through the compositor's event
+         * base (Compositor/compositor.c owns the RandR select); the
+         * neutral loop learns about them via GEV_OUTPUT_CHANGE emitted
+         * there.  Everything else (focus tracking is pointer-driven
+         * in this WM) has no neutral meaning. */
+        return false;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Surfaces                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * backend_surface_create() — the one window-creation path for shell
+ * surfaces.  Glass surfaces get the 32-bit ARGB visual when a
+ * compositor is running and the server has one; the software path
+ * inherits the screen visual so translucency is flattened (the same
+ * policy the modules' inline code applied before this moved here).
+ */
+GWindow backend_surface_create(const GalaxySurfaceDesc *desc)
+{
+    XSetWindowAttributes attrs = { 0 };
+    attrs.event_mask = 0;
+    if (desc->events & GEM_EXPOSE)      attrs.event_mask |= ExposureMask;
+    if (desc->events & GEM_PRESS)       attrs.event_mask |= ButtonPressMask;
+    if (desc->events & GEM_RELEASE)     attrs.event_mask |= ButtonReleaseMask;
+    if (desc->events & GEM_MOTION)       attrs.event_mask |= PointerMotionMask;
+    if (desc->events & GEM_LEAVE)        attrs.event_mask |= LeaveWindowMask;
+    if (desc->events & GEM_ENTER)        attrs.event_mask |= EnterWindowMask;
+    if (desc->events & GEM_KEY_PRESS)    attrs.event_mask |= KeyPressMask;
+    if (desc->events & GEM_KEY_RELEASE)  attrs.event_mask |= KeyReleaseMask;
+    attrs.background_pixmap = None;
+    attrs.override_redirect = desc->unmanaged ? True : False;
+
+    if (desc->glass && g_composite && g_have_argb) {
+        attrs.colormap = g_argb_cmap;
+        attrs.border_pixel = 0;
+        return XCreateWindow(dpy, root, desc->x, desc->y,
+                             (unsigned)desc->width, (unsigned)desc->height, 0,
+                             32, InputOutput, g_argb_visual,
+                             CWEventMask | CWBackPixmap | CWOverrideRedirect |
+                             CWColormap | CWBorderPixel, &attrs);
+    }
+    return XCreateWindow(dpy, root, desc->x, desc->y,
+                         (unsigned)desc->width, (unsigned)desc->height, 0,
+                         CopyFromParent, InputOutput, CopyFromParent,
+                         CWEventMask | CWBackPixmap | CWOverrideRedirect,
+                         &attrs);
+}
+
+void backend_surface_configure(GWindow w, int x, int y, int wd, int ht)
+{
+    XMoveResizeWindow(dpy, w, x, y, (unsigned)wd, (unsigned)ht);
+}
+
+void backend_surface_move(GWindow w, int x, int y)
+{
+    XMoveWindow(dpy, w, x, y);
+}
+
+void backend_surface_map(GWindow w)      { XMapWindow(dpy, w); }
+void backend_surface_unmap(GWindow w)    { XUnmapWindow(dpy, w); }
+void backend_surface_raise(GWindow w)    { XRaiseWindow(dpy, w); }
+
+void backend_surface_destroy(GWindow w)
+{
+    XDestroyWindow(dpy, w);
+}
+
+void backend_surface_input_region(GWindow w, const GalaxyRect *rects,
+                                  int count)
+{
+    /* XShape input region: an empty set makes the surface
+     * click-through (scrim / wallpaper pattern); rectangles restrict
+     * input to where the surface actually has content. */
+    if (!rects || count <= 0)
+        XShapeCombineRectangles(dpy, w, ShapeInput, 0, 0,
+                                nullptr, 0, ShapeSet, Unsorted);
+    else {
+        XRectangle *xr = xmalloc((size_t)count * sizeof *xr);
+        for (int i = 0; i < count; i++) {
+            xr[i].x = (short)rects[i].x;
+            xr[i].y = (short)rects[i].y;
+            xr[i].width = (unsigned short)rects[i].width;
+            xr[i].height = (unsigned short)rects[i].height;
+        }
+        XShapeCombineRectangles(dpy, w, ShapeInput, 0, 0, xr, count,
+                                ShapeSet, Unsorted);
+        free(xr);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Outputs (RandR)                                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * x11_outputs() — enumerate the connected monitors through RandR
+ * (XRRGetMonitors, the same API family the compositor uses for the
+ * refresh rate).  Returns the monitor count; fills <out> up to <cap>
+ * entries when out is non-null.
+ */
+static int x11_outputs(GalaxyOutput *out, int cap)
+{
+    int n = 0;
+    XRRMonitorInfo *monitors = XRRGetMonitors(dpy, root, True, &n);
+    if (!monitors)
+        return 0;
+    if (out && cap > 0) {
+        int fill = n < cap ? n : cap;
+        for (int i = 0; i < fill; i++) {
+            char *name = XGetAtomName(dpy, monitors[i].name);
+            snprintf(out[i].name, sizeof out[i].name, "%s",
+                     name ? name : "?");
+            if (name)
+                XFree(name);
+            out[i].x = monitors[i].x;
+            out[i].y = monitors[i].y;
+            out[i].width = monitors[i].width;
+            out[i].height = monitors[i].height;
+            out[i].primary = (monitors[i].primary != 0);
+        }
+    }
+    XRRFreeMonitors(monitors);
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* Grabs                                                               */
+/* ------------------------------------------------------------------ */
+
+/* The lock modifiers every binding must tolerate: the WM's Super+S
+ * died the moment NumLock was on before this table existed. */
+static const unsigned lock_mods[] = { 0, LockMask, Mod2Mask, Mod5Mask,
+                                       Mod2Mask | LockMask,
+                                       Mod5Mask | LockMask,
+                                       Mod2Mask | Mod5Mask,
+                                       Mod2Mask | Mod5Mask | LockMask };
+
+/*
+ * x11_grab_key() — grab <keysym> with <mods> on the root window for
+ * every combination of Caps/Num/ScrollLock, so the binding survives
+ * any lock state.  False when the keysym has no keycode on this
+ * layout (an input-method keyboard, a headless test).
+ */
+static bool x11_grab_key(unsigned mods, uint32_t keysym)
+{
+    KeyCode kc = XKeysymToKeycode(dpy, (KeySym)keysym);
+    if (!kc)
+        return false;
+    for (size_t j = 0; j < sizeof lock_mods / sizeof lock_mods[0]; j++)
+        XGrabKey(dpy, kc, mods | lock_mods[j], root, False,
+                 GrabModeAsync, GrabModeAsync);
+    return true;
+}
+
+static void x11_ungrab_key(unsigned mods, uint32_t keysym)
+{
+    KeyCode kc = XKeysymToKeycode(dpy, (KeySym)keysym);
+    if (!kc)
+        return;
+    for (size_t j = 0; j < sizeof lock_mods / sizeof lock_mods[0]; j++)
+        XUngrabKey(dpy, kc, mods | lock_mods[j], root);
+}
+
+static bool x11_grab_keyboard(void)
+{
+    return XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync,
+                         CurrentTime) == GrabSuccess;
+}
+
+static void x11_ungrab_keyboard(void)
+{
+    XUngrabKeyboard(dpy, CurrentTime);
+}
+
+/*
+ * x11_grab_pointer() — the modal grab used by popovers and dropdowns:
+ * every press/release/motion event is routed to (and named after)
+ * <window> until released, so a click outside the popup still arrives
+ * as a press on it and dismisses it.  window 0 grabs on the root.
+ */
+static bool x11_grab_pointer(GWindow window, unsigned events)
+{
+    unsigned mask = 0;
+    if (events & GEM_PRESS)   mask |= ButtonPressMask;
+    if (events & GEM_RELEASE) mask |= ButtonReleaseMask;
+    if (events & GEM_MOTION)  mask |= PointerMotionMask;
+    return XGrabPointer(dpy, window ? (Window)window : root, False,
+                        mask ? mask : (ButtonPressMask | ButtonReleaseMask |
+                                      PointerMotionMask),
+                        GrabModeAsync, GrabModeAsync, None, None,
+                        CurrentTime) == GrabSuccess;
+}
+
+static void x11_ungrab_pointer(void)
+{
+    XUngrabPointer(dpy, CurrentTime);
+}
+
+/*
+ * x11_grab_button() — the Super+drag gesture: grab <button> with
+ * <mods> on the root so the WM sees the press even inside client
+ * windows (mods are GMOD_*, translated 1:1 on X11).
+ */
+static bool x11_grab_button(unsigned button, unsigned mods)
+{
+    XGrabButton(dpy, button, mods, root, False,
+                ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                GrabModeAsync, GrabModeAsync, None, None);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Window list & workspaces (delegate to the WM core)                  */
+/* ------------------------------------------------------------------ */
+
+static int x11_window_count(void)
+{
+    int n = 0;
+    for (Client *c = g_clients; c; c = c->next)
+        n++;
+    return n;
+}
+
+static GWindow x11_focused_window(void)
+{
+    return g_focused ? g_focused->win : 0;
+}
+
+static int x11_workspace_count(void)   { return ws_count; }
+static int x11_workspace_current(void) { return ws_current; }
+
+static bool x11_switch_workspace(int index)
+{
+    if (index < 0 || index >= ws_count)
+        return false;
+    wm_switch_ws(index, true);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Idle (XScreenSaver via runtime dlopen — the compositor's pattern)    */
+/* ------------------------------------------------------------------ */
+
+/* The XScreenSaverInfo layout (only the fields we read) — declared
+ * locally so libxss stays a runtime-only dependency, exactly like the
+ * compositor's libXcomposite dlopen. */
+typedef struct {
+    Window window;                 /* screen saver window */
+    int state;                     /* ScreenSaverOff/On/Disabled */
+    int kind;                      /* Blanked/Internal/External */
+    unsigned long til_or_since;   /* ms */
+    unsigned long idle;            /* ms — the idle counter we want */
+    unsigned long eventMask;
+} XssInfo;
+
+static struct {
+    void *lib;
+    Bool (*query_info)(Display *, Drawable, XssInfo *);
+} xss;
+
+static unsigned x11_idle_seconds(void)
+{
+    if (!xss.query_info) {          /* resolve once, tolerate absence */
+        xss.lib = dlopen("libXss.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (!xss.lib)
+            return 0;
+        xss.query_info = (Bool (*)(Display *, Drawable, XssInfo *))
+            dlsym(xss.lib, "XScreenSaverQueryInfo");
+        if (!xss.query_info) {
+            dlclose(xss.lib);
+            xss.lib = nullptr;
+            return 0;
+        }
+    }
+    XssInfo info;
+    if (!xss.query_info(dpy, root, &info))
+        return 0;
+    return (unsigned)(info.idle / 1000);
+}
+
+/* ------------------------------------------------------------------ */
+/* The vtable                                                          */
+/* ------------------------------------------------------------------ */
+
+static GalaxyBackend backend_x11 = {
+    .name            = "x11",
+    .connect         = x11_connect,
+    .disconnect      = x11_disconnect,
+    .fd              = x11_fd,
+    .pending         = x11_pending,
+    .next            = x11_next,
+    .translate       = x11_translate,
+    .outputs         = x11_outputs,
+    .grab_key        = x11_grab_key,
+    .ungrab_key      = x11_ungrab_key,
+    .grab_keyboard   = x11_grab_keyboard,
+    .ungrab_keyboard = x11_ungrab_keyboard,
+    .grab_pointer    = x11_grab_pointer,
+    .ungrab_pointer  = x11_ungrab_pointer,
+    .grab_button     = x11_grab_button,
+    .window_count    = x11_window_count,
+    .focused_window  = x11_focused_window,
+    .workspace_count = x11_workspace_count,
+    .workspace_current = x11_workspace_current,
+    .switch_workspace  = x11_switch_workspace,
+    .idle_seconds    = x11_idle_seconds,
+    .lock_screen     = nullptr,     /* section 4: the lock surface */
+};
+
+/* The active backend (include/galaxy/backend.h's global). */
+GalaxyBackend *backend = &backend_x11;
+
+bool backend_x11_init(void)
+{
+    if (!backend_x11.connect())
+        return false;
+    return true;
+}

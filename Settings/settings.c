@@ -126,6 +126,11 @@ static const SettingRow s_rows[] = {
     { .kind = SET_TOGGLE,  .label = "Window shadows", .key = "compositor.shadows",
       .def_bool = true, .on_change = hook_generic },
 
+    /* Notifications */
+    { .kind = SET_TOGGLE,  .label = "Do not disturb",
+      .key = "notifications.dnd",
+      .def_bool = false, .on_change = hook_generic },
+
     /* Panel applets */
     { .kind = SET_TOGGLE,  .label = "System monitor", .key = "applets.sysmon",
       .def_bool = true, .on_change = hook_generic },
@@ -619,54 +624,39 @@ void settings_toggle(void)
 {
     if (set_open) {
         set_open = false;
-        XUnmapWindow(dpy, set_win);
+        backend_surface_unmap(set_win);
         return;
     }
     compute_layout();
     if (!set_win) {
-        XSetWindowAttributes attrs;
-        attrs.override_redirect = True;
-        attrs.event_mask = ExposureMask | ButtonPressMask;
-        attrs.background_pixmap = None;
-        attrs.colormap = g_argb_cmap;
-        attrs.border_pixel = 0;
-        if (g_composite && g_have_argb)
-            set_win = XCreateWindow(dpy, root, (sw - set_w) / 2,
-                                    panel_height() + 40, (unsigned)set_w,
-                                    (unsigned)set_h, 0, 32, InputOutput,
-                                    g_argb_visual,
-                                    CWEventMask | CWBackPixmap |
-                                    CWOverrideRedirect | CWColormap |
-                                    CWBorderPixel, &attrs);
-        else
-            set_win = XCreateWindow(dpy, root, (sw - set_w) / 2,
-                                    panel_height() + 40, (unsigned)set_w,
-                                    (unsigned)set_h, 0, CopyFromParent,
-                                    InputOutput, CopyFromParent,
-                                    CWEventMask | CWBackPixmap |
-                                    CWOverrideRedirect, &attrs);
+        GalaxySurfaceDesc desc = surface_desc((sw - set_w) / 2,
+                                              panel_height() + 40,
+                                              set_w, set_h,
+                                              GEM_EXPOSE | GEM_PRESS,
+                                              true, true);
+        set_win = backend_surface_create(&desc);
     } else {
-        XMoveResizeWindow(dpy, set_win, (sw - set_w) / 2,
+        backend_surface_configure(set_win, (sw - set_w) / 2,
                           panel_height() + 40, (unsigned)set_w,
                           (unsigned)set_h);
         galaxy_cairo_resize(set_win, set_w, set_h);
     }
     set_open = true;
     settings_paint();
-    XMapWindow(dpy, set_win);
-    XRaiseWindow(dpy, set_win);
+    backend_surface_map(set_win);
+    backend_surface_raise(set_win);
 }
 
 bool settings_is_open(void)          { return set_open; }
-bool settings_is_window(Window w)    { return set_open && w == set_win; }
+bool settings_is_window(GWindow w)   { return set_open && w == set_win; }
 
 /*
  * settings_button() — the row table owns settings input policy; the
  * reusable components provide the shared control geometry and drawing.
  */
-void settings_button(XButtonEvent *ev)
+void settings_button(const GalaxyPointerEvent *ev)
 {
-    if (!set_open || ev->window != set_win || ev->button != 1)
+    if (!set_open || ev->window != set_win || ev->button != GBUTTON_LEFT)
         return;
     int x = ev->x, y = ev->y;
 
@@ -721,14 +711,13 @@ void settings_button(XButtonEvent *ev)
  * no WM shortcut fires while the dialog is open.  Returns true when
  * the event was consumed.
  */
-bool settings_key(XKeyEvent *e)
+bool settings_key(const GalaxyKeyEvent *e)
 {
     if (!set_open)
         return false;
-    if (e->type == KeyPress &&
-            e->keycode == XKeysymToKeycode(dpy, XK_Escape)) {
+    if (e->keysym == GALAXY_KEY_Escape) {
         settings_toggle();
         return true;
     }
-    return e->type == KeyPress;      /* swallow plain keys while open */
+    return true;      /* swallow plain keys while open */
 }

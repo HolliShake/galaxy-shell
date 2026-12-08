@@ -30,6 +30,9 @@
 #define HEAD_H       72                      /* query area above the rows */
 #define FOOT_H       38                      /* hint bar below the rows   */
 
+/* Up to this many desktop-entry actions (Actions=) render on a row. */
+#define MAX_ACTIONS 3
+
 /*
  * App — one parsed .desktop entry (only the fields the launcher uses).
  */
@@ -38,21 +41,29 @@ typedef struct App {
     char generic[96];       /* GenericName=  extra match target            */
     char exec[384];         /* Exec=         command to run                */
     char icon[128];         /* Icon=         icon-theme name or path       */
+    char id[96];            /* desktop-file id (frecency key)              */
     bool terminal;          /* Terminal=     run via a terminal emulator  */
+    char action_names[MAX_ACTIONS][48];    /* [Desktop Action …] Name=     */
+    char action_execs[MAX_ACTIONS][384];  /* … and their Exec=            */
+    int  n_actions;
 } App;
 
 static App  apps[MAX_APPS];  /* the scanned catalog, sorted by name */
 static int  n_apps = 0;      /* entries in apps                     */
 
 /*
- * matches — the current filter result.  Entry 0 is the "Run: <query>"
- * row when the query is non-empty (stored as a null App*); the rest
- * point into apps.  sel is the selected index into this array, offset
- * is the first visible row (a window into the list).
+ * matches — the current filter result.  The special rows — calculator,
+ * run-command and web-search — lead the list when their query applies;
+ * the app rows follow.  sel is the selected index into this array,
+ * offset is the first visible row (a window into the list).
  */
-static App *matches[MAX_APPS + 1];      /* +1 for the run-command row  */
-static int  n_matches = 0;
-static bool has_run_row = false;
+typedef enum { RK_APP, RK_RUN, RK_SEARCH, RK_CALC } RowKind;
+
+static App    *matches[MAX_APPS + 3];  /* special rows + the catalog   */
+static RowKind kinds[MAX_APPS + 3];
+static int     n_matches = 0;
+static double  calc_result;            /* RK_CALC: the evaluated value */
+static char    calc_text[48];          /* "= 42" for display          */
 
 static Window lwin = None;   /* the full-screen overlay window          */
 static bool   open = false;  /* is the launcher currently shown         */
@@ -70,7 +81,7 @@ bool launcher_is_open(void)   { return open; }
  * launcher_is_window() — is <w> the launcher window?  Used to route
  * Expose events back to launcher_paint().
  */
-bool launcher_is_window(Window w) { return open && w == lwin; }
+bool launcher_is_window(GWindow w) { return open && w == lwin; }
 
 /* ------------------------------------------------------------------ */
 /* .desktop scanning                                                    */
@@ -101,16 +112,44 @@ static void parse_desktop_file(const char *path)
     bool in_main = false, no_display = false, is_app = false;
     char line[512];
 
+    /* the desktop-file id (frecency key): the basename */
+    const char *base = strrchr(path, '/');
+    snprintf(a.id, sizeof a.id, "%.95s", base ? base + 1 : path);
+
+    /* while reading [Desktop Action <id>] groups: which group index
+     * (into the Actions= list) we are in, or -1 when in another */
+    int action_slot = -1;
+    char action_ids[MAX_ACTIONS][96];
+    int n_action_ids = 0;
+
     while (fgets(line, sizeof line, f)) {      /* line by line */
         if (line[0] == '[') {                  /* section header */
-            if (!in_main && strncmp(line, "[Desktop Entry]", 15) == 0)
+            if (!in_main && strncmp(line, "[Desktop Entry]", 15) == 0) {
                 in_main = true;               /* the group we want */
-            else if (in_main)
-                break;                       /* next section: done */
+            } else if (in_main &&
+                       strncmp(line, "[Desktop Action ", 16) == 0 &&
+                       n_action_ids < MAX_ACTIONS) {
+                /* remember the group id; map it to a slot below */
+                sscanf(line + 16, "%95[^]]", action_ids[n_action_ids]);
+                n_action_ids++;
+                action_slot = n_action_ids - 1;
+            } else if (in_main) {
+                action_slot = -1;             /* unrelated section */
+                if (line[0] != '[')
+                    break;                   /* plain key: done */
+            }
             continue;
         }
         if (!in_main)
             continue;                         /* before our group */
+
+        if (action_slot >= 0) {               /* inside an action group */
+            if (strncmp(line, "Name=", 5) == 0)
+                sscanf(line + 5, "%47[^\n]", a.action_names[action_slot]);
+            else if (strncmp(line, "Exec=", 5) == 0)
+                sscanf(line + 5, "%383[^\n]", a.action_execs[action_slot]);
+            continue;
+        }
         if (!a.name[0] && strncmp(line, "Name=", 5) == 0)
             sscanf(line + 5, "%95[^\n]", a.name);
         else if (!a.generic[0] && strncmp(line, "GenericName=", 12) == 0)
@@ -133,8 +172,31 @@ static void parse_desktop_file(const char *path)
             a.terminal = (strncmp(line + 9, "true", 4) == 0);
         else if (strncmp(line, "Type=", 5) == 0)
             is_app = (strncmp(line + 5, "Application", 11) == 0);
+        else if (strncmp(line, "Actions=", 8) == 0) {
+            /* pre-register the listed action ids so their groups can
+             * be matched even if they appear after other sections */
+            char ids[512];
+            if (sscanf(line + 8, "%511[^\n]", ids) == 1) {
+                char *save = nullptr;
+                for (char *tok = strtok_r(ids, ",;", &save);
+                        tok && n_action_ids < MAX_ACTIONS;
+                        tok = strtok_r(nullptr, ",;", &save)) {
+                    while (*tok == ' ') tok++;
+                    snprintf(action_ids[n_action_ids],
+                             sizeof action_ids[n_action_ids], "%s", tok);
+                    n_action_ids++;
+                }
+            }
+        }
     }
     fclose(f);
+
+    /* Only keep action groups whose group id was listed in Actions=
+     * AND that carry an Exec= — the spec requires both. */
+    a.n_actions = 0;
+    for (int i = 0; i < n_action_ids; i++)
+        if (a.action_execs[i][0] && a.action_names[i][0])
+            a.n_actions = i + 1;
 
     /* keep only usable, visible applications */
     if (a.name[0] && a.exec[0] && !no_display && is_app)
@@ -181,6 +243,275 @@ static int app_cmp(const void *a, const void *b)
  * app_matches() — does app <a> match the (case-insensitive) query?
  * Hits count in the app name, the generic name or the exec line.
  */
+/* ------------------------------------------------------------------ */
+/* Frecency — launch-count ranking with recency decay                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The store persists in $XDG_CACHE_HOME/galaxyshell/frecency (default
+ * ~/.cache/…): one "id count last_used_ms" triple per line.  The score
+ * is the classic frequency / (1 + age_hours)^1.25, so heavy use wins
+ * and old habits fade — the ordering GNOME Shell and Spotlight use.
+ */
+#define FREC_MAX 512
+typedef struct {
+    char id[96];
+    unsigned count;
+    unsigned long last_ms;
+} FrecEntry;
+static FrecEntry frec[FREC_MAX];
+static int n_frec;
+
+static FrecEntry *frec_find(const char *id)
+{
+    for (int i = 0; i < n_frec; i++)
+        if (strcmp(frec[i].id, id) == 0)
+            return &frec[i];
+    return nullptr;
+}
+
+static double frec_score(const App *a)
+{
+    FrecEntry *e = frec_find(a->id);
+    if (!e || !e->count)
+        return 0.0;
+    double hours = (double)(now_ms() - e->last_ms) / 3600000.0;
+    return (double)e->count / pow(1.0 + hours, 1.25);
+}
+
+/* frecency_path() — the store's location, under XDG_CACHE_HOME. */
+static void frecency_path(char *out, size_t cap)
+{
+    const char *cache = getenv("XDG_CACHE_HOME");
+    if (!cache || !*cache) {
+        const char *home = getenv("HOME");
+        if (!home) home = "/tmp";
+        snprintf(out, cap, "%s/.cache/galaxyshell/frecency", home);
+    } else {
+        snprintf(out, cap, "%s/galaxyshell/frecency", cache);
+    }
+}
+
+static void frec_load(void)
+{
+    char path[512];
+    frecency_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char line[256];
+    while (n_frec < FREC_MAX && fgets(line, sizeof line, f)) {
+        char id[96];
+        unsigned count;
+        unsigned long last;
+        if (sscanf(line, "%95s %u %lu", id, &count, &last) == 3) {
+            snprintf(frec[n_frec].id, sizeof frec[n_frec].id, "%s", id);
+            frec[n_frec].count = count;
+            frec[n_frec].last_ms = last;
+            n_frec++;
+        }
+    }
+    fclose(f);
+}
+
+static void frec_save(void)
+{
+    char path[512];
+    frecency_path(path, sizeof path);
+    char dir[512];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        *slash = '\0';
+        mkdir(dir, 0700);            /* XDG cache dir; ignore failure */
+    }
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return;
+    for (int i = 0; i < n_frec; i++)
+        fprintf(f, "%s %u %lu\n", frec[i].id, frec[i].count, frec[i].last_ms);
+    fclose(f);
+}
+
+/*
+ * frec_record() — a launch happened: bump the count, stamp the time
+ * and persist, so the ranking survives restarts.
+ */
+static void frec_record(const char *id)
+{
+    FrecEntry *e = frec_find(id);
+    if (!e) {
+        if (n_frec >= FREC_MAX)      /* full: drop the stalest entry */
+            return;
+        e = &frec[n_frec++];
+        snprintf(e->id, sizeof e->id, "%s", id);
+        e->count = 0;
+    }
+    e->count++;
+    e->last_ms = now_ms();
+    frec_save();
+}
+
+/* ------------------------------------------------------------------ */
+/* Calculator — arithmetic queries                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A tiny recursive-descent evaluator for + - * / % ^ ( ) and unary
+ * minus over decimal numbers, written without strtod so the locale's
+ * decimal-point setting can never surprise the grammar.  Returns true
+ * when the WHOLE query is one expression; the result lands in *out.
+ */
+static const char *calc_p;               /* the cursor */
+
+static void calc_skip(void)
+{
+    while (*calc_p == ' ' || *calc_p == '\t')
+        calc_p++;
+}
+
+static bool calc_expr(double *out);
+
+static bool calc_number(double *out)
+{
+    calc_skip();
+    double v = 0.0;
+    bool digits = false;
+    while (*calc_p >= '0' && *calc_p <= '9') {
+        v = v * 10.0 + (*calc_p - '0');
+        calc_p++;
+        digits = true;
+    }
+    if (*calc_p == '.') {                       /* fraction */
+        calc_p++;
+        double scale = 0.1;
+        while (*calc_p >= '0' && *calc_p <= '9') {
+            v += (*calc_p - '0') * scale;
+            scale *= 0.1;
+            calc_p++;
+            digits = true;
+        }
+    }
+    if (!digits)
+        return false;
+    *out = v;
+    return true;
+}
+
+static bool calc_unary(double *out)
+{
+    calc_skip();
+    if (*calc_p == '-') {
+        calc_p++;
+        if (!calc_unary(out))
+            return false;
+        *out = -*out;
+        return true;
+    }
+    if (*calc_p == '(') {
+        calc_p++;
+        double v;
+        if (!calc_expr(&v))
+            return false;
+        calc_skip();
+        if (*calc_p != ')')
+            return false;
+        calc_p++;
+        *out = v;
+        return true;
+    }
+    return calc_number(out);
+}
+
+static bool calc_power(double *out)
+{
+    if (!calc_unary(out))
+        return false;
+    calc_skip();
+    if (*calc_p == '^') {
+        calc_p++;
+        double rhs;
+        if (!calc_power(&rhs))                  /* right-associative */
+            return false;
+        *out = pow(*out, rhs);
+    }
+    return true;
+}
+
+static bool calc_term(double *out)
+{
+    if (!calc_power(out))
+        return false;
+    for (;;) {
+        calc_skip();
+        char op = *calc_p;
+        if (op != '*' && op != '/' && op != '%')
+            return true;
+        calc_p++;
+        double rhs;
+        if (!calc_power(&rhs))
+            return false;
+        if (op == '*')
+            *out = *out * rhs;
+        else {
+            if (rhs == 0.0)
+                return false;                   /* division by zero */
+            *out = op == '/' ? *out / rhs : fmod(*out, rhs);
+        }
+    }
+}
+
+static bool calc_expr(double *out)
+{
+    if (!calc_term(out))
+        return false;
+    for (;;) {
+        calc_skip();
+        char op = *calc_p;
+        if (op != '+' && op != '-')
+            return true;
+        calc_p++;
+        double rhs;
+        if (!calc_term(&rhs))
+            return false;
+        *out = op == '+' ? *out + rhs : *out - rhs;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Web search                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * search_command() — build "xdg-open <engine>?q=<encoded query>" from
+ * [launcher] search_url (default: DuckDuckGo).  The query is
+ * percent-encoded so shell metacharacters and URLs stay intact.
+ */
+static void search_command(const char *q, char *out, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    char enc[320];
+    size_t o = 0;
+    for (const char *p = q; *p && o + 4 < sizeof enc; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+            enc[o++] = (char)c;
+        else {
+            enc[o++] = '%';
+            enc[o++] = hex[c >> 4];
+            enc[o++] = hex[c & 15];
+        }
+    }
+    enc[o] = '\0';
+    const char *engine = cfg_str("launcher.search_url",
+                                "https://duckduckgo.com/?q=");
+    snprintf(out, cap, "xdg-open \"%s%s\"", engine, enc);
+}
+
+/*
+ * app_matches() — case-insensitive substring match against the app's
+ * name, generic name and Exec= line.
+ */
 static bool app_matches(App *a, const char *q)
 {
     if (strcasestr(a->name, q))
@@ -193,21 +524,82 @@ static bool app_matches(App *a, const char *q)
 }
 
 /*
+ * calc_try() — is the query one arithmetic expression?  Requires at
+ * least one operator (a bare "42" is a search, not a calculation) and
+ * the whole string consumed; formats the result into calc_text.
+ */
+static bool calc_try(const char *q)
+{
+    bool any_op = false;
+    for (const char *p = q; *p; p++)
+        if (*p == '+' || *p == '-' || *p == '*' || *p == '/' ||
+                *p == '%' || *p == '^')
+            any_op = true;
+    if (!any_op)
+        return false;
+    double v;
+    calc_p = q;
+    if (!calc_expr(&v))
+        return false;
+    calc_skip();
+    if (*calc_p)
+        return false;                          /* trailing junk */
+    if (isnan(v) || isinf(v))
+        return false;
+    if (fabs(v - (double)(long long)v) < 1e-9 &&
+            fabs(v) < 1e15)
+        snprintf(calc_text, sizeof calc_text, "= %lld",
+                 (long long)v);
+    else
+        snprintf(calc_text, sizeof calc_text, "= %.6g", v);
+    calc_result = v;
+    return true;
+}
+
+/* match_cmp() — qsort for app rows: frecency score first, name tie. */
+static int match_cmp(const void *pa, const void *pb)
+{
+    App *a = *(App *const *)pa;
+    App *b = *(App *const *)pb;
+    double sa = frec_score(a), sb = frec_score(b);
+    if (sa > sb)
+        return -1;
+    if (sb > sa)
+        return 1;
+    return strcasecmp(a->name, b->name);
+}
+
+/*
  * recompute_matches() — rebuild the match list for the current query
- * and fix up the selection/scroll position around it:
- *   - a non-empty query gets the "Run: <query>" row at index 0;
- *   - sel is clamped into range, then offset is nudged so the selected
- *     row is always inside the MAX_VISIBLE window.
+ * and fix up the selection/scroll position around it.  The special
+ * rows lead when they apply — the calculator ("= result") for an
+ * arithmetic query, "Run: <query>" for any non-empty query, the web
+ * search row — then the matching apps, ordered by frecency (launch
+ * count with recency decay) so what you launch most floats up.
  */
 static void recompute_matches(void)
 {
     n_matches = 0;
-    has_run_row = query[0] != '\0';
-    if (has_run_row)
-        matches[n_matches++] = nullptr;       /* run-command row */
-    for (int i = 0; i < n_apps && n_matches < MAX_APPS; i++)
-        if (app_matches(&apps[i], query))    /* filter the catalog */
-            matches[n_matches++] = &apps[i];
+
+    if (query[0] && calc_try(query)) {
+        matches[n_matches] = nullptr;
+        kinds[n_matches++] = RK_CALC;
+    }
+    if (query[0]) {
+        matches[n_matches] = nullptr;
+        kinds[n_matches++] = RK_RUN;
+        matches[n_matches] = nullptr;
+        kinds[n_matches++] = RK_SEARCH;
+    }
+
+    int n_apps_matched = 0;
+    for (int i = 0; i < n_apps; i++)
+        if (!query[0] || app_matches(&apps[i], query))
+            matches[n_matches + n_apps_matched++] = &apps[i];
+    qsort(matches + n_matches, (size_t)n_apps_matched, sizeof matches[0],
+          match_cmp);
+    n_matches += n_apps_matched;
+
     if (sel >= n_matches)
         sel = n_matches - 1;
     if (sel < 0)
@@ -244,31 +636,65 @@ static void strip_field_codes(char *s)
 }
 
 /*
- * launch_selection() — run the selected row.
- * The run row (matches[sel] == nullptr) executes the raw query;
- * an app row executes its Exec= (field codes stripped), wrapped in
- * "x-terminal-emulator -e" when the entry asked for a terminal.  The
- * overlay closes first — the launcher grabs the keyboard, and the
- * spawned app must receive its input — then spawn() detaches the
- * child so it outlives the shell.
+ * launch_app() — spawn one app row (or one of its desktop actions):
+ * field codes stripped, wrapped in "x-terminal-emulator -e" when the
+ * entry asked for a terminal.  Every launch bumps the frecency store.
+ */
+static void launch_app(App *a, int action)
+{
+    if (!a)
+        return;
+    char exec[384];
+    snprintf(exec, sizeof exec, "%s", a->exec);
+    if (action >= 0 && action < a->n_actions)
+        snprintf(exec, sizeof exec, "%s", a->action_execs[action]);
+    strip_field_codes(exec);
+    char cmd[512];
+    if (a->terminal)
+        snprintf(cmd, sizeof cmd, "x-terminal-emulator -e %s", exec);
+    else
+        snprintf(cmd, sizeof cmd, "%s", exec);
+    frec_record(a->id);                       /* the ranking remembers */
+    launcher_toggle();                        /* close first */
+    spawn(cmd);
+}
+
+/*
+ * launch_selection() — run the selected row.  The calculator row puts
+ * the result into the query (ready to reuse); the run row executes
+ * the raw query; the search row opens the engine; an app row runs its
+ * Exec= (field codes stripped) — or, with <action> >= 0, that desktop
+ * action of the selected app.
  */
 static void launch_selection(void)
 {
+    RowKind kind = kinds[sel];
     App *a = matches[sel];
-    char cmd[512];
-    if (!a) {                                /* run-command row */
-        snprintf(cmd, sizeof cmd, "%s", query);
-    } else {
-        char exec[384];
-        snprintf(exec, sizeof exec, "%s", a->exec);
-        strip_field_codes(exec);
-        if (a->terminal)
-            snprintf(cmd, sizeof cmd, "x-terminal-emulator -e %s", exec);
-        else
-            snprintf(cmd, sizeof cmd, "%s", exec);
+
+    if (kind == RK_CALC) {
+        /* keep the result in the query line: reusable, copyable */
+        snprintf(query, sizeof query, "%.24g", calc_result);
+        sel = 0;
+        offset = 0;
+        recompute_matches();
+        launcher_paint();
+        return;
     }
-    launcher_toggle();                       /* close first */
-    spawn(cmd);
+    if (kind == RK_RUN) {
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "%s", query);
+        launcher_toggle();                   /* close first */
+        spawn(cmd);
+        return;
+    }
+    if (kind == RK_SEARCH) {
+        char cmd[640];
+        search_command(query, cmd, sizeof cmd);
+        launcher_toggle();
+        spawn(cmd);
+        return;
+    }
+    launch_app(a, -1);
 }
 
 /*
@@ -287,10 +713,9 @@ static void launcher_open(void)
     offset = 0;
     recompute_matches();
     launcher_paint();                     /* draw before mapping        */
-    XMapWindow(dpy, lwin);
-    XRaiseWindow(dpy, lwin);     /* map alone does not restack    */
-    if (XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime)
-            != GrabSuccess)
+    backend_surface_map(lwin);
+    backend_surface_raise(lwin);     /* map alone does not restack    */
+    if (!backend->grab_keyboard())
         fprintf(stderr, GALAXY_NAME ": launcher keyboard grab failed\n");
 }
 
@@ -303,8 +728,8 @@ static void launcher_close(void)
     if (!open)
         return;
     open = false;
-    XUngrabKeyboard(dpy, CurrentTime);
-    XUnmapWindow(dpy, lwin);
+    backend->ungrab_keyboard();
+    backend_surface_unmap(lwin);
 }
 
 /*
@@ -327,6 +752,10 @@ void launcher_toggle(void)
  * launcher_key() — one key event while the overlay is open.
  * Returns true when the event was consumed (the WM then ignores it).
  *
+ * The event is the backend-neutral GalaxyKeyEvent: the backend has
+ * already resolved the shift-aware keysym and the typed unicode
+ * character, so this module owns no keymap code.
+ *
  * Super-modified keys fall back to the WM (Super+Space closes us).
  * Handled here: Esc closes; Return launches the selection; Backspace
  * deletes the last query character; Up/Down/Home/End move the
@@ -334,28 +763,29 @@ void launcher_toggle(void)
  * the query.  Unknown keys are swallowed — no WM shortcut may leak
  * into a text field.
  */
-bool launcher_key(XKeyEvent *e)
+bool launcher_key(const GalaxyKeyEvent *e)
 {
     if (!open)
         return false;
 
-    KeySym sym = XLookupKeysym(e, (e->state & ShiftMask) ? 1 : 0);
+    uint32_t sym = e->keysym;
 
     /* modifiers that belong to the WM: fall back to wm_key() */
-    if (e->state & (ControlMask | Mod1Mask | Mod4Mask)) {
-        if (sym == XK_space || sym == XK_Return || sym == XK_Escape)
+    if (e->modifiers & (GMOD_CONTROL | GMOD_ALT | GMOD_SUPER)) {
+        if (sym == ' ' || sym == GALAXY_KEY_Return ||
+                sym == GALAXY_KEY_Escape)
             return false;                    /* let Super+Space close us */
     }
 
     switch (sym) {
-    case XK_Escape:
+    case GALAXY_KEY_Escape:
         launcher_close();
         return true;
-    case XK_Return:
+    case GALAXY_KEY_Return:
         if (n_matches > 0)
             launch_selection();
         return true;
-    case XK_BackSpace:
+    case GALAXY_KEY_BackSpace:
         if (query[0]) {                      /* delete the last char */
             query[strlen(query) - 1] = '\0';
             sel = 0;
@@ -364,26 +794,26 @@ bool launcher_key(XKeyEvent *e)
             launcher_paint();
         }
         return true;
-    case XK_Up:
+    case GALAXY_KEY_Up:
         if (n_matches) {                     /* previous, wrapping */
             sel = ((sel - 1) % n_matches + n_matches) % n_matches;
             recompute_matches();
             launcher_paint();
         }
         return true;
-    case XK_Down:
+    case GALAXY_KEY_Down:
         if (n_matches) {                     /* next, wrapping */
             sel = (sel + 1) % n_matches;
             recompute_matches();
             launcher_paint();
         }
         return true;
-    case XK_Home:
+    case GALAXY_KEY_Home:
         sel = 0;                             /* jump to the top */
         recompute_matches();
         launcher_paint();
         return true;
-    case XK_End:
+    case GALAXY_KEY_End:
         sel = n_matches - 1;                 /* jump to the bottom */
         recompute_matches();
         launcher_paint();
@@ -392,13 +822,25 @@ bool launcher_key(XKeyEvent *e)
         break;
     }
 
-    /* plain typing: append the character to the query */
-    char buf[8];
-    int len = XLookupString(e, buf, sizeof buf - 1, nullptr, nullptr);
-    if (len == 1 && (unsigned char)buf[0] >= 32 && buf[0] != 127) {
+    /* Ctrl+1..3: run the selected app's n-th desktop action */
+    if ((e->modifiers & GMOD_CONTROL) && e->unicode >= '1' && e->unicode <= '9') {
+        int n = (int)(e->unicode - '1');
+        if (kinds[sel] == RK_APP && matches[sel]) {
+            App *a = matches[sel];
+            if (n < a->n_actions) {
+                launch_app(a, n);
+                return true;
+            }
+        }
+        return true;
+    }
+
+    /* plain typing: append the character to the query (the backend
+     * resolved the unicode already — no keymap code here) */
+    if (e->unicode >= 32 && e->unicode != 127) {
         size_t ql = strlen(query);
         if (ql < sizeof query - 1) {          /* stay in the buffer */
-            query[ql] = buf[0];
+            query[ql] = (char)e->unicode;
             query[ql + 1] = '\0';
             sel = 0;                         /* restart at the top */
             offset = 0;
@@ -416,7 +858,7 @@ bool launcher_key(XKeyEvent *e)
  * here).  Left button: a row inside the dialog launches it; a click
  * anywhere else closes the launcher.
  */
-void launcher_button(XButtonEvent *ev)
+void launcher_button(const GalaxyPointerEvent *ev)
 {
     if (!open)
         return;
@@ -424,7 +866,7 @@ void launcher_button(XButtonEvent *ev)
     int X, Y, W, bh;                            /* same rect as paint */
     launcher_dialog_rect(&X, &Y, &W, &bh);
 
-    if (ev->button != 1)                      /* only the left button */
+    if (ev->button != GBUTTON_LEFT)          /* only the left button */
         return;
 
     if (x >= X && x <= X + W && y >= Y && y <= Y + bh) {
@@ -452,8 +894,8 @@ void launcher_button(XButtonEvent *ev)
  * name, or "Run: <query>" for the command row.  <index> feeds the hue
  * rotation.
  */
-static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
-                     int index)
+static void draw_row(Window w, int x, int y, int width, RowKind kind,
+                     App *a, bool is_sel, int index)
 {
     int ts = icon_size() + 12;                 /* tile size */
     int ty = y + (ROW_H - 6 - ts) / 2;
@@ -470,18 +912,16 @@ static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
                                   pal_icon_fallback((unsigned)index),
                                   x + 14, ty, ts, ts, 10);
         galaxy_cairo_stroke_rounded(canvas.context,
-                                    rc8(0x00, 0x00, 0x00, 0x30),
-                                    x + 14, ty, ts, ts, 10, 1);
+                                  rc8(0x00, 0x00, 0x00, 0x30),
+                                  x + 14, ty, ts, ts, 10, 1);
         galaxy_cairo_end(&canvas);
     }
 
-    /* the icon tile: sized to the configured icon size (+ padding) */
-    /* the tile content: themed icon when available, letter otherwise */
+    /* the tile content: themed icon when available, glyph otherwise */
     Picture ipic = None;
     if (a && a->icon[0])
         ipic = icon_get(a->icon, icon_size());
     if (ipic) {
-        /* composite the icon, scaled smoothly to the icon size */
         int isz = icon_size();
         XRenderComposite(dpy, PictOpOver, ipic, None, win_pic(w),
                          0, 0, 0, 0,
@@ -489,12 +929,20 @@ static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
                          (unsigned)isz, (unsigned)isz);
     } else {
         char tile[8];                          /* the tile glyph */
-        if (!a) {
-            tile[0] = 0xc2;                     /* "»" UTF-8 */
-            tile[1] = 0xbb;
+        if (kind == RK_CALC) {
+            tile[0] = '=';
+            tile[1] = 0;
+        } else if (kind == RK_SEARCH) {
+            tile[0] = (char)0xe2;              /* "⌕" magnifier */
+            tile[1] = (char)0x8c;
+            tile[2] = (char)0x95;
+            tile[3] = 0;
+        } else if (kind == RK_RUN || !a) {
+            tile[0] = (char)0xc2;               /* "»" */
+            tile[1] = (char)0xbb;
             tile[2] = 0;
         } else {
-            const char *p = a->name;           /* skip leading blanks */
+            const char *p = a->name;
             while (*p && *p == ' ')
                 p++;
             tile[0] = (char)toupper((unsigned char)(*p ? *p : '?'));
@@ -505,10 +953,15 @@ static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
                   ty + ts / 2 + 5, tile, pal(PAL_BG));
     }
 
-    /* the label: app name, or "Run: <query>" for the command row */
+    /* the label by row kind */
     const char *label;
-    char runlabel[160];
-    if (!a) {
+    char runlabel[192];
+    if (kind == RK_CALC) {
+        label = calc_text;
+    } else if (kind == RK_SEARCH) {
+        snprintf(runlabel, sizeof runlabel, "Search the web for \"%s\"", query);
+        label = runlabel;
+    } else if (kind == RK_RUN) {
         snprintf(runlabel, sizeof runlabel, "Run: %s", query);
         label = runlabel;
     } else {
@@ -518,13 +971,32 @@ static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
     XftFont *f = is_sel ? font_get(FONT_LAUNCH_BOLD) : font_get(FONT_LAUNCH);
     draw_text(w, f, x + 14 + ts + 16, y + ROW_H / 2 - 2, label,
               is_sel ? pal(PAL_ON_PRIMARY) : pal(PAL_TEXT_DIM));
+
+    /* selected app rows show their desktop actions as chips; Ctrl+1..3
+     * runs them (section 8) */
+    if (is_sel && kind == RK_APP && a && a->n_actions) {
+        XftFont *ff = font_get(FONT_LAUNCH_TINY);
+        int cx = x + width - 12;
+        for (int i = a->n_actions - 1; i >= 0; i--) {
+            int cw = text_width(ff, a->action_names[i]) + 18;
+            cx -= cw;
+            if (cx < x + 14 + ts + 16)
+                break;                         /* no room: skip the rest */
+            win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xc0),
+                        pal_alpha(PAL_FRAME, 0xa0),
+                        cx, y + (ROW_H - 26) / 2, cw, 22, 8);
+            draw_text(w, ff, cx + 9, y + ROW_H / 2 - 2, a->action_names[i],
+                      pal(PAL_TEXT_DIM));
+            cx -= 6;
+        }
+    }
 }
 
 /*
  * launcher_window() — the overlay window (the compositor blurs the
  * backdrop behind its dialog before painting it).
  */
-Window launcher_window(void)
+GWindow launcher_window(void)
 {
     return lwin;
 }
@@ -582,8 +1054,8 @@ void launcher_paint(void)
     int n_vis = n_matches < MAX_VISIBLE ? n_matches : MAX_VISIBLE;
     for (int i = 0; i < n_vis; i++) {         /* the visible window */
         int idx = offset + i;
-        draw_row(w, X + 12, rows_y + i * ROW_H, W - 24, matches[idx],
-                 idx == sel, idx);
+        draw_row(w, X + 12, rows_y + i * ROW_H, W - 24, kinds[idx],
+                 matches[idx], idx == sel, idx);
     }
     if (!n_matches) {                         /* empty result hint */
         draw_text(w, font_get(FONT_LAUNCH), X + 30, rows_y + ROW_H,
@@ -593,7 +1065,7 @@ void launcher_paint(void)
     /* footer hints */
     XftFont *ff = font_get(FONT_LAUNCH_TINY);
     draw_text(w, ff, X + 24, Y + bh - 14,
-              "\xe2\x86\xb5 launch      esc close      \xe2\x86\x91\xe2\x86\x93 select",
+              "\xe2\x86\xb5 launch      esc close      \xe2\x86\x91\xe2\x86\x93 select      ctrl+1-3 action",
               pal(PAL_TEXT_DIM));
     char count[32];
     snprintf(count, sizeof count, "%d apps", n_matches);
@@ -610,6 +1082,7 @@ void launcher_paint(void)
  */
 void launcher_init(void)
 {
+    frec_load();                    /* the launch-count ranking (Sec 8) */
     scan_dir("/usr/share/applications");
     const char *home = getenv("HOME");
     if (home) {                               /* user-local entries win */
@@ -620,22 +1093,9 @@ void launcher_init(void)
     qsort(apps, (size_t)n_apps, sizeof apps[0], app_cmp);
     recompute_matches();
 
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = True;            /* unmanaged overlay */
-    attrs.event_mask = ExposureMask | ButtonPressMask;
-    attrs.background_pixmap = None;      /* we paint every pixel ourselves */
-    attrs.colormap = g_argb_cmap;
-    attrs.border_pixel = 0;
-
-    if (g_composite && g_have_argb) {
-        lwin = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, (unsigned)sh, 0,
-                             32, InputOutput, g_argb_visual,
-                             CWEventMask | CWBackPixmap | CWOverrideRedirect |
-                             CWColormap | CWBorderPixel, &attrs);
-    } else {
-        lwin = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, (unsigned)sh, 0,
-                             CopyFromParent, InputOutput, CopyFromParent,
-                             CWEventMask | CWBackPixmap | CWOverrideRedirect,
-                             &attrs);
-    }
+    /* full-screen unmanaged glass surface via the backend interface */
+    GalaxySurfaceDesc desc = surface_desc(0, 0, sw, sh,
+                                          GEM_EXPOSE | GEM_PRESS,
+                                          true, true);
+    lwin = backend_surface_create(&desc);
 }

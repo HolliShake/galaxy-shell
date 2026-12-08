@@ -12,6 +12,7 @@
  * test harness.
  */
 #include "galaxy/galaxy.h"
+#include <ctype.h>
 
 /* Events selected on the root window: substructure lets us intercept
  * MapRequest/ConfigureRequest of new windows before they appear; the
@@ -186,36 +187,199 @@ static int grab_error_handler(Display *d, XErrorEvent *e)
 }
 
 /*
- * s_keys — every keyboard shortcut the WM grabs on the root window,
- * as (keysym, modifier) pairs.  All are Super (Mod4) chords; Shift
- * qualifies some of them (Shift+Tab walks back, Shift+n sends the
- * window to workspace n, Shift+Escape quits).
+ * Configurable keybindings (section 7 of Settings/TODO.md).
+ *
+ * Every shortcut lives in the [keys] section of galaxy.conf as
+ * "<action> = <combo>", where a combo is modifier tokens joined with
+ * '+' plus one key name: "super+space", "super+shift+tab",
+ * "super+ctrl+left", …  Modifier tokens: super, ctrl, alt, shift.
+ * Key names are X keysym names ("space", "return", "escape", "tab",
+ * "left", letters, digits, "f1"…).  Unlisted keys keep the built-in
+ * default; a key set to "" disables it.
  */
-static const struct { KeySym sym; unsigned mods; } s_keys[] = {
-    { XK_space,   Mod4Mask },                    /* launcher             */
-    { XK_Return,  Mod4Mask },                    /* launcher (alternate) */
-    { XK_Tab,     Mod4Mask },                    /* alt-tab forward      */
-    { XK_Tab,     Mod4Mask | ShiftMask },        /* alt-tab backward     */
-    { XK_q,       Mod4Mask },                    /* close window         */
-    { XK_c,       Mod4Mask },                    /* close window (alt)   */
-    { XK_f,       Mod4Mask },                    /* fullscreen           */
-    { XK_m,       Mod4Mask },                    /* maximize             */
-    { XK_i,       Mod4Mask },                    /* minimize to taskbar  */
-    { XK_t,       Mod4Mask },                    /* toggle tiling        */
-    { XK_j,       Mod4Mask },                    /* cycle focus forward  */
-    { XK_k,       Mod4Mask },                    /* cycle focus back      */
-    { XK_h,       Mod4Mask },                    /* master ratio −       */
-    { XK_l,       Mod4Mask },                    /* master ratio +       */
-    { XK_Left,    Mod4Mask }, { XK_Right, Mod4Mask },   /* nudge window */
-    { XK_Up,      Mod4Mask }, { XK_Down,  Mod4Mask },
-    { XK_1, Mod4Mask }, { XK_2, Mod4Mask }, { XK_3, Mod4Mask },
-    { XK_4, Mod4Mask }, { XK_5, Mod4Mask }, { XK_6, Mod4Mask },
-    { XK_s,     Mod4Mask },                    /* settings GUI         */
-    { XK_1, Mod4Mask | ShiftMask }, { XK_2, Mod4Mask | ShiftMask },
-    { XK_3, Mod4Mask | ShiftMask }, { XK_4, Mod4Mask | ShiftMask },
-    { XK_5, Mod4Mask | ShiftMask }, { XK_6, Mod4Mask | ShiftMask },
-    { XK_Escape,  Mod4Mask | ShiftMask },        /* quit the shell       */
+typedef enum {
+    KA_NONE = 0,
+    KA_LAUNCHER,                             /* toggle the run dialog   */
+    KA_ALTTAB, KA_ALTTAB_BACK,               /* cycle windows           */
+    KA_CLOSE, KA_FULLSCREEN, KA_MAXIMIZE, KA_MINIMIZE,
+    KA_SETTINGS, KA_TILING,
+    KA_FOCUS_NEXT, KA_FOCUS_PREV,
+    KA_RATIO_DOWN, KA_RATIO_UP,              /* tiling master column    */
+    KA_SNAP_LEFT, KA_SNAP_RIGHT, KA_SNAP_TOP, KA_SNAP_BOTTOM,
+    KA_SNAP_TL, KA_SNAP_TR, KA_SNAP_BL, KA_SNAP_BR,
+    KA_NUDGE_LEFT, KA_NUDGE_RIGHT, KA_NUDGE_UP, KA_NUDGE_DOWN,
+    KA_WS, KA_SEND_WS,                       /* arg = workspace index   */
+    KA_QUIT,
+} KeyAction;
+
+typedef struct {
+    unsigned   mods;                         /* X11 modifier mask       */
+    KeySym     sym;
+    KeyAction  action;
+    int        arg;
+} KeyBind;
+
+#define MAX_BINDS 64
+static KeyBind s_binds[MAX_BINDS];
+static int     s_nbinds;
+
+/* The default table: config key, action, argument, default combo. */
+static const struct {
+    const char *name;
+    KeyAction action;
+    int arg;
+    const char *combo;
+} s_key_defaults[] = {
+    { "launcher",       KA_LAUNCHER,    0, "super+space" },
+    { "launcher_alt",   KA_LAUNCHER,    0, "super+return" },
+    { "alt_tab",        KA_ALTTAB,      0, "super+tab" },
+    { "alt_tab_back",   KA_ALTTAB_BACK, 0, "super+shift+tab" },
+    { "close",          KA_CLOSE,       0, "super+q" },
+    { "close_alt",      KA_CLOSE,       0, "super+c" },
+    { "fullscreen",     KA_FULLSCREEN,  0, "super+f" },
+    { "maximize",       KA_MAXIMIZE,    0, "super+m" },
+    { "minimize",       KA_MINIMIZE,    0, "super+i" },
+    { "settings",       KA_SETTINGS,    0, "super+s" },
+    { "tiling",         KA_TILING,      0, "super+t" },
+    { "next",           KA_FOCUS_NEXT,  0, "super+j" },
+    { "prev",           KA_FOCUS_PREV,  0, "super+k" },
+    { "ratio_down",     KA_RATIO_DOWN,  0, "super+h" },
+    { "ratio_up",       KA_RATIO_UP,    0, "super+l" },
+    { "snap_left",      KA_SNAP_LEFT,   0, "super+left" },
+    { "snap_right",     KA_SNAP_RIGHT,  0, "super+right" },
+    { "snap_top",       KA_SNAP_TOP,    0, "super+up" },
+    { "snap_bottom",    KA_SNAP_BOTTOM, 0, "super+down" },
+    { "snap_top_left",  KA_SNAP_TL,     0, "super+ctrl+left" },
+    { "snap_top_right", KA_SNAP_TR,     0, "super+ctrl+right" },
+    { "snap_bottom_left",  KA_SNAP_BL,  0, "super+shift+left" },
+    { "snap_bottom_right", KA_SNAP_BR,  0, "super+shift+right" },
+    { "nudge_left",     KA_NUDGE_LEFT,  0, "super+alt+left" },
+    { "nudge_right",    KA_NUDGE_RIGHT, 0, "super+alt+right" },
+    { "nudge_up",       KA_NUDGE_UP,    0, "super+alt+up" },
+    { "nudge_down",     KA_NUDGE_DOWN,  0, "super+alt+down" },
+    { "ws_1", KA_WS, 0, "super+1" }, { "ws_2", KA_WS, 1, "super+2" },
+    { "ws_3", KA_WS, 2, "super+3" }, { "ws_4", KA_WS, 3, "super+4" },
+    { "ws_5", KA_WS, 4, "super+5" }, { "ws_6", KA_WS, 5, "super+6" },
+    { "ws_7", KA_WS, 6, "super+7" }, { "ws_8", KA_WS, 7, "super+8" },
+    { "ws_9", KA_WS, 8, "super+9" },
+    { "send_1", KA_SEND_WS, 0, "super+shift+1" },
+    { "send_2", KA_SEND_WS, 1, "super+shift+2" },
+    { "send_3", KA_SEND_WS, 2, "super+shift+3" },
+    { "send_4", KA_SEND_WS, 3, "super+shift+4" },
+    { "send_5", KA_SEND_WS, 4, "super+shift+5" },
+    { "send_6", KA_SEND_WS, 5, "super+shift+6" },
+    { "send_7", KA_SEND_WS, 6, "super+shift+7" },
+    { "send_8", KA_SEND_WS, 7, "super+shift+8" },
+    { "send_9", KA_SEND_WS, 8, "super+shift+9" },
+    { "quit",           KA_QUIT,        0, "super+shift+escape" },
 };
+
+/*
+ * parse_combo() — "super+shift+left" → (Mod4Mask|ShiftMask, XK_Left).
+ * The final token is the key (an X keysym name); earlier tokens are
+ * modifiers.  Returns False when a token is unknown, so a typo in
+ * galaxy.conf falls back to the default instead of grabbing garbage.
+ */
+
+/* keysym_from_name() — XStringToKeysym with case tolerance: users
+ * write "left", the canonical keysym name is "Left".  Try the token
+ * as-is, then first-letter-capital, then upper, then lower. */
+static KeySym keysym_from_name(const char *name)
+{
+    KeySym sym = XStringToKeysym(name);
+    if (sym != NoSymbol)
+        return sym;
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", name);
+    if (buf[0]) {
+        buf[0] = (char)toupper((unsigned char)buf[0]);
+        sym = XStringToKeysym(buf);
+        if (sym != NoSymbol)
+            return sym;
+        for (char *p = buf; *p; p++)
+            *p = (char)toupper((unsigned char)*p);
+        sym = XStringToKeysym(buf);
+        if (sym != NoSymbol)
+            return sym;
+        for (char *p = buf; *p; p++)
+            *p = (char)tolower((unsigned char)*p);
+        sym = XStringToKeysym(buf);
+    }
+    return sym;
+}
+
+static bool parse_combo(const char *combo, unsigned *mods, KeySym *sym)
+{
+    *mods = 0;
+    *sym = NoSymbol;
+    if (!combo || !*combo)
+        return false;
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", combo);
+    unsigned m = 0;
+    KeySym k = NoSymbol;
+    bool any = false;
+    char *save = nullptr;
+    for (char *tok = strtok_r(buf, "+", &save); tok;
+            tok = strtok_r(nullptr, "+", &save)) {
+        any = true;
+        if (strcasecmp(tok, "super") == 0)          m |= Mod4Mask;
+        else if (strcasecmp(tok, "ctrl") == 0)      m |= ControlMask;
+        else if (strcasecmp(tok, "control") == 0)   m |= ControlMask;
+        else if (strcasecmp(tok, "alt") == 0)       m |= Mod1Mask;
+        else if (strcasecmp(tok, "shift") == 0)     m |= ShiftMask;
+        else k = keysym_from_name(tok);     /* the key (last one wins) */
+    }
+    if (!any || k == NoSymbol)
+        return false;
+    *mods = m;
+    *sym = k;
+    return true;
+}
+
+/*
+ * wm_keybinds_init() — resolve every [keys] entry (config overrides on
+ * top of the defaults), grab it through the backend and remember it
+ * for wm_key().  Bindings beyond the live workspace count are still
+ * grabbed; wm_key ignores out-of-range workspaces.
+ */
+static void wm_keybinds_init(void)
+{
+    char key[32];
+    for (size_t i = 0; i < sizeof s_key_defaults / sizeof s_key_defaults[0]
+                 && s_nbinds < MAX_BINDS; i++) {
+        snprintf(key, sizeof key, "keys.%s", s_key_defaults[i].name);
+        const char *combo = cfg_str(key, s_key_defaults[i].combo);
+        unsigned mods = 0;
+        KeySym sym = NoSymbol;
+        if (!combo || !*combo)
+            continue;                          /* disabled: set to ""     */
+        if (!parse_combo(combo, &mods, &sym) || sym == NoSymbol) {
+            fprintf(stderr, GALAXY_NAME ": ignoring bad keybinding "
+                    "'%s = %s'\n", s_key_defaults[i].name, combo);
+            continue;
+        }
+        if (!backend->grab_key(mods, (uint32_t)sym))
+            continue;                          /* not on this keyboard   */
+        s_binds[s_nbinds++] = (KeyBind){
+            .mods = mods, .sym = sym,
+            .action = s_key_defaults[i].action, .arg = s_key_defaults[i].arg,
+        };
+    }
+}
+
+/* The live bindings' modifier masks are stored with the lock bits
+ * cleared; matches ignore Caps/Num/ScrollLock exactly like the grab. */
+#define WM_LOCK_MASKS (LockMask | Mod2Mask | Mod5Mask)
+
+static KeyBind *find_bind(KeySym sym, unsigned state)
+{
+    unsigned mods = state & ~WM_LOCK_MASKS;
+    for (int i = 0; i < s_nbinds; i++)
+        if (s_binds[i].sym == sym && s_binds[i].mods == mods)
+            return &s_binds[i];
+    return nullptr;
+}
 
 /*
  * wm_init() — claim the WM role and set up global input grabs.
@@ -244,34 +408,18 @@ void wm_init(void)
     }
     s_wm_taken = 1;
 
-    /* keyboard shortcuts.  Every binding is grabbed once per lock-state
-     * variant (Num/Caps/ScrollLock): a passive grab matches the modifier
-     * mask exactly, so a plain Mod4 grab silently stops working the
-     * moment NumLock is on — the classic WM shortcut bug. */
-    static const unsigned lock_mods[] = {
-        0,
-        LockMask,                             /* CapsLock   */
-        Mod2Mask,                             /* NumLock    */
-        Mod5Mask,                             /* ScrollLock */
-        LockMask | Mod2Mask, Mod2Mask | Mod5Mask,
-        LockMask | Mod5Mask, LockMask | Mod2Mask | Mod5Mask,
-    };
-    for (size_t i = 0; i < sizeof s_keys / sizeof s_keys[0]; i++) {
-        KeyCode kc = XKeysymToKeycode(dpy, s_keys[i].sym);
-        if (!kc)                              /* keysym exists on this layout */
-            continue;
-        for (size_t j = 0; j < sizeof lock_mods / sizeof lock_mods[0]; j++)
-            XGrabKey(dpy, kc, s_keys[i].mods | lock_mods[j], root, False,
-                     GrabModeAsync, GrabModeAsync);
-    }
+    /* keyboard shortcuts: the [keys] table (config overrides on the
+     * built-in defaults), grabbed through the backend's lock-tolerant
+     * grab — a passive grab matches the modifier mask exactly, so a
+     * plain Mod4 grab silently stops working the moment NumLock is
+     * on; the backend grabs each binding for all 8 lock states. */
+    wm_keybinds_init();
 
     /* Super+drag anywhere in a window: move / resize */
     for (int button = 1; button <= 3; button++) {
         if (button != 1 && button != 3)      /* only buttons 1 and 3 */
             continue;
-        XGrabButton(dpy, button, Mod4Mask, root, False,
-                    ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-                    GrabModeAsync, GrabModeAsync, None, None);
+        backend->grab_button(button, GMOD_SUPER);
     }
 
     /* adopt clients that already exist on the root */
@@ -310,6 +458,31 @@ static void client_name(Client *c)
         nm = win_text_prop(c->win, XA_WM_NAME);
     snprintf(c->name, sizeof c->name, "%s", (nm && *nm) ? nm : "Stardust");
     free(nm);
+}
+
+/*
+ * apply_opacity() — read the client's _NET_WM_WINDOW_OPACITY (spec: a
+ * CARDINAL, the opacity scaled by 0xffffffff) and scale the
+ * compositor's paint factor of its FRAME — the toplevel the
+ * compositor actually paints.  A missing property means fully
+ * opaque; the property is reread whenever the app changes it.
+ */
+static void apply_opacity(Client *c)
+{
+    Atom type = None;
+    int fmt = 0;
+    unsigned long n = 0, rest = 0;
+    unsigned char *data = nullptr;
+    if (XGetWindowProperty(dpy, c->win, a_net_wm_window_opacity, 0, 1,
+                           False, XA_CARDINAL, &type, &fmt, &n, &rest,
+                           &data) == Success && data && n >= 1) {
+        unsigned long v = *(unsigned long *)data;
+        compositor_set_opacity(c->frame, (double)v / (double)0xffffffffu);
+    }
+    if (data)
+        XFree(data);
+    else
+        compositor_set_opacity(c->frame, 1.0);
 }
 
 /*
@@ -392,6 +565,7 @@ void wm_manage(Window w)
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */
+    apply_opacity(c);                /* honor a pre-set _NET_WM_OPACITY */
     client_link(c);                           /* MRU head (it's focused) */
     ewmh_update_net_client_list();
     ewmh_set_client_states(c);
@@ -681,7 +855,7 @@ void wm_close(Client *c)
  */
 void wm_switch_ws(int target, bool show_osd)
 {
-    if (target < 0 || target >= GALAXY_WS_COUNT)
+    if (target < 0 || target >= ws_count)
         return;
     if (target != ws_current) {
         for (Client *c = g_clients; c; c = c->next)
@@ -721,7 +895,7 @@ void wm_switch_ws(int target, bool show_osd)
  */
 void wm_send_to_ws(Client *c, int target)
 {
-    if (!c || target < 0 || target >= GALAXY_WS_COUNT || target == c->ws)
+    if (!c || target < 0 || target >= ws_count || target == c->ws)
         return;
     bool was_here = (c->ws == ws_current);
     if (was_here && !c->hidden)
@@ -957,46 +1131,95 @@ void wm_alt_tab_abort(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * wm_key() — one KeyPress reached the WM (root grab).
- *
- * The open launcher eats keys first (launcher_key); it also receives
- * plain typing, so everything below only applies to Super chords.
- * While alt-tab is armed, any non-Tab key commits the cycle.  The
- * switch implements the actions documented on the s_keys table.
+ * wm_snap() — snap a window to half or a quarter of the work area
+ * (section 7: window snapping).  <zone> is one of the SNAP_* edges
+ * and corners below.  Snapping opts the window out of tiling (it
+ * becomes floating, like a drag does) and out of maximize/fullscreen
+ * first so the saved geometry survives.
+ */
+void wm_snap(Client *c, int zone)
+{
+    if (!c)
+        return;
+    if (c->fullscreen)
+        wm_set_fullscreen(c, false);
+    if (c->maximized)
+        wm_set_maximized(c, false);
+    c->floating = true;                       /* a snapped window floats */
+
+    const int ax = GALAXY_GAP;
+    const int ay = panel_height() + GALAXY_GAP;
+    const int aw = sw - 2 * GALAXY_GAP;
+    const int ah = sh - panel_height() - taskbar_workarea_height() -
+                   2 * GALAXY_GAP;
+    if (aw < 60 || ah < 60)
+        return;
+
+    int x = ax, y = ay, w = aw / 2, h = ah / 2;
+    switch (zone) {
+    case SNAP_L:  h = ah;                 break;   /* left half     */
+    case SNAP_R:  x += aw / 2; h = ah; w = aw - aw / 2; break;
+    case SNAP_T:  w = aw; h = ah / 2;     break;   /* top half      */
+    case SNAP_B:  y += ah / 2; w = aw; h = ah - ah / 2; break;
+    case SNAP_TL: break;                           /* quarters      */
+    case SNAP_TR: x += aw / 2; w = aw - aw / 2; break;
+    case SNAP_BL: y += ah / 2; h = ah - ah / 2; break;
+    case SNAP_BR: x += aw / 2; y += ah / 2;
+                  w = aw - aw / 2; h = ah - ah / 2; break;
+    default: return;
+    }
+    frame_set_geometry(c, x, y, w, h);
+    frame_draw(c);
+}
+
+/*
+ * nudge() — move a floating window 24 px, the arrow-key fine adjust
+ * (kept on Super+Alt+arrows now that Super+arrows snap).
+ */
+static void nudge(int dx, int dy)
+{
+    if (g_focused && g_focused->floating && !g_focused->hidden)
+        frame_set_geometry(g_focused, g_focused->x + dx, g_focused->y + dy,
+                           g_focused->w, g_focused->h);
+}
+
+/*
+ * wm_key() — one KeyPress reached the WM (root grab).  The keybind
+ * table (wm_keybinds_init) maps the combo to a KeyAction; the switch
+ * implements the action.  Bindings for workspaces beyond ws_count are
+ * ignored here.  While alt-tab is armed, any other bound key commits
+ * the cycle.
  */
 static void wm_key(XKeyEvent *e)
 {
-    if (launcher_is_open() && launcher_key(e))
-        return;                               /* the launcher consumed it */
-    if (settings_is_open() && settings_key(e))
-        return;                               /* the settings GUI ate it */
-
     KeySym sym = XLookupKeysym(e, (e->state & ShiftMask) ? 1 : 0);
-    if (!(e->state & Mod4Mask))
-        return;                              /* all bindings are Super-* */
+    KeyBind *b = find_bind(sym, e->state);
+    if (!b)
+        return;                                /* not one of ours */
 
-    if (s_alttab_active && sym != XK_Tab)
+    if (s_alttab_active && b->action != KA_ALTTAB && b->action != KA_ALTTAB_BACK)
         wm_alt_tab_commit();                  /* any other key finishes it */
 
-    switch (sym) {
-    case XK_space:
-    case XK_Return:
+    switch (b->action) {
+    case KA_LAUNCHER:
         launcher_toggle();
         break;
-    case XK_Tab:
-        wm_alt_tab_step((e->state & ShiftMask) ? -1 : 1);
+    case KA_ALTTAB:
+        wm_alt_tab_step(1);
         break;
-    case XK_q:
-    case XK_c:
+    case KA_ALTTAB_BACK:
+        wm_alt_tab_step(-1);
+        break;
+    case KA_CLOSE:
         if (g_focused) wm_close(g_focused);
         break;
-    case XK_f:
+    case KA_FULLSCREEN:
         if (g_focused) wm_set_fullscreen(g_focused, !g_focused->fullscreen);
         break;
-    case XK_m:
+    case KA_MAXIMIZE:
         if (g_focused) wm_set_maximized(g_focused, !g_focused->maximized);
         break;
-    case XK_i:                                 /* minimize / restore */
+    case KA_MINIMIZE:
         if (g_focused) {
             if (g_focused->minimized)
                 wm_restore(g_focused);
@@ -1004,60 +1227,50 @@ static void wm_key(XKeyEvent *e)
                 wm_minimize(g_focused);
         }
         break;
-    case XK_s:                                 /* settings GUI */
+    case KA_SETTINGS:
         settings_toggle();
         break;
-    case XK_t:
+    case KA_TILING:
         wm_toggle_tiling();
         break;
-    case XK_j:
+    case KA_FOCUS_NEXT:
         wm_cycle_focus(1);
         break;
-    case XK_k:
+    case KA_FOCUS_PREV:
         wm_cycle_focus(-1);
         break;
-    case XK_h:
+    case KA_RATIO_DOWN:
         ws_master_ratio[ws_current] =
             fmax(0.25, ws_master_ratio[ws_current] - 0.05);
         wm_arrange();
         break;
-    case XK_l:
+    case KA_RATIO_UP:
         ws_master_ratio[ws_current] =
             fmin(0.75, ws_master_ratio[ws_current] + 0.05);
         wm_arrange();
         break;
-    case XK_Left:                             /* nudge floating windows */
-        if (g_focused && g_focused->floating && !g_focused->hidden)
-            frame_set_geometry(g_focused, g_focused->x - 24, g_focused->y,
-                               g_focused->w, g_focused->h);
+    case KA_SNAP_LEFT:  wm_snap(g_focused, SNAP_L); break;
+    case KA_SNAP_RIGHT: wm_snap(g_focused, SNAP_R); break;
+    case KA_SNAP_TOP:   wm_snap(g_focused, SNAP_T); break;
+    case KA_SNAP_BOTTOM: wm_snap(g_focused, SNAP_B); break;
+    case KA_SNAP_TL:    wm_snap(g_focused, SNAP_TL); break;
+    case KA_SNAP_TR:    wm_snap(g_focused, SNAP_TR); break;
+    case KA_SNAP_BL:    wm_snap(g_focused, SNAP_BL); break;
+    case KA_SNAP_BR:    wm_snap(g_focused, SNAP_BR); break;
+    case KA_NUDGE_LEFT:  nudge(-24, 0);  break;
+    case KA_NUDGE_RIGHT: nudge(24, 0);   break;
+    case KA_NUDGE_UP:    nudge(0, -24);  break;
+    case KA_NUDGE_DOWN:  nudge(0, 24);   break;
+    case KA_WS:
+        if (b->arg < ws_count)
+            wm_switch_ws(b->arg, true);
         break;
-    case XK_Right:
-        if (g_focused && g_focused->floating && !g_focused->hidden)
-            frame_set_geometry(g_focused, g_focused->x + 24, g_focused->y,
-                               g_focused->w, g_focused->h);
+    case KA_SEND_WS:
+        if (b->arg < ws_count && g_focused)
+            wm_send_to_ws(g_focused, b->arg);
         break;
-    case XK_Up:
-        if (g_focused && g_focused->floating && !g_focused->hidden)
-            frame_set_geometry(g_focused, g_focused->x, g_focused->y - 24,
-                               g_focused->w, g_focused->h);
-        break;
-    case XK_Down:
-        if (g_focused && g_focused->floating && !g_focused->hidden)
-            frame_set_geometry(g_focused, g_focused->x, g_focused->y + 24,
-                               g_focused->w, g_focused->h);
-        break;
-    case XK_1: case XK_2: case XK_3: case XK_4: case XK_5: case XK_6: {
-        int ws = (int)(sym - XK_1);            /* digit → workspace index */
-        if (e->state & ShiftMask) {
-            if (g_focused) wm_send_to_ws(g_focused, ws);   /* move window */
-        } else {
-            wm_switch_ws(ws, true);            /* just switch desktop */
-        }
-        break;
-    }
-    case XK_Escape:
-        if (e->state & ShiftMask)
-            wm_quit_graceful();
+    case KA_QUIT:
+        wm_quit_graceful();
         break;
     default:
         break;
@@ -1185,30 +1398,10 @@ void wm_dispatch(XEvent *e)
 
     case ButtonPress: {
         XButtonEvent *ev = &e->xbutton;
-        if (ev->window == g_panel_win) {       /* a panel applet was hit */
-            panel_click(ev);
-            break;
-        }
-        if (session_menu_is_window(ev->window)) {
-            session_menu_button(ev);
-            break;
-        }
-        if (popover_is_window(ev->window)) {  /* the overflow popover   */
-            popover_button(ev);
-            break;
-        }
-        if (ev->window == taskbar_window()) {  /* a taskbar button was hit */
-            taskbar_click(ev);
-            break;
-        }
-        if (settings_is_open() && settings_is_window(ev->window)) {
-            settings_button(ev);               /* a settings row/button */
-            break;
-        }
-        if (launcher_is_open()) {              /* launcher rows / scrim */
-            launcher_button(ev);
-            break;
-        }
+        /* UI surfaces (panel applets, popovers, taskbar buttons, the
+         * launcher overlay, Settings rows) are routed by shell_dispatch()
+         * in main.c before wm_dispatch() runs; what arrives here is
+         * window management: Super+drag, frames, clients. */
         if (ev->window == root) {
             /* Super+drag anywhere inside a window */
             if (ev->state & Mod4Mask) {
@@ -1246,28 +1439,27 @@ void wm_dispatch(XEvent *e)
         break;
     }
 
-    case LeaveNotify:
-        if (e->xcrossing.window == taskbar_window())
-            taskbar_leave();
-        else {
-            Client *frame = wm_find_frame(e->xcrossing.window);
-            if (frame)
-                frame_pointer_hover(frame, -1, -1);
-        }
+    case LeaveNotify: {
+        /* the panel and the dock track their own hover state through
+         * shell_dispatch() in main.c */
+        Client *frame = wm_find_frame(e->xcrossing.window);
+        if (frame)
+            frame_pointer_hover(frame, -1, -1);
         break;
+    }
 
-    case MotionNotify:
-        if (e->xmotion.window == taskbar_window())
-            taskbar_motion(&e->xmotion);
-        else {
-            Client *frame = wm_find_frame(e->xmotion.window);
-            if (frame)
-                frame_pointer_hover(frame, e->xmotion.x, e->xmotion.y);
-            frame_pointer_motion(&e->xmotion); /* an active drag updates */
-        }
+    case MotionNotify: {
+        /* panel / dock hover goes through shell_dispatch() in main.c */
+        Client *frame = wm_find_frame(e->xmotion.window);
+        if (frame)
+            frame_pointer_hover(frame, e->xmotion.x, e->xmotion.y);
+        frame_pointer_motion(&e->xmotion);     /* an active drag updates */
         break;
+    }
 
     case ButtonRelease:
+        /* the panel's press feedback ends via shell_dispatch() in
+         * main.c; here only the frame drag needs finishing */
         frame_pointer_release();               /* finish the drag */
         break;
 
@@ -1291,7 +1483,9 @@ void wm_dispatch(XEvent *e)
             frame_draw(c);
             taskbar_update();
         }
-        else if (ev->atom == XA_WM_HINTS) {    /* urgency flag changed */
+        else if (ev->atom == a_net_wm_window_opacity)
+            apply_opacity(c);              /* transset-style tools changed it */
+        else if (ev->atom == XA_WM_HINTS) { /* urgency flag changed */
             XWMHints *h = XGetWMHints(dpy, c->win);
             c->urgent = h && (h->flags & XUrgencyHint);
             if (h)
@@ -1305,33 +1499,10 @@ void wm_dispatch(XEvent *e)
     case Expose: {
         if (e->xexpose.count > 0)
             break;                       /* wait for the last in the series */
-        Window w = e->xexpose.window;
-        if (w == g_panel_win) {
-            panel_update();                    /* repaint the panel */
-            break;
-        }
-        if (session_menu_is_window(w)) {
-            session_menu_expose(w);
-            break;
-        }
-        if (popover_is_window(w)) {
-            popover_paint();                   /* redraw the strip */
-            break;
-        }
-        if (w == taskbar_window()) {
-            taskbar_update();                  /* repaint the taskbar */
-            break;
-        }
-        if (settings_is_window(w)) {
-            settings_paint();                  /* redraw the dialog */
-            break;
-        }
-        if (launcher_is_open() && launcher_is_window(w)) {
-            launcher_paint();                  /* redraw the overlay */
-            break;
-        }
-        osd_expose(w);                         /* a bubble needs redrawing */
-        Client *fc = wm_find_frame(w);
+        /* shell surfaces (panel, popovers, taskbar, launcher, Settings,
+         * OSD bubbles) repaint through shell_dispatch() in main.c; here
+         * only a damaged frame decoration needs redrawing */
+        Client *fc = wm_find_frame(e->xexpose.window);
         if (fc)
             frame_draw(fc);                    /* decoration damaged */
         break;

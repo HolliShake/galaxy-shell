@@ -1,12 +1,19 @@
 /*
  * main.c — GalaxyShell entry point and the unified event loop.
  *
- * All shell modules share one Xlib connection and one loop: X events are
+ * All shell modules share one connection and one loop: events are
  * dispatched first to the compositor tracker (which must see every
- * window lifecycle event before the WM mangles the tree) and then to
- * the WM dispatch (which itself routes panel / launcher / OSD events).
- * A select() timeout drives the compositor's animation clock, the
- * panel's second hand and OSD expiry.
+ * window lifecycle event before the WM mangles the tree), then the
+ * backend translates the native event into the neutral GalaxyEvent
+ * and the UI layer (panel + popovers, launcher, Settings, taskbar,
+ * OSD — see include/galaxy/backend.h) gets it first; whatever it does
+ * not consume falls through to the WM dispatch.  A select() timeout
+ * drives the compositor's animation clock, the panel's second hand
+ * and OSD expiry.
+ *
+ * main.c is the backend seam: it is the one module besides
+ * Backend/backend_x11.c, Window/ and Compositor/ that touches native
+ * X11, because it owns the XEvent ⇄ GalaxyEvent translation point.
  */
 #include "galaxy/galaxy.h"
 #include <sys/select.h>
@@ -19,10 +26,141 @@
  * shutdown (restoring clients, unredirecting) happens in the main loop
  * once it notices the flag.
  */
+/* SIGHUP handler: request a config reload (the loop does the work —
+ * only async-signal-safe state may be touched in here). */
+static bool g_reload_requested;
+
 static void on_signal(int sig)
 {
-    (void)sig;
+    if (sig == SIGHUP) {
+        g_reload_requested = true;
+        return;
+    }
     g_running = false;
+}
+
+/*
+ * shell_dispatch() — route one neutral GalaxyEvent to the UI layer:
+ * the panel and its popovers, the launcher overlay, the Settings
+ * dialog, the dock and the OSD bubbles.
+ *
+ * Returns true when the event was consumed — the WM core
+ * (wm_dispatch) then ignores it.  This is the neutral seam from
+ * section 2 of Settings/TODO.md: Panel/, Applets/, Launcher/,
+ * Settings/, OSD/ and Components/ receive GalaxyEvents through these
+ * calls, never XEvents.  (The dock still takes the raw X button/
+ * motion structs — Taskbar/ is an X11 module per docs/BACKEND.md —
+ * but the ROUTING decision is made here on the neutral event.)
+ */
+static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
+{
+    switch (g->type) {
+    case GEV_POINTER_PRESS:
+        if (g->window == g_panel_win) {          /* a panel applet was hit */
+            panel_click(&g->u.pointer);
+            return true;
+        }
+        if (session_menu_is_window(g->window)) {
+            session_menu_button(&g->u.pointer);
+            return true;
+        }
+        if (popover_is_window(g->window)) {      /* the overflow popover */
+            popover_button(&g->u.pointer);
+            return true;
+        }
+        if (g->window == taskbar_window()) {     /* a dock button was hit */
+            taskbar_click(&x->xbutton);
+            return true;
+        }
+        if (osd_is_window(g->window)) {          /* a notification bubble */
+            osd_button(&g->u.pointer);           /* action buttons / dismiss */
+            return true;
+        }
+        if (settings_is_window(g->window)) {
+            settings_button(&g->u.pointer);      /* a settings row/button */
+            return true;
+        }
+        if (launcher_is_open()) {                /* launcher rows / scrim */
+            launcher_button(&g->u.pointer);
+            return true;
+        }
+        return false;
+
+    case GEV_POINTER_RELEASE:
+        if (g->window == g_panel_win)
+            panel_release(&g->u.pointer);   /* press feedback ends; the
+                                              * frame drag still finishes
+                                              * in wm_dispatch */
+        return false;
+
+    case GEV_POINTER_MOTION:
+        if (g->window == g_panel_win) {
+            panel_motion(&g->u.pointer);         /* hover glow retarget */
+            return true;
+        }
+        if (g->window == taskbar_window()) {
+            taskbar_motion(&x->xmotion);
+            return true;
+        }
+        return false;
+
+    case GEV_POINTER_LEAVE:
+        if (g->window == g_panel_win) {
+            panel_leave();                       /* fade the hover glow out */
+            return true;
+        }
+        if (g->window == taskbar_window()) {
+            taskbar_leave();
+            return true;
+        }
+        return false;
+
+    case GEV_KEY_PRESS:
+        /* the open launcher and Settings GUI eat keys before the WM's
+         * Super chords see them (the original wm_key() prefix) */
+        if (launcher_is_open() && launcher_key(&g->u.key))
+            return true;                         /* the launcher consumed it */
+        if (settings_is_open() && settings_key(&g->u.key))
+            return true;                         /* the settings GUI ate it */
+        return false;
+
+    case GEV_EXPOSE:
+        if (x->xexpose.count > 0)
+            return true;                   /* wait for the last in the series */
+        if (g->window == g_panel_win) {
+            panel_expose(g->u.expose.x, g->u.expose.y,
+                        g->u.expose.width, g->u.expose.height);
+            return true;
+        }
+        if (session_menu_is_window(g->window)) {
+            session_menu_expose(g->window);
+            return true;
+        }
+        if (popover_is_window(g->window)) {
+            popover_paint();                    /* redraw the strip */
+            return true;
+        }
+        if (g->window == taskbar_window()) {
+            taskbar_update();                    /* repaint the taskbar */
+            return true;
+        }
+        if (settings_is_window(g->window)) {
+            settings_paint();                    /* redraw the dialog */
+            return true;
+        }
+        if (launcher_is_open() && launcher_is_window(g->window)) {
+            launcher_paint();                    /* redraw the overlay */
+            return true;
+        }
+        if (osd_is_window(g->window)) {
+            osd_expose(g->window);               /* a bubble needs redrawing */
+            return true;
+        }
+        return false;                             /* a frame was damaged */
+
+    default:
+        return false;                             /* WM core territory */
+    }
 }
 
 /*
@@ -32,8 +170,10 @@ static void on_signal(int sig)
  *    of non-client windows first, so its bookkeeping matches the tree
  *    before the WM responds (the WM reparents on MapRequest, which
  *    changes what the tracker would see).
- * 2. The WM dispatch then processes the event for every module
- *    (frames, panel, launcher, OSD included).
+ * 2. The tray host gets its XEmbed protocol events.
+ * 3. The backend translates the event into the neutral GalaxyEvent;
+ *    the UI layer consumes what it owns (shell_dispatch) and the WM
+ *    dispatch receives everything else.
  */
 static void dispatch(XEvent *e)
 {
@@ -78,6 +218,12 @@ static void dispatch(XEvent *e)
         break;
     }
     tray_dispatch(e);
+
+    /* The neutral seam: the UI modules see the GalaxyEvent first; the
+     * WM core runs only when they did not consume it. */
+    GalaxyEvent gev;
+    if (backend->translate(e, &gev) && shell_dispatch(&gev, e))
+        return;
     wm_dispatch(e);
 }
 
@@ -148,6 +294,8 @@ static void shutdown_shell(void)
     XSync(dpy, False);
     syspoll_shutdown();                      /* abort pending queries */
     notifications_shutdown();
+    ipc_shutdown();
+    sni_shutdown();
     session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
@@ -158,7 +306,7 @@ static void shutdown_shell(void)
     theme_shutdown();                        /* close fonts, drop caches */
     XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
     XSync(dpy, False);
-    XCloseDisplay(dpy);
+    backend->disconnect();
 }
 
 /*
@@ -181,25 +329,13 @@ int main(void)
 
     signal(SIGINT,  on_signal);               /* graceful exit on Ctrl+C   */
     signal(SIGTERM, on_signal);               /* ... and on kill          */
-    signal(SIGHUP,  SIG_IGN);                 /* losing a tty must not kill us */
+    signal(SIGHUP,  on_signal);               /* reload config (Sec 9) */
 
-    dpy = XOpenDisplay(nullptr);
-    if (!dpy) {
+    if (!backend_x11_init()) {    /* opens the display, claims dpy/root/sw/sh,
+                                    * the ARGB visual and the backend vtable */
         fprintf(stderr, GALAXY_NAME ": cannot open display %s\n",
                 getenv("DISPLAY") ? getenv("DISPLAY") : "(unset)");
         return 1;
-    }
-    nscreen = DefaultScreen(dpy);             /* first screen of the display */
-    root = RootWindow(dpy, nscreen);
-    sw = DisplayWidth(dpy, nscreen);          /* cached size: hot paths use  */
-    sh = DisplayHeight(dpy, nscreen);         /* it every frame              */
-
-    /* 32-bit ARGB visual for glass surfaces when a compositor is up */
-    XVisualInfo vinfo;
-    if (XMatchVisualInfo(dpy, nscreen, 32, TrueColor, &vinfo)) {
-        g_have_argb = true;
-        g_argb_visual = vinfo.visual;
-        g_argb_cmap = XCreateColormap(dpy, root, vinfo.visual, AllocNone);
     }
 
     config_load();                 /* galaxy.conf from the XDG paths   */
@@ -212,10 +348,12 @@ int main(void)
     wm_init();                      /* claim the WM role       */
     panel_init();                   /* top bar + its applets   */
     tray_init();                    /* XEmbed system tray host */
+    sni_init();                     /* StatusNotifierItem host */
     taskbar_init();                 /* bottom dock + buttons   */
     launcher_init();                /* .desktop scan + overlay */
     osd_init();                      /* bubbles, created later  */
     notifications_init();            /* session-bus notification endpoint */
+    ipc_init();                      /* org.galaxyshell.Control + galaxyctl */
 
     osd_message("Welcome to " GALAXY_NAME,
                 "Super+Space launcher · Super+T tiling · Super+Q close");
@@ -223,7 +361,7 @@ int main(void)
 
     unsigned long long last_paint_us = 0;      /* monotonic frame timestamp */
     unsigned long next_second = now_ms() + 1000;   /* next panel clock tick */
-    int xfd = ConnectionNumber(dpy);           /* X socket for select()      */
+    int xfd = backend->fd();                  /* the bus socket for select() */
 
     while (g_running) {
         /* Drain every already-queued event before doing timed work. */
@@ -243,6 +381,17 @@ int main(void)
             dispatch(&e);
         }
         notifications_dispatch(nullptr);
+        ipc_dispatch(nullptr);
+        if (g_reload_requested) {    /* SIGHUP: re-read galaxy.conf */
+            g_reload_requested = false;
+            config_load();
+            theme_reapply();
+            wallpaper_reapply();
+            panel_resize();
+            panel_update();
+            taskbar_update();
+            osd_message(GALAXY_NAME, "configuration reloaded");
+        }
         wm_flush_dead_windows();     /* heal clients that died silently */
         if (!g_running)
             break;                             /* a handler asked us to quit */
@@ -255,6 +404,12 @@ int main(void)
         int notifyfd = notifications_fill_fds(&fds);
         if (notifyfd > maxfd)
             maxfd = notifyfd;
+        int snifd = sni_fill_fds(&fds);
+        if (snifd > maxfd)
+            maxfd = snifd;
+        int ipcfd = ipc_fill_fds(&fds);
+        if (ipcfd > maxfd)
+            maxfd = ipcfd;
         if (xfd > maxfd)
             maxfd = xfd;
 
@@ -305,6 +460,8 @@ int main(void)
         if (g_running) {
             syspoll_dispatch(&fds);            /* poll outputs arrived */
             notifications_dispatch(&fds);
+            sni_dispatch(&fds);                /* SNI watcher items      */
+            ipc_dispatch(&fds);                /* galaxyctl remote control */
         }
     }
 

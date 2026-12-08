@@ -7,9 +7,12 @@
  * the hidden applets in a glass strip that slides out below the bar.
  *
  * The same applet hooks serve both surfaces — draw(w, x) paints onto
- * whichever window hands it a cursor, so an applet in the popover is
- * fully interactive (clicks, the audio applet's wheel) exactly as it
- * would be on the bar.
+ * whichever window hands it a cursor (through the shared Cairo
+ * canvas), so an applet in the popover is fully interactive (clicks,
+ * the audio applet's wheel) exactly as it would be on the bar.  The
+ * applets register their hit rectangles into the same per-panel
+ * region table (panel_region_begin/add), and popover_button() routes
+ * presses through it — one list, two windows.
  *
  * Animation: the window starts exactly behind the panel (the panel is
  * kept raised above it) and glides down into place with the shared
@@ -21,6 +24,7 @@
  * anywhere else dismisses it.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/draw.h"
 
 #define POPOVER_PAD  12     /* horizontal padding around the applets */
 #define POPOVER_DROP  4     /* gap between the bar and the open strip */
@@ -64,9 +68,11 @@ static int content_width(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * popover_paint() — repaint the strip: a rounded glass surface (the
- * compositor frosts the backdrop behind it) with the overflowed
- * applets at their cursor, exactly like a slice of the bar.
+ * popover_paint() — repaint the strip into its Cairo double buffer
+ * and blit once: a rounded glass surface (the compositor frosts the
+ * backdrop behind it) with the overflowed applets at their cursor,
+ * exactly like a slice of the bar.  The applets register their hit
+ * rectangles into the shared region table for this window.
  */
 void popover_paint(void)
 {
@@ -76,15 +82,19 @@ void popover_paint(void)
     int H = panel_height();
     s_h = H;                                 /* same row height as bar */
 
-    win_rounded(s_win, pal_alpha(PAL_PANEL, 0xf2), pal_alpha(PAL_PRIMARY, 0xb4),
-                0, 0, s_w, s_h, 12);
+    panel_region_begin(s_win);
+    gdraw_round_rect(s_win, theme_color_alpha(PAL_PANEL, 0xf2),
+                     theme_color_alpha(PAL_PRIMARY, 0xb4),
+                     0, 0, s_w, s_h, 12);
 
     int cursor = POPOVER_PAD;
     for (int i = 0; i < g_panel_applet_count; i++) {
         if (!panel_applet_overflows(i))
             continue;
+        panel_region_applet(i);
         cursor = g_panel_applets[i].draw(s_win, cursor) + 8;
     }
+    gdraw_flush(s_win);
 }
 
 /* ------------------------------------------------------------------ */
@@ -92,33 +102,18 @@ void popover_paint(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * create_window() — (re)create the strip as an ARGB override-redirect
- * window when a compositor is available, or a plain visual otherwise.
- * Created once, resized to the content on every open.
+ * create_window() — (re)create the strip through the backend surface
+ * interface (a glass unmanaged surface when a compositor allows the
+ * ARGB visual).  Created once, resized to the content on every open.
  */
 static void create_window(void)
 {
     if (s_win)
         return;
-
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = True;
-    attrs.event_mask = ExposureMask | ButtonPressMask;
-    attrs.background_pixmap = None;
-    attrs.colormap = g_argb_cmap;
-    attrs.border_pixel = 0;
-
-    if (g_composite && g_have_argb) {
-        s_win = XCreateWindow(dpy, root, 0, 0, 1, 1, 0, 32, InputOutput,
-                              g_argb_visual,
-                              CWEventMask | CWBackPixmap | CWOverrideRedirect |
-                              CWColormap | CWBorderPixel, &attrs);
-    } else {
-        s_win = XCreateWindow(dpy, root, 0, 0, 1, 1, 0, CopyFromParent,
-                              InputOutput, CopyFromParent,
-                              CWEventMask | CWBackPixmap | CWOverrideRedirect,
-                              &attrs);
-    }
+    GalaxySurfaceDesc desc = surface_desc(0, 0, 1, 1,
+                                          GEM_EXPOSE | GEM_PRESS,
+                                          true, true);
+    s_win = backend_surface_create(&desc);
 }
 
 /*
@@ -146,18 +141,16 @@ static void popover_show(void)
         s_x = 8;
 
     s_pos = 0.0;                             /* tucked behind the bar  */
-    XMoveResizeWindow(dpy, s_win, s_x, 0, (unsigned)s_w, (unsigned)s_h);
-    XMapWindow(dpy, s_win);
-    XRaiseWindow(dpy, s_win);
+    backend_surface_configure(s_win, s_x, 0, (unsigned)s_w, (unsigned)s_h);
+    backend_surface_map(s_win);
+    backend_surface_raise(s_win);
     if (g_panel_win)
-        XRaiseWindow(dpy, g_panel_win);      /* the bar stays on top   */
+        backend_surface_raise(g_panel_win);      /* the bar stays on top   */
     s_mapped = true;
     s_open = true;
 
     /* menu-style grab: outside presses dismiss, inside ones act */
-    XGrabPointer(dpy, s_win, False,
-                 ButtonPressMask | ButtonReleaseMask,
-                 GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+    backend->grab_pointer(s_win, GEM_PRESS | GEM_RELEASE);
 
     popover_paint();
 }
@@ -172,9 +165,9 @@ void popover_hide(void)
     if (!s_open)
         return;
     s_open = false;
-    XUngrabPointer(dpy, CurrentTime);
+    backend->ungrab_pointer();
     if (!g_composite) {                      /* no smooth path: snap   */
-        XUnmapWindow(dpy, s_win);
+        backend_surface_unmap(s_win);
         s_mapped = false;
         s_pos = 0.0;
     }
@@ -204,50 +197,44 @@ bool popover_is_window(Window w)
 /* ------------------------------------------------------------------ */
 
 /*
- * popover_button() — route a press while the popover holds the grab.
- * Releases are ignored: the release of the very click that opened the
- * popover also arrives here (with coordinates above the strip) and
- * must not dismiss it.  Wheel events (buttons 4/5) go to the hovered
- * applet's wheel hook; a left press inside the strip goes to the
- * applet whose hit() matches (and then dismisses, like a tray menu);
- * any press outside the strip dismisses without acting.
+ * popover_button() — route a press while the popover holds the grab,
+ * through the shared hit-region table (the applets' draw hooks
+ * registered this window's regions during popover_paint).  Releases
+ * are ignored: the release of the very click that opened the popover
+ * also arrives here (with coordinates above the strip) and must not
+ * dismiss it.  Wheel events (buttons 4/5) go to the hovered applet's
+ * wheel hook; a left press inside the strip goes to the applet whose
+ * region matches (and then dismisses, like a tray menu); any press
+ * outside the strip dismisses without acting.
  */
-void popover_button(XButtonEvent *ev)
+void popover_button(const GalaxyPointerEvent *ev)
 {
-    if (!s_mapped || ev->type != ButtonPress)
+    if (!s_mapped)
         return;
-    int x = ev->x;
+    int x = ev->x, y = ev->y;
 
-    if (ev->button == 4 || ev->button == 5) {
-        for (int i = 0; i < g_panel_applet_count; i++) {
-            const PanelApplet *a = &g_panel_applets[i];
-            if (!panel_applet_overflows(i) || !a->hit || !a->wheel)
-                continue;
-            if (a->hit(x)) {
-                a->wheel(ev->button == 4 ? 1 : -1);
-                return;
-            }
-        }
+    if (ev->button == GBUTTON_WHEEL_UP || ev->button == GBUTTON_WHEEL_DN) {
+        int applet, action;
+        if (panel_region_lookup(s_win, x, y, &applet, &action) &&
+                applet >= 0 && g_panel_applets[applet].wheel)
+            g_panel_applets[applet].wheel(
+                ev->button == GBUTTON_WHEEL_UP ? 1 : -1);
         return;
     }
     if (ev->button != 1)
         return;
 
     /* outside the strip (or above it, i.e. on the bar): dismiss */
-    if (x < 0 || x >= s_w || ev->y < 0 || ev->y >= s_h) {
+    if (x < 0 || x >= s_w || y < 0 || y >= s_h) {
         popover_hide();
         return;
     }
 
-    for (int i = 0; i < g_panel_applet_count; i++) {
-        const PanelApplet *a = &g_panel_applets[i];
-        if (!panel_applet_overflows(i) || !a->hit)
-            continue;
-        if (a->hit(x)) {
-            a->click();
-            popover_hide();                  /* tray menus close on act */
-            return;
-        }
+    int applet, action;
+    if (panel_region_lookup(s_win, x, y, &applet, &action) && applet >= 0) {
+        g_panel_applets[applet].click();     /* panel_hit_action() = id */
+        popover_hide();                      /* tray menus close on act */
+        return;
     }
     /* padding or a display-only applet: keep the strip open */
 }
@@ -277,7 +264,7 @@ void popover_tick(void)
     if (fabs(target - s_pos) < 0.004) {
         s_pos = target;
         if (!s_open) {                       /* glide home: unmap      */
-            XUnmapWindow(dpy, s_win);
+            backend_surface_unmap(s_win);
             s_mapped = false;
             s_last_tick = 0;
         }
@@ -287,7 +274,7 @@ void popover_tick(void)
 
     int H = panel_height();
     int y = (int)(0.5 + s_pos * (double)(H + POPOVER_DROP));
-    XMoveWindow(dpy, s_win, s_x, y);
+    backend_surface_move(s_win, s_x, y);
 }
 
 /*
@@ -313,7 +300,7 @@ void popover_panel_changed(void)
             s_x = sw - 8 - s_w;
         if (s_x < 8)
             s_x = 8;
-        XMoveResizeWindow(dpy, s_win, s_x,
+        backend_surface_configure(s_win, s_x,
                           (int)(0.5 + s_pos * (double)(panel_height() + POPOVER_DROP)),
                           (unsigned)s_w, (unsigned)s_h);
     }
@@ -328,9 +315,10 @@ void popover_shutdown(void)
     if (!s_win)
         return;
     if (s_open)
-        XUngrabPointer(dpy, CurrentTime);
-    XUnmapWindow(dpy, s_win);
-    XDestroyWindow(dpy, s_win);
+        backend->ungrab_pointer();
+    backend_surface_unmap(s_win);
+    backend_surface_destroy(s_win);
+    gdraw_forget(s_win);
     s_win = None;
     s_mapped = s_open = false;
     s_pos = 0.0;

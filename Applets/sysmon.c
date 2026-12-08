@@ -25,9 +25,6 @@ static struct {
     bool primed;                       /* first delta already valid? */
 } snap;
 
-/* Hit rectangle in panel-local x; refreshed by every draw. */
-static int s_hit_x, s_hit_w;
-
 /*
  * read_jiffies() — one /proc/stat read: returns total jiffies across
  * all fields of the aggregate "cpu " line and the non-idle subset.
@@ -86,7 +83,8 @@ static void refresh(void)
 /*
  * measure() — build both strings and the group's width.  Shared by
  * the width hook and draw() (DRY): the snapshot refresh is time-gated
- * so calling it twice a second is free.
+ * so calling it twice a second is free.  Text is measured through
+ * Pango so the layout engine matches what the Cairo canvas paints.
  */
 static int measure(char *cpu_s, size_t cpu_n, char *mem_s, size_t mem_n)
 {
@@ -120,9 +118,9 @@ static int measure(char *cpu_s, size_t cpu_n, char *mem_s, size_t mem_n)
     snprintf(cpu_s, cpu_n, "CPU %d%%", snap.cpu);
     snprintf(mem_s, mem_n, "RAM %d%%", mem_pct);
 
-    XftFont *f = font_get(FONT_CLOCK);
-    int dot = text_width(f, "·") ? text_width(f, "·") : 6;
-    return text_width(f, cpu_s) + dot + text_width(f, mem_s) + 20;
+    GFont *f = gfont_get(FONT_CLOCK);
+    int dot = gfont_text_width(f, "·") ? gfont_text_width(f, "·") : 6;
+    return gfont_text_width(f, cpu_s) + dot + gfont_text_width(f, mem_s) + 20;
 }
 
 int applet_sysmon_width(void)
@@ -136,7 +134,7 @@ int applet_sysmon_width(void)
 /*
  * applet_sysmon_draw() — paint "CPU n% · RAM n%" at the incoming
  * cursor (the layout assigns the slot inside the right segment, or
- * the overflow popover hands it one).
+ * the overflow popover hands it one) through the Cairo canvas.
  */
 int applet_sysmon_draw(Window w, int x)
 {
@@ -146,25 +144,19 @@ int applet_sysmon_draw(Window w, int x)
     char cpu_s[24], mem_s[24];
     int width = measure(cpu_s, sizeof cpu_s, mem_s, sizeof mem_s);
 
-    XftFont *f = font_get(FONT_CLOCK);
-    int cw = text_width(f, cpu_s);
-    int dot = text_width(f, "·") ? text_width(f, "·") : 6;
+    GFont *f = gfont_get(FONT_CLOCK);
+    int cw = gfont_text_width(f, cpu_s);
+    int dot = gfont_text_width(f, "·") ? gfont_text_width(f, "·") : 6;
     int H = panel_height();
     int y = H / 2 + 4;
-    win_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
+    gdraw_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
 
-    draw_text(w, f, x + 10, y, cpu_s, pal(PAL_PRIMARY));
-    draw_text(w, f, x + 10 + cw + 4, y, "·", pal(PAL_TEXT_DIM));
-    draw_text(w, f, x + 10 + cw + 4 + dot, y, mem_s, pal(PAL_AQUA));
+    gdraw_text(w, f, x + 10, y, cpu_s, theme_color(PAL_PRIMARY));
+    gdraw_text(w, f, x + 10 + cw + 4, y, "·", theme_color(PAL_TEXT_DIM));
+    gdraw_text(w, f, x + 10 + cw + 4 + dot, y, mem_s, theme_color(PAL_AQUA));
 
-    s_hit_x = x - 6;
-    s_hit_w = width + 12;
+    panel_region_add(x, width, 0);
     return x + width;
-}
-
-bool applet_sysmon_hit(int px)
-{
-    return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 /*

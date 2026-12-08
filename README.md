@@ -37,8 +37,8 @@ verified; it is the checklist to consult before changing anything.
 
 ## Build
 
-Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib
-development headers and pkg-config. Cairo draws the reusable controls and
+Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib,
+PangoCairo development headers and pkg-config. Cairo draws the reusable controls and
 procedural internal icons; other shell surfaces remain on XRender.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
@@ -249,3 +249,11 @@ the current tree reports **no leaks and no undefined behavior**.
 - `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH;
   the audio applet needs `pactl` or `amixer` on PATH (it stays hidden
   otherwise).
+
+## Remote control (Sec 9)
+
+`galaxyctl launcher | settings | ws N | dnd on|off | state | reload`
+drives the shell over `org.galaxyshell.Control` on the session bus;
+`kill -HUP <pid>` reloads `galaxy.conf` live.  See `docs/BACKEND.md`
+for the backend-neutral event/surface interfaces and
+`Settings/TODO.md` for the roadmap status.

@@ -4,7 +4,7 @@
 #include "icons.h"
 #include <math.h>
 
-void icon_sleep_draw(Window w, int x, int y, int size, XRenderColor color)
+void icon_sleep_draw(Window w, int x, int y, int size, GalaxyColor color)
 {
     enum { ARC_SEGMENTS = 16 };
     IconStrokeSegment arc[ARC_SEGMENTS];
@@ -20,18 +20,20 @@ void icon_sleep_draw(Window w, int x, int y, int size, XRenderColor color)
     }
     icon_strokes_draw(w, x, y, size, color, 3.2, arc, ARC_SEGMENTS);
 
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        double center_x = x + 14.0 * size / 16.0;
-        double center_y = y + 6.0 * size / 16.0;
-        double radius = size >= 12 ? 1.5 : 1.0;
-        cairo_move_to(canvas.context, center_x, center_y - radius);
-        cairo_line_to(canvas.context, center_x + radius, center_y);
-        cairo_line_to(canvas.context, center_x, center_y + radius);
-        cairo_line_to(canvas.context, center_x - radius, center_y);
-        cairo_close_path(canvas.context);
-        galaxy_cairo_source(canvas.context, color);
-        cairo_fill(canvas.context);
-        galaxy_cairo_end(&canvas);
-    }
+    /* the sparkle: a tiny four-pointed star at the crescent's tip */
+    double center_x = x + 14.0 * size / 16.0;
+    double center_y = y + 6.0 * size / 16.0;
+    double radius = size >= 12 ? 1.5 : 1.0;
+    cairo_t *context = gdraw_context(w);
+    if (!context)
+        return;
+    cairo_save(context);
+    cairo_move_to(context, center_x, center_y - radius);
+    cairo_line_to(context, center_x + radius, center_y);
+    cairo_line_to(context, center_x, center_y + radius);
+    cairo_line_to(context, center_x - radius, center_y);
+    cairo_close_path(context);
+    gdraw_source(context, color);
+    cairo_fill(context);
+    cairo_restore(context);
 }

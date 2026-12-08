@@ -4,13 +4,37 @@
  * clock popup.  Bubbles fade in through the compositor, live for a
  * few seconds and fade out again; expiry and fading are driven by
  * osd_tick() from the main loop.
+ *
+ * Notification bubbles (osd_notification) are the visual half of the
+ * Freedesktop Notifications service (Common/notifications.c): they
+ * render a Pango markup body, an urgency-coded border, an optional
+ * icon surface and up to three action buttons.  Clicks route back to
+ * the service through the OsdActionFn callback, which emits the
+ * spec's ActionInvoked / NotificationClosed signals.
+ *
+ * Drawing goes through the Cairo canvas (Common/draw.c) — bubbles and
+ * pill alike — so every OSD surface is backend-neutral.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/draw.h"
 
 /* Up to this many message bubbles share the bottom-right corner. */
 #define OSD_MAX_MSGS 4
 /* A bubble's visible lifetime before the fade-out begins. */
 #define OSD_LIFE_MS  4000
+/* Up to this many action buttons render on one bubble. */
+#define OSD_MAX_ACTIONS 3
+
+/*
+ * OsdAction — one clickable button rendered on a bubble.  The rect is
+ * recorded during the paint (like the panel's hit regions) so the
+ * click router matches what is on screen.
+ */
+typedef struct {
+    char key[64];
+    char label[48];
+    int  x, y, w, h;
+} OsdAction;
 
 /*
  * Osd — one on-screen element: either a message bubble (stacked in
@@ -19,12 +43,18 @@
  * marker scanned by draw_pill to find the matching workspace dot.
  */
 typedef struct Osd {
-    Window w;
+    GWindow w;
     int    x, y, wd, ht;
     char   title[96];
-    char   body[160];
+    char   body[160];               /* notification bodies hold Pango markup */
     bool   clock_popup;
     uint32_t notification_id;
+    int    urgency;                 /* 0 low · 1 normal · 2 critical      */
+    cairo_surface_t *icon;          /* owned ARGB32 surface, or null      */
+    OsdAction actions[OSD_MAX_ACTIONS];
+    int    n_actions;
+    OsdActionFn on_action;          /* notification click callback        */
+    void  *on_action_user;
     unsigned long t_die;               /* expiry time               */
     bool   has_deadline;
     bool   dying;                      /* fade-out in progress      */
@@ -43,21 +73,57 @@ static Osd *pill = nullptr;
 
 /*
  * draw_osd() — paint one message bubble: transparent clear (rounded
- * corners), glass box, then the title line and — when set — the body
- * line beneath it.
+ * corners), glass box with an urgency-coded outline, then the title
+ * line, the markup body beneath it, the icon at the left and the
+ * action buttons at the bottom.
  */
 static void draw_osd(Osd *o)
 {
-    win_fill(o->w, rc8(0, 0, 0, 0), 0, 0, o->wd, o->ht);
-    /* translucent surfaceContainerHigh glass with a primary outline */
-    win_rounded(o->w, pal_alpha(PAL_FRAME_BG, 0xe0), pal_alpha(PAL_PRIMARY, 0xb4),
-                0, 0, o->wd, o->ht, 12);
+    gdraw_clear(o->w);
 
-    XftFont *ft = font_get(FONT_OSD_TITLE);
-    XftFont *fb = font_get(FONT_OSD_BODY);
-    draw_text(o->w, ft, 16, 26, o->title, pal(PAL_TEXT));
+    /* urgency-coded outline: critical (danger) · low (quiet frame) ·
+     * normal (the primary accent) */
+    GalaxyColor border = o->notification_id
+        ? (o->urgency >= 2 ? theme_color_alpha(PAL_DANGER, 0xd8)
+                           : o->urgency == 0 ? theme_color_alpha(PAL_FRAME, 0xd8)
+                                             : theme_color_alpha(PAL_PRIMARY, 0xb4))
+        : theme_color_alpha(PAL_PRIMARY, 0xb4);
+    gdraw_round_rect(o->w, theme_color_alpha(PAL_FRAME_BG, 0xe0), border,
+                     0, 0, o->wd, o->ht, 12);
+
+    GFont *ft = gfont_get(FONT_OSD_TITLE);
+    GFont *fb = gfont_get(FONT_OSD_BODY);
+
+    /* title (indented when an icon sits at the left edge) */
+    int tx = 16;
+    if (o->icon) {
+        gdraw_blit_surface(o->w, o->icon, 14, 12, 36);
+        tx = 58;
+    }
+    gdraw_text(o->w, ft, tx, 26, o->title, theme_color(PAL_TEXT));
+
     if (o->body[0])
-        draw_text(o->w, fb, 16, 48, o->body, pal(PAL_TEXT_DIM));
+        gdraw_text_markup(o->w, fb, 16, 48, o->wd - 32, o->body,
+                          theme_color(PAL_TEXT_DIM));
+
+    /* action buttons: right-aligned chips along the bottom edge; the
+     * rects are recorded for osd_button()'s hit test */
+    int bx = o->wd - 14;
+    for (int i = 0; i < o->n_actions; i++) {
+        OsdAction *a = &o->actions[i];
+        int label_w = gfont_text_width(fb, a->label);
+        a->w = label_w + 20;
+        a->h = 22;
+        a->x = bx - a->w;
+        a->y = o->ht - 30;
+        bx = a->x - 8;
+        gdraw_round_rect(o->w, theme_color_alpha(PAL_PRIMARY_CONTAINER, 0xa0),
+                         theme_color_alpha(PAL_PRIMARY, 0x80),
+                         a->x, a->y, a->w, a->h, 8);
+        gdraw_text(o->w, fb, a->x + 10, a->y + 15, a->label,
+                   theme_color(PAL_ON_PRIMARY));
+    }
+    gdraw_flush(o->w);
 }
 
 /*
@@ -70,31 +136,33 @@ static void draw_pill(void)
 {
     if (!pill)
         return;
-    win_fill(pill->w, rc8(0, 0, 0, 0), 0, 0, pill->wd, pill->ht);
+    gdraw_clear(pill->w);
     /* surfaceContainerHigh glass with a primary outline */
-    win_rounded(pill->w, pal_alpha(PAL_FRAME_BG, 0xf0), pal_alpha(PAL_PRIMARY, 0xb4),
-                0, 0, pill->wd, pill->ht, 16);
+    gdraw_round_rect(pill->w, theme_color_alpha(PAL_FRAME_BG, 0xf0),
+                     theme_color_alpha(PAL_PRIMARY, 0xb4),
+                     0, 0, pill->wd, pill->ht, 16);
 
     /* title centered */
-    XftFont *f = font_get(FONT_OSD_BIG);
-    draw_text(pill->w, f, pill->wd / 2 - text_width(f, pill->title) / 2,
-              40, pill->title, pal(PAL_TEXT));
+    GFont *f = gfont_get(FONT_OSD_BIG);
+    gdraw_text(pill->w, f, pill->wd / 2 - gfont_text_width(f, pill->title) / 2,
+               40, pill->title, theme_color(PAL_TEXT));
 
     /* workspace dots: which one is ours? */
     int idx = 0;
-    for (int i = 0; i < GALAXY_WS_COUNT; i++)   /* body holds the ws name */
+    for (int i = 0; i < ws_count; i++)   /* body holds the ws name */
         if (strncmp(ws_names[i], pill->body, sizeof ws_names[0]) == 0)
             idx = i;
-    int dots = GALAXY_WS_COUNT;                  /* one dot per workspace */
+    int dots = ws_count;                  /* one dot per workspace */
     int dx = pill->wd / 2 - (dots * 18 - 8) / 2; /* centered row of dots */
     for (int i = 0; i < dots; i++) {
         bool on = (i == idx);                    /* ours shines */
-        win_diamond(pill->w, dx + i * 18 + 4, pill->ht - 22, on ? 4 : 3,
-                    on ? pal(PAL_PRIMARY) : pal(PAL_FRAME));
+        gdraw_diamond(pill->w, dx + i * 18 + 4, pill->ht - 22, on ? 4 : 3,
+                      on ? theme_color(PAL_PRIMARY) : theme_color(PAL_FRAME));
     }
+    gdraw_flush(pill->w);
 }
 
-bool osd_is_window(Window w)
+bool osd_is_window(GWindow w)
 {
     for (int i = 0; i < OSD_MAX_MSGS; i++)
         if (msgs[i] && msgs[i]->w == w)
@@ -107,27 +175,17 @@ bool osd_is_window(Window w)
 /* ------------------------------------------------------------------ */
 
 /*
- * make_osd_window() — create one OSD window at (x, y): override-
+ * make_osd_window() — create one OSD surface at (x, y): override-
  * redirect (unmanaged), exposure-driven repaint, ARGB glass when the
- * compositor runs, parent visual otherwise.
+ * compositor runs, parent visual otherwise.  Notification bubbles
+ * also select button presses (their action buttons are clickable).
  */
-static Window make_osd_window(int x, int y, int w, int h)
+static GWindow make_osd_window(int x, int y, int w, int h, unsigned events)
 {
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = True;
-    attrs.event_mask = ExposureMask;
-    attrs.background_pixmap = None;      /* we paint every pixel ourselves */
-    attrs.colormap = g_argb_cmap;
-    attrs.border_pixel = 0;
-
-    if (g_composite && g_have_argb)
-        return XCreateWindow(dpy, root, x, y, (unsigned)w, (unsigned)h, 0,
-                             32, InputOutput, g_argb_visual,
-                             CWEventMask | CWBackPixmap | CWOverrideRedirect |
-                             CWColormap | CWBorderPixel, &attrs);
-    return XCreateWindow(dpy, root, x, y, (unsigned)w, (unsigned)h, 0,
-                         CopyFromParent, InputOutput, CopyFromParent,
-                         CWEventMask | CWBackPixmap | CWOverrideRedirect, &attrs);
+    GalaxySurfaceDesc desc = surface_desc(x, y, w, h,
+                                          GEM_EXPOSE | events,
+                                          true, true);
+    return backend_surface_create(&desc);
 }
 
 /*
@@ -140,18 +198,19 @@ static void osd_destroy(Osd **slot)
     Osd *o = *slot;
     if (!o)
         return;
-    XDestroyWindow(dpy, o->w);
-    pic_forget(o->w);                         /* drop caches */
-    xft_forget(o->w);
+    backend_surface_destroy(o->w);
+    gdraw_forget(o->w);                         /* drop the canvas */
+    if (o->icon)
+        cairo_surface_destroy(o->icon);
     free(o);
     *slot = nullptr;
 }
 
 /*
  * osd_expose() — redraw whichever OSD element owns window <w>
- * (dispatched from the WM's Expose case).
+ * (dispatched from shell_dispatch() in main.c).
  */
-void osd_expose(Window w)
+void osd_expose(GWindow w)
 {
     for (int i = 0; i < OSD_MAX_MSGS; i++)    /* a bubble? */
         if (msgs[i] && msgs[i]->w == w) {
@@ -176,6 +235,28 @@ void osd_init(void)
 }
 
 /*
+ * restack_msgs() — re-lay out the bubble stack bottom-up from the
+ * dock edge: [0] is the lowest bubble, each 8 px apart.  Called after
+ * every push AND after osd_notification() grows a bubble with its icon
+ * and action row — a grown bubble that keeps its old slot would
+ * overlap the bubble beneath it.
+ */
+static void restack_msgs(void)
+{
+    int y = sh - taskbar_height() - 18;
+    for (int i = 0; i < OSD_MAX_MSGS; i++) {
+        Osd *o = msgs[i];
+        if (!o)
+            continue;
+        y -= o->ht + 8;                        /* 8 px gap between bubbles */
+        if (o->w)
+            backend_surface_move(o->w, sw - o->wd - 18, y);
+        o->x = sw - o->wd - 18;
+        o->y = y;
+    }
+}
+
+/*
  * push_msg() — show a message bubble (the core of osd_message and
  * osd_clock_popup).
  *
@@ -185,7 +266,8 @@ void osd_init(void)
  * compositor's fade-in does the rest.
  */
 static void push_msg(const char *title, const char *body, bool clock_popup,
-                     uint32_t notification_id, int expire_timeout_ms)
+                     uint32_t notification_id, int expire_timeout_ms,
+                     unsigned events)
 {
     if (clock_popup) {
         for (int i = 0; i < OSD_MAX_MSGS; i++) {
@@ -209,12 +291,13 @@ static void push_msg(const char *title, const char *body, bool clock_popup,
     snprintf(o->body, sizeof o->body, "%s", body ? body : "");
     o->clock_popup = clock_popup;
     o->notification_id = notification_id;
+    o->urgency = 1;
 
     /* measure the text to size the bubble */
-    XftFont *ft = font_get(FONT_OSD_TITLE);
-    XftFont *fb = font_get(FONT_OSD_BODY);
-    int wt = text_width(ft, o->title);
-    int wb = o->body[0] ? text_width(fb, o->body) : 0;
+    GFont *ft = gfont_get(FONT_OSD_TITLE);
+    GFont *fb = gfont_get(FONT_OSD_BODY);
+    int wt = gfont_text_width(ft, o->title);
+    int wb = o->body[0] ? gfont_text_width_markup(fb, o->body) : 0;
     o->wd = 24 + (wt > wb ? wt : wb);          /* widest line + padding */
     if (o->wd < 240) o->wd = 240;              /* minimum width */
     if (o->wd > sw - 40) o->wd = sw - 40;      /* never off-screen */
@@ -238,23 +321,13 @@ static void push_msg(const char *title, const char *body, bool clock_popup,
                 list[n++] = msgs[i];
     }
     list[n++] = o;                             /* the newcomer */
-
-    /* re-lay out the whole stack: [0] is the lowest bubble.  The
-     * stack sits above the taskbar, not on top of it. */
-    int y = sh - taskbar_height() - 18;
-    for (int i = 0; i < n; i++) {              /* restack bottom→top */
-        y -= list[i]->ht + 8;                  /* 8 px gap between bubbles */
-        if (list[i]->w)
-            XMoveWindow(dpy, list[i]->w, sw - list[i]->wd - 18, y);
-        list[i]->x = sw - list[i]->wd - 18;
-        list[i]->y = y;
-    }
     for (int i = 0; i < OSD_MAX_MSGS; i++)     /* write the array back */
         msgs[i] = (i < n) ? list[i] : nullptr;
+    restack_msgs();
 
-    o->w = make_osd_window(o->x, o->y, o->wd, o->ht);
+    o->w = make_osd_window(o->x, o->y, o->wd, o->ht, events);
     draw_osd(o);
-    XMapWindow(dpy, o->w);          /* compositor fades it in */
+    backend_surface_map(o->w);          /* compositor fades it in */
 }
 
 /*
@@ -262,11 +335,21 @@ static void push_msg(const char *title, const char *body, bool clock_popup,
  */
 void osd_message(const char *title, const char *body)
 {
-    push_msg(title, body, false, 0, (int)OSD_LIFE_MS);
+    push_msg(title, body, false, 0, (int)OSD_LIFE_MS, 0);
 }
 
-void osd_notification(uint32_t id, const char *title, const char *body,
-                      int expire_timeout_ms)
+/*
+ * osd_notification() — show one Freedesktop notification bubble.
+ * Replaces any bubble already carrying <id> (the spec's replace-id).
+ * The bubble owns <icon> from here on; <on_action> receives both
+ * button clicks (action_key set) and whole-bubble dismissals (null).
+ */
+void osd_notification(uint32_t id, const char *title, const char *body_markup,
+                      int expire_timeout_ms, int urgency,
+                      cairo_surface_t *icon,
+                      const char *const *action_keys,
+                      const char *const *action_labels, int n_actions,
+                      OsdActionFn on_action, void *user)
 {
     for (int i = 0; i < OSD_MAX_MSGS; i++) {
         if (msgs[i] && msgs[i]->notification_id == id) {
@@ -274,7 +357,64 @@ void osd_notification(uint32_t id, const char *title, const char *body,
             break;
         }
     }
-    push_msg(title, body, false, id, expire_timeout_ms);
+
+    /* a plain message bubble first (measures + stacks), then the
+     * notification payload is folded in before it is painted */
+    push_msg(title, body_markup ? body_markup : "", false, id,
+             expire_timeout_ms, GEM_PRESS);
+
+    /* find the bubble push_msg() just created */
+    Osd *o = nullptr;
+    for (int i = 0; i < OSD_MAX_MSGS; i++)
+        if (msgs[i] && msgs[i]->notification_id == id)
+            o = msgs[i];
+    if (!o) {                    /* stack full and the newcomer lost? */
+        if (icon)
+            cairo_surface_destroy(icon);
+        return;
+    }
+
+    o->urgency = urgency < 0 || urgency > 2 ? 1 : urgency;
+    o->icon = icon;
+    o->on_action = on_action;
+    o->on_action_user = user;
+    o->n_actions = 0;
+    if (action_keys && action_labels) {
+        for (int i = 0; i < n_actions && o->n_actions < OSD_MAX_ACTIONS;
+             i++) {
+            if (!action_keys[i] || !action_labels[i] || !*action_keys[i] ||
+                    !*action_labels[i] || strcmp(action_keys[i], "default") == 0)
+                continue;       /* "default" is the bubble itself */
+            snprintf(o->actions[o->n_actions].key,
+                     sizeof o->actions[o->n_actions].key, "%s", action_keys[i]);
+            snprintf(o->actions[o->n_actions].label,
+                     sizeof o->actions[o->n_actions].label, "%s",
+                     action_labels[i]);
+            o->n_actions++;
+        }
+    }
+
+    /* re-measure: icon and buttons grow the bubble */
+    GFont *fb = gfont_get(FONT_OSD_BODY);
+    if (o->icon && o->ht < 60)
+        o->ht = 60;
+    if (o->n_actions) {
+        int row = 0;
+        for (int i = 0; i < o->n_actions; i++)
+            row += gfont_text_width(fb, o->actions[i].label) + 20 + 8;
+        if (o->wd < row + 24)
+            o->wd = row + 24;
+        o->ht += 34;
+    }
+
+    /* the window grew: resize the double buffer with it (the canvas
+     * does not follow XConfigureWindow on its own), re-lay out the
+     * whole stack so the taller bubble does not overlap the ones
+     * beneath it, and repaint */
+    gdraw_resize(o->w, o->wd, o->ht);
+    restack_msgs();
+    backend_surface_configure(o->w, o->x, o->y, o->wd, o->ht);
+    draw_osd(o);
 }
 
 void osd_notification_close(uint32_t id)
@@ -292,6 +432,31 @@ void osd_notification_close(uint32_t id)
 }
 
 /*
+ * osd_button() — a press landed on a bubble window (routed from
+ * shell_dispatch() in main.c): the action button under the pointer
+ * fires its key through the callback; a press anywhere else on a
+ * notification bubble is a user dismissal (null key).  Internal
+ * messages (no callback) just dismiss.
+ */
+void osd_button(const GalaxyPointerEvent *ev)
+{
+    for (int i = 0; i < OSD_MAX_MSGS; i++) {
+        Osd *o = msgs[i];
+        if (!o || o->w != ev->window)
+            continue;
+        const char *key = nullptr;
+        for (int a = 0; a < o->n_actions; a++)
+            if (ev->x >= o->actions[a].x && ev->x < o->actions[a].x + o->actions[a].w &&
+                    ev->y >= o->actions[a].y && ev->y < o->actions[a].y + o->actions[a].h)
+                key = o->actions[a].key;
+        if (o->on_action && o->notification_id)
+            o->on_action(o->on_action_user, o->notification_id, key);
+        osd_notification_close(o->notification_id);
+        return;
+    }
+}
+
+/*
  * osd_clock_popup() — the panel clock's click action: a bubble with
  * the full weekday-date and the seconds-accurate time.
  */
@@ -303,7 +468,7 @@ void osd_clock_popup(void)
     char date[64], time_s[32];
     strftime(date, sizeof date, "%A, %d %B %Y", &tmv);
     strftime(time_s, sizeof time_s, "%H:%M:%S", &tmv);
-    push_msg(date, time_s, true, 0, (int)OSD_LIFE_MS);
+    push_msg(date, time_s, true, 0, (int)OSD_LIFE_MS, 0);
 }
 
 /*
@@ -322,8 +487,8 @@ static void show_pill(const char *title, const char *marker, unsigned life_ms)
     snprintf(pill->body, sizeof pill->body, "%s", marker);
 
     /* size to the title, centered under the panel */
-    XftFont *f = font_get(FONT_OSD_BIG);
-    int wt = text_width(f, pill->title);
+    GFont *f = gfont_get(FONT_OSD_BIG);
+    int wt = gfont_text_width(f, pill->title);
     pill->wd = wt + 90;                         /* room for the dot row */
     if (pill->wd < 300) pill->wd = 300;
     pill->ht = 86;
@@ -334,12 +499,12 @@ static void show_pill(const char *title, const char *marker, unsigned life_ms)
     pill->dying = false;
 
     if (!pill->w) {                             /* first show: create */
-        pill->w = make_osd_window(pill->x, pill->y, pill->wd, pill->ht);
+        pill->w = make_osd_window(pill->x, pill->y, pill->wd, pill->ht, 0);
         draw_pill();
-        XMapWindow(dpy, pill->w);
+        backend_surface_map(pill->w);
     } else {                                    /* reuse: update in place */
-        XMoveResizeWindow(dpy, pill->w, pill->x, pill->y,
-                          (unsigned)pill->wd, (unsigned)pill->ht);
+        backend_surface_configure(pill->w, pill->x, pill->y,
+                                  pill->wd, pill->ht);
         compositor_set_alpha(pill->w, 1.0, true);
         draw_pill();
     }
@@ -351,7 +516,7 @@ static void show_pill(const char *title, const char *marker, unsigned life_ms)
  */
 void osd_desktop(int ws)
 {
-    if (ws < 0 || ws >= GALAXY_WS_COUNT)
+    if (ws < 0 || ws >= ws_count)
         return;
     char title[96];
     snprintf(title, sizeof title, "%s", ws_names[ws]);

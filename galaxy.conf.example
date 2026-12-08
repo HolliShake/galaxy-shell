@@ -102,8 +102,59 @@ step = 5
 ms = 2000
 
 [workspaces]
-# Comma-separated names for the six workspaces; missing entries keep
-# the built-in galaxy names.
+# How many workspaces exist (1..12; the default is 6).  Super+1..9
+# switches desktops, Super+Shift+1..9 sends the window there — desktops
+# past the count are ignored until the keybinding is rebound.
+#count = 6
+# Comma-separated workspace names; missing entries keep the built-in
+# galaxy names, slots past the sixth are named "Workspace 7", ...
 #names = Aurora,Nebula,Pulsar,Quasar,Stellar,Event Horizon
 # Comma-separated tiling defaults per workspace (1 = start tiled).
 #tiling = 1,0,1,0,0,0
+
+[windows]
+# Edge tiling: releasing a window drag with the pointer near a screen
+# edge snaps the window to that half of the work area; near a corner,
+# to that quarter (the classic Aero Snap gesture).
+#edge_snapping = true
+
+[keys]
+# Every keyboard shortcut is rebindable here: "<action> = <combo>",
+# a combo being modifiers joined with '+' plus one key name
+# ("super+space", "super+shift+tab", "super+ctrl+left", ...).
+# Modifier tokens: super, ctrl, alt, shift.  Key names are X keysym
+# names: space, return, escape, tab, letters, digits, left/right/up/
+# down, home, end, f1..f12.  An empty value disables a binding.
+#launcher = super+space
+#launcher_alt = super+return
+#alt_tab = super+tab
+#alt_tab_back = super+shift+tab
+#close = super+q
+#close_alt = super+c
+#fullscreen = super+f
+#maximize = super+m
+#minimize = super+i
+#settings = super+s
+#tiling = super+t
+#next = super+j
+#prev = super+k
+#ratio_down = super+h
+#ratio_up = super+l
+# Super+arrows snap to halves; with ctrl/shift to quarters:
+#snap_left = super+left
+#snap_right = super+right
+#snap_top = super+up
+#snap_bottom = super+down
+#snap_top_left = super+ctrl+left
+#snap_top_right = super+ctrl+right
+#snap_bottom_left = super+shift+left
+#snap_bottom_right = super+shift+right
+# Fine-adjust nudges (24 px) live on Super+Alt+arrows:
+#nudge_left = super+alt+left
+#nudge_right = super+alt+right
+#nudge_up = super+alt+up
+#nudge_down = super+alt+down
+# Per-desktop: ws_1..ws_9 switch, send_1..send_9 move the window.
+#ws_1 = super+1
+#send_1 = super+shift+1
+#quit = super+shift+escape

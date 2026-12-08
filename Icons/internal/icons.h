@@ -2,7 +2,7 @@
 #define GALAXY_INTERNAL_ICONS_H
 
 #include "galaxy/galaxy.h"
-#include "galaxy/cairo_draw.h"
+#include "galaxy/draw.h"
 
 typedef struct {
     int width;
@@ -17,21 +17,24 @@ typedef struct {
     double y2;
 } IconStrokeSegment;
 
+/* All internal icons are Cairo path renderers (resolution independent:
+ * they cairo_scale a 16-unit design grid to the requested size) drawing
+ * through the shared panel canvas (Common/draw.c). */
 void icon_bitmap_draw(Window w, int x, int y, int size,
-                      const InternalIconBitmap *bitmap, XRenderColor color);
-void icon_strokes_draw(Window w, int x, int y, int size, XRenderColor color,
+                      const InternalIconBitmap *bitmap, GalaxyColor color);
+void icon_strokes_draw(Window w, int x, int y, int size, GalaxyColor color,
                        double stroke_width,
                        const IconStrokeSegment *segments, int count);
-void icon_grid_draw(Window w, int x, int y, int size, XRenderColor color);
+void icon_grid_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_launcher_draw(Window w, int x, int y, int size, int radius);
 void icon_speaker_draw(Window w, int x, int y, bool muted);
 void icon_battery_draw(Window w, int x, int y, int width, int height,
-                       int capacity, XRenderColor outline, XRenderColor fill);
+                       int capacity, GalaxyColor outline, GalaxyColor fill);
 void icon_fallback_draw(Window w, int x, int y, int size, unsigned index,
                         const char *name);
-void icon_session_draw(Window w, int x, int y, int size, XRenderColor color);
-void icon_sleep_draw(Window w, int x, int y, int size, XRenderColor color);
-void icon_logout_draw(Window w, int x, int y, int size, XRenderColor color);
-void icon_shutdown_draw(Window w, int x, int y, int size, XRenderColor color);
+void icon_session_draw(Window w, int x, int y, int size, GalaxyColor color);
+void icon_sleep_draw(Window w, int x, int y, int size, GalaxyColor color);
+void icon_logout_draw(Window w, int x, int y, int size, GalaxyColor color);
+void icon_shutdown_draw(Window w, int x, int y, int size, GalaxyColor color);
 
 #endif

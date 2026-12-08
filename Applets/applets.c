@@ -29,23 +29,23 @@
  * then reports 0 and they drop out of the layout). */
 const PanelApplet g_panel_applets[] = {
     { "logo",      SEG_LEFT,   false, applet_logo_width,      applet_logo_draw,
-      applet_logo_hit,         applet_logo_click,      nullptr             },
+      applet_logo_click,      nullptr             },
     { "pills",     SEG_LEFT,   false, applet_pills_width,     applet_pills_draw,
-      applet_pills_hit,        applet_pills_click,     nullptr             },
+      applet_pills_click,     nullptr             },
     { "title",     SEG_CENTER, false, applet_title_width,     applet_title_draw,
-      nullptr,                 nullptr,                nullptr             },
+      nullptr,                nullptr             },
     { "sysmon",    SEG_RIGHT,  false, applet_sysmon_width,    applet_sysmon_draw,
-      applet_sysmon_hit,       applet_sysmon_click,    nullptr             },
+      applet_sysmon_click,    nullptr             },
     { "audio",     SEG_RIGHT,  false, applet_audio_width,     applet_audio_draw,
-      applet_audio_hit,        applet_audio_click,     applet_audio_wheel  },
+      applet_audio_click,     applet_audio_wheel  },
     { "battery",   SEG_RIGHT,  false, applet_battery_width,   applet_battery_draw,
-      applet_battery_hit,      applet_battery_click,   nullptr             },
+      applet_battery_click,   nullptr             },
     { "tray",      SEG_RIGHT,  true,  applet_tray_width,      applet_tray_draw,
-      nullptr,                 nullptr,                nullptr             },
+      nullptr,                nullptr             },
     { "clock",     SEG_RIGHT,  false, applet_clock_width,     applet_clock_draw,
-      applet_clock_hit,        applet_clock_click,     nullptr             },
+      applet_clock_click,     nullptr             },
     { "session",   SEG_RIGHT,  true,  applet_session_width,    applet_session_draw,
-      applet_session_hit,      applet_session_click,   nullptr             },
+      applet_session_click,   nullptr             },
 };
 
 /* How many applets are registered — derived so the count can never

@@ -10,6 +10,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/draw.h"
 #include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
 /* ------------------------------------------------------------------ */
@@ -381,6 +382,7 @@ Picture win_pic(Window w)
 void pic_forget(Window w)
 {
     galaxy_cairo_forget(w);
+    gdraw_forget(w);                           /* the canvas double buffer */
     for (int i = 0; i < n_pic; i++) {
         if (pic_cache[i].w == w) {
             XRenderFreePicture(dpy, pic_cache[i].p);
@@ -627,6 +629,8 @@ void win_diamond(Window w, int cx, int cy, int r, XRenderColor c)
  */
 void theme_shutdown(void)
 {
+    gdraw_shutdown();         /* Cairo buffers + Pango fonts first (they
+                               * may still hold fontconfig patterns) */
     for (int i = 0; i < FONT_COUNT; i++) {
         if (fonts[i]) {
             XftFontClose(dpy, fonts[i]);

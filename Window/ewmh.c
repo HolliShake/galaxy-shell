@@ -35,6 +35,7 @@ Atom a_net_wm_window_type_tooltip;
 Atom a_net_wm_allowed_actions, a_net_wm_action_move, a_net_wm_action_resize;
 Atom a_net_wm_action_close, a_net_wm_action_fullscreen, a_net_wm_action_maximize;
 Atom a_net_wm_icon;
+Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (per-window) */
 Atom a_net_workarea;
 Atom a_net_supporting_wm_check;
 
@@ -73,7 +74,7 @@ static void set_atoms(void)
         "_NET_WM_ALLOWED_ACTIONS", "_NET_WM_ACTION_MOVE",
         "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_CLOSE",
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
-        "_NET_WORKAREA", "_NET_WM_ICON",
+        "_NET_WORKAREA", "_NET_WM_ICON", "_NET_WM_WINDOW_OPACITY",
         "_NET_SUPPORTING_WM_CHECK",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
     };
@@ -122,6 +123,7 @@ static void set_atoms(void)
     a_net_wm_action_maximize = atoms[i++];
     a_net_workarea        = atoms[i++];
     a_net_wm_icon         = atoms[i++];
+    a_net_wm_window_opacity = atoms[i++];
     a_net_supporting_wm_check = atoms[i++];
 
     /* private control atom — deliberately NOT in _NET_SUPPORTED,
@@ -159,14 +161,14 @@ void ewmh_init(void)
     XChangeProperty(dpy, root, a_net_supported, XA_ATOM, 32, PropModeReplace,
                      (unsigned char *)supported, (int)n);
 
-    long nd = GALAXY_WS_COUNT;                 /* the six desktops */
+    long nd = ws_count;                     /* the live desktop count */
     XChangeProperty(dpy, root, a_net_number_of_desktops, XA_CARDINAL, 32,
                     PropModeReplace, (unsigned char *)&nd, 1);
 
     /* desktop names, NUL separated */
     char buf[256];
     int len = 0;
-    for (int i = 0; i < GALAXY_WS_COUNT; i++) {
+    for (int i = 0; i < ws_count; i++) {
         int l = (int)strlen(ws_names[i]);
         if (len + l + 1 > (int)sizeof buf)     /* stay in the buffer */
             break;
@@ -370,7 +372,7 @@ void ewmh_client_message(XClientMessageEvent *e)
         }
         if (e->message_type == a_net_current_desktop) {
             int target = (int)e->data.l[0];
-            if (target >= 0 && target < GALAXY_WS_COUNT)
+            if (target >= 0 && target < ws_count)
                 wm_switch_ws(target, true);
         }
         return;
@@ -386,7 +388,7 @@ void ewmh_client_message(XClientMessageEvent *e)
         wm_close(c);
     } else if (e->message_type == a_net_wm_desktop) {
         int target = (int)e->data.l[0];
-        if (target >= 0 && target < GALAXY_WS_COUNT)
+        if (target >= 0 && target < ws_count)
             wm_send_to_ws(c, target);
     } else if (e->message_type == a_net_wm_state) {
         /* data.l[0]: _NET_WM_STATE_REMOVE 0 / ADD 1 / TOGGLE 2 */

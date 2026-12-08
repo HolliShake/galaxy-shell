@@ -52,6 +52,11 @@
 #include <sys/wait.h>
 
 #include "default_config_value.h"
+#include "galaxy/backend.h"    /* GWindow, GalaxyEvent, surfaces, backend */
+
+/* Cairo image surfaces are passed around by reference; the tiny
+ * forward declaration keeps this header free of <cairo.h>. */
+typedef struct _cairo_surface cairo_surface_t;
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -65,7 +70,10 @@
 /* ------------------------------------------------------------------ */
 
 #define GALAXY_NAME       "GalaxyShell"
-#define GALAXY_WS_COUNT   6
+/* Workspace capacity: the arrays are sized for the maximum, and the
+ * live count is ws_count ([workspaces] count, 1..GALAXY_WS_MAX,
+ * default 6) — see Common/state.c. */
+#define GALAXY_WS_MAX     12
 /* The panel's height is configured ([panel] height, 28..56) and read
  * through panel_height() (Common/theme.c) — no fixed constant. */
 #define GALAXY_TITLE_H    30        /* frame title-bar height                 */
@@ -91,11 +99,14 @@ extern Visual  *g_argb_visual;
 extern Colormap g_argb_cmap;
 
 /* Workspaces: names for the pills/OSD, which desktop is visible, and
- * per-workspace tiling defaults and master-column ratio. */
-extern const char *ws_names[GALAXY_WS_COUNT];
+ * per-workspace tiling defaults and master-column ratio.  ws_count is
+ * the live number of desktops ([workspaces] count); the arrays hold
+ * GALAXY_WS_MAX entries but only [0, ws_count) are used. */
+extern int  ws_count;
+extern const char *ws_names[GALAXY_WS_MAX];
 extern int  ws_current;
-extern bool ws_tiling[GALAXY_WS_COUNT];
-extern double ws_master_ratio[GALAXY_WS_COUNT];
+extern bool ws_tiling[GALAXY_WS_MAX];
+extern double ws_master_ratio[GALAXY_WS_MAX];
 
 /* Overlay [workspaces] names / tiling from galaxy.conf onto the
  * built-in tables; call once after config_load(). */
@@ -233,12 +244,33 @@ int  syspoll_fill_fds(fd_set *set);          /* returns max fd, -1 none */
 void syspoll_dispatch(fd_set *set);          /* drain readable pipes    */
 void syspoll_shutdown(void);                 /* abort at shell exit      */
 
+/* org.galaxyshell.Control — the scriptable remote control
+ * (Common/ipc.c); galaxyctl talks to it.  SIGHUP reloads too. */
+void ipc_init(void);
+int  ipc_fill_fds(fd_set *set);
+void ipc_dispatch(fd_set *readable);
+void ipc_shutdown(void);
+
 /* Freedesktop Notifications service (Common/notifications.c). */
 void notifications_init(void);
 int  notifications_fill_fds(fd_set *set);
 void notifications_dispatch(fd_set *readable);
 void notifications_tick(void);
 void notifications_shutdown(void);
+
+/* Do-not-disturb (bubbles suppressed; history keeps recording) and
+ * the notification history ring — consumed by galaxyctl (Sec 9) and
+ * the notification center. */
+typedef struct {
+    char app_name[64];
+    char title[96];
+    char body[160];
+    int  urgency;                     /* 0 low · 1 normal · 2 critical */
+    unsigned long at_ms;              /* when it arrived                */
+} GalaxyNotificationHistoryEntry;
+bool notifications_dnd(void);
+void notifications_set_dnd(bool on);
+int  notifications_history(GalaxyNotificationHistoryEntry *out, int cap);
 
 /* fd_set needs sys/select.h at the user's end: */
 #include <sys/select.h>
@@ -288,6 +320,9 @@ void    icons_init(void);      /* build the spec's search paths        */
 Picture icon_get(const char *name, int size);   /* cached; None if absent */
 Picture icon_upload_argb(uint8_t *bgra, int w, int h);  /* takes ownership */
 int     icon_size(void);       /* the configured icon size              */
+/* The Cairo counterpart of icon_get(): an owned premultiplied ARGB32
+ * surface for a name or an absolute path; null if not loadable. */
+cairo_surface_t *icon_surface(const char *name, int size);
 void    icons_shutdown(void); /* free the picture cache                */
 
 /* ------------------------------------------------------------------ */
@@ -345,6 +380,14 @@ void wm_switch_ws(int target, bool show_osd);
 void wm_send_to_ws(Client *c, int target);
 void wm_arrange(void);            /* re-tile current workspace if tiled      */
 void wm_toggle_tiling(void);
+/* Snap zones for wm_snap(): the four halves and four quarters of
+ * the work area — section 7. */
+enum {
+    SNAP_L, SNAP_R, SNAP_T, SNAP_B,
+    SNAP_TL, SNAP_TR, SNAP_BL, SNAP_BR,
+};
+/* Snap a window to a half or quarter of the work area. */
+void wm_snap(Client *c, int zone);
 void wm_set_fullscreen(Client *c, bool on);
 void wm_set_maximized(Client *c, bool on);
 void wm_update_title(Client *c);
@@ -397,6 +440,7 @@ bool ewmh_is_dock(Window w);
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
+extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
 
 /* ------------------------------------------------------------------ */
 /* Taskbar (Taskbar/taskbar.c) — the floating Material dock              */
@@ -436,6 +480,9 @@ void compositor_track_destroy(Window w);
 void compositor_track_geometry(Window w, int width, int height);
 void compositor_track_configure(Window w, int x, int y, int width, int height);
 void compositor_set_alpha(Window w, double target, bool animate);
+/* Per-window opacity from _NET_WM_WINDOW_OPACITY (0..1), multiplied
+ * into the compositor's fade animation at paint time. */
+void compositor_set_opacity(Window w, double opacity);
 void compositor_shutdown(void);
 
 /* Compiz-style minimize/restore warp ("magic lamp"): the window
@@ -475,11 +522,40 @@ typedef enum {
 void panel_init(void);
 void panel_update(void);                     /* relayout + redraw           */
 void panel_resize(void);                     /* apply a new [panel] height  */
-void panel_click(XButtonEvent *b);
+void panel_click(const GalaxyPointerEvent *b);
 void panel_tick(void);                       /* glide + popover animation   */
+void panel_motion(const GalaxyPointerEvent *m); /* hover tracking           */
+void panel_leave(void);                      /* pointer left the bar        */
+void panel_release(const GalaxyPointerEvent *b); /* press feedback ends     */
+void panel_expose(int x, int y, int w, int h); /* dirty-region repaint       */
 
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i);
+
+/*
+ * Hit regions — the panel's single click-routing table (polybar-style
+ * action blocks).  During every paint, panel.c sets the drawing context
+ * (window + registry index) and each interactive applet registers one
+ * or more clickable rectangles.  ButtonPress, ButtonRelease, wheel and
+ * MotionNotify all look the region under the pointer up in the same
+ * list, so clicks, hover glow and press feedback always match what is
+ * on screen — on the bar and inside the overflow popover alike.
+ *
+ *   panel_region_begin(w)   start of a paint on window <w>: drops its
+ *                          previous regions (it may have no applets)
+ *   panel_region_add(x,wd,action)  register a clickable rect at the
+ *                          current context (x .. x+wd, full bar height)
+ *                          with an applet-specific action id
+ *   panel_hit_action()     the action id of the region the last
+ *                          ButtonPress/wheel routed to an applet
+ */
+void panel_region_begin(Window w);
+void panel_region_applet(int index);   /* set the registration context */
+void panel_region_add(int x, int wd, int action);
+int  panel_hit_action(void);
+/* Which applet's region on window <w> contains (x, y)?  Shared by the
+ * bar's routing and the popover's (the one table, two windows). */
+bool panel_region_lookup(Window w, int x, int y, int *applet, int *action);
 
 /* The center segment's current box (panel-local x + width); the title
  * applet centers and truncates itself inside it. */
@@ -494,8 +570,8 @@ int panel_overflow_anchor(void);
 void popover_toggle(PanelSegment seg);
 void popover_hide(void);
 bool popover_is_open(void);
-bool popover_is_window(Window w);            /* event routing              */
-void popover_button(XButtonEvent *b);        /* clicks + wheel inside      */
+bool popover_is_window(GWindow w);             /* event routing              */
+void popover_button(const GalaxyPointerEvent *b); /* clicks + wheel inside  */
 void popover_paint(void);                    /* repaint the strip          */
 void popover_tick(void);                     /* slide animation driver     */
 void popover_panel_changed(void);            /* relayout while open        */
@@ -503,9 +579,9 @@ void popover_shutdown(void);
 
 /* Panel/session_menu.c — session actions dropdown. */
 void session_menu_toggle(int anchor_x, int anchor_w);
-bool session_menu_is_window(Window window);
-void session_menu_button(XButtonEvent *event);
-void session_menu_expose(Window window);
+bool session_menu_is_window(GWindow window);
+void session_menu_button(const GalaxyPointerEvent *event);
+void session_menu_expose(GWindow window);
 void session_menu_shutdown(void);
 
 extern Window g_panel_win;
@@ -513,7 +589,22 @@ void tray_init(void);
 void tray_shutdown(void);
 void tray_dispatch(XEvent *e);
 void tray_panel_update(void);
+void tray_notify_layout(void);              /* SNI icons changed        */
 Window tray_window(void);
+
+/* StatusNotifierItem host (Applets/sni.c) — the modern tray protocol
+ * (Electron, Qt6, GNOME apps).  Owns org.kde.StatusNotifierWatcher on
+ * the session bus and merges its icons into the XEmbed tray module.
+ * Same select()-loop integration as notifications.c. */
+void sni_init(void);
+int  sni_fill_fds(fd_set *set);
+void sni_dispatch(fd_set *readable);
+void sni_shutdown(void);
+int  sni_count(void);                       /* visible SNI icons         */
+int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
+void sni_button(int px, int xembed_end, unsigned button);
+void sni_motion(int px, int xembed_end);
+void sni_leave(void);
 
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/
@@ -529,26 +620,24 @@ Window tray_window(void);
  *               side-effect free beyond caching a snapshot.
  *   draw(w, x)  paints itself onto window <w> at the cursor <x> given
  *               by the layout (panel window or the popover window —
- *               the same hook serves both).  Records its hit rectangle
- *               relative to that cursor.  Returns the cursor's end.
- *   hit(px)     reports whether a click at window-local x coordinate
- *               <px> landed inside this applet (the hit rectangles
- *               the last draw() recorded).  Applets with several
- *               interactive parts (the pills) remember which part was
- *               hit so click() can act on it; pure display applets
- *               (title, tray) provide no hit/click at all.
- *   click()     runs the action for the most recent hit().
+ *               the same hook serves both) through the Cairo canvas
+ *               (Common/draw.c), and registers its clickable hit
+ *               rectangles with panel_region_add().  Returns the
+ *               cursor's end.
+ *   click()     runs the action for the region the last ButtonPress
+ *               routed here; multi-part applets (the pills) read the
+ *               matched region's action id via panel_hit_action().
  *   wheel(up)   optional: scroll wheel over the applet (+1/-1).
  *
- * panel_update() calls the draw hooks at their laid-out positions and
- * panel_click()/popover_button() route presses to the matching applet. */
+ * panel_update() calls the draw hooks at their laid-out positions;
+ * panel_click()/popover_button() route presses through the hit-region
+ * table the draw hooks filled. */
 typedef struct PanelApplet {
     const char *name;                       /* applet id, for docs/debug  */
     PanelSegment segment;                    /* which third of the bar     */
     bool pinned;                             /* never moves to the popover */
     int  (*width)(void);                     /* desired width; 0 = hidden  */
     int  (*draw)(Window w, int x);           /* paint at x; return end     */
-    bool (*hit)(int px);                     /* click inside this applet?  */
     void (*click)(void);                    /* action for the last hit    */
     void (*wheel)(int up);                  /* scroll over it (+1/-1)     */
 } PanelApplet;
@@ -565,31 +654,46 @@ extern const int g_panel_applet_count;
 void launcher_init(void);                    /* scan .desktop files         */
 void launcher_toggle(void);
 bool launcher_is_open(void);
-bool launcher_is_window(Window w);
-bool launcher_key(XKeyEvent *e);             /* true if consumed            */
-void launcher_button(XButtonEvent *b);
+bool launcher_is_window(GWindow w);
+bool launcher_key(const GalaxyKeyEvent *e);  /* true if consumed            */
+void launcher_button(const GalaxyPointerEvent *b);
 void launcher_paint(void);
 /* Geometry exports: the compositor blurs the backdrop behind the
  * dialog before painting it. */
-Window launcher_window(void);                /* the overlay window          */
+GWindow launcher_window(void);                /* the overlay window          */
 void launcher_dialog_rect(int *x, int *y, int *w, int *h);   /* dialog rect */
 
 /* ------------------------------------------------------------------ */
 /* OSD (Osd/osd.c)                                                      */
 /* ------------------------------------------------------------------ */
 
+/* What the user clicked on a notification bubble.  <action_key> is
+ * null when the bubble itself (not one of its action buttons) was
+ * clicked — the dismissed-by-user case. */
+typedef void (*OsdActionFn)(void *user, uint32_t notification_id,
+                            const char *action_key);
+
 void osd_init(void);
 void osd_message(const char *title, const char *body);
-void osd_notification(uint32_t id, const char *title, const char *body,
-                      int expire_timeout_ms);
+/* Show one Freedesktop notification bubble (Common/notifications.c is
+ * the caller): markup body, urgency styling, optional icon surface
+ * (ownership taken) and action buttons; <on_action> reports clicks. */
+void osd_notification(uint32_t id, const char *title, const char *body_markup,
+                      int expire_timeout_ms, int urgency,
+                      cairo_surface_t *icon /* takes ownership */,
+                      const char *const *action_keys,
+                      const char *const *action_labels, int n_actions,
+                      OsdActionFn on_action, void *user);
 void osd_notification_close(uint32_t id);
+/* A press landed on a bubble window: route to its action buttons. */
+void osd_button(const GalaxyPointerEvent *b);
 void osd_desktop(int ws);                    /* workspace switch pill       */
 void osd_alt_tab(const char *title, int idx, int total);
 void osd_alt_tab_clear(void);
 void osd_clock_popup(void);
 void osd_tick(void);                         /* timers: expire, fade, kill  */
-bool osd_is_window(Window w);
-void osd_expose(Window w);
+bool osd_is_window(GWindow w);
+void osd_expose(GWindow w);
 void osd_shutdown(void);                     /* destroy bubbles at exit     */
 
 /* ------------------------------------------------------------------ */
@@ -601,9 +705,9 @@ void osd_shutdown(void);                     /* destroy bubbles at exit     */
  * tools/galaxy-settings (a .desktop-launched remote opener) shows it. */
 void settings_toggle(void);
 bool settings_is_open(void);
-bool settings_is_window(Window w);
-void settings_button(XButtonEvent *b);
-bool settings_key(XKeyEvent *e);             /* true if consumed            */
+bool settings_is_window(GWindow w);
+void settings_button(const GalaxyPointerEvent *b);
+bool settings_key(const GalaxyKeyEvent *e);  /* true if consumed            */
 void settings_paint(void);
 
 #endif /* GALAXY_GALAXY_H */

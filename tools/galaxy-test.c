@@ -19,6 +19,9 @@
  *   galaxy-test --minimize      send Super+I (minimize focused window)
  *   galaxy-test --click-panel X Y    click the panel at (X, Y)
  *   galaxy-test --click-taskbar X Y  click the taskbar at (X, Y)
+ *   galaxy-test --click-at X Y       click whichever small shell window
+ *                                    contains the screen point (e.g. a
+ *                                    tray icon), smallest window wins
  *   galaxy-test --state         print _NET client list / desktop state
  */
 #define _POSIX_C_SOURCE 200809L
@@ -49,6 +52,34 @@ static int ignore_xerror(Display *d, XErrorEvent *e)
 {
     (void)d; (void)e;
     return 0;
+}
+
+
+/* keysym_from_name() — XStringToKeysym with case tolerance: users
+ * write "left", the canonical keysym name is "Left".  Try the token
+ * as-is, then first-letter-capital, then upper, then lower. */
+static KeySym keysym_from_name(const char *name)
+{
+    KeySym sym = XStringToKeysym(name);
+    if (sym != NoSymbol)
+        return sym;
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", name);
+    if (buf[0]) {
+        buf[0] = (char)toupper((unsigned char)buf[0]);
+        sym = XStringToKeysym(buf);
+        if (sym != NoSymbol)
+            return sym;
+        for (char *p = buf; *p; p++)
+            *p = (char)toupper((unsigned char)*p);
+        sym = XStringToKeysym(buf);
+        if (sym != NoSymbol)
+            return sym;
+        for (char *p = buf; *p; p++)
+            *p = (char)tolower((unsigned char)*p);
+        sym = XStringToKeysym(buf);
+    }
+    return sym;
 }
 
 static void send_key(Display *d, Window root, KeySym sym, unsigned state)
@@ -138,6 +169,208 @@ int main(int argc, char **argv)
     if (argc >= 2 && strcmp(argv[1], "--esc") == 0) {
         send_key(d, root, XK_Escape, 0);     /* close the launcher */
         XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --key COMBO — send one synthetic key press to the root with the
+     * combo's modifiers ("super+left", "super+shift+tab", "q", ...),
+     * exercising the keybinding table like a real keyboard.
+     */
+    if (argc >= 3 && strcmp(argv[1], "--key") == 0) {
+        unsigned mods = 0;
+        KeySym sym = NoSymbol;
+        char buf[96];
+        snprintf(buf, sizeof buf, "%s", argv[2]);
+        char *save = nullptr;
+        for (char *tok = strtok_r(buf, "+", &save); tok;
+                tok = strtok_r(nullptr, "+", &save)) {
+            if (strcasecmp(tok, "super") == 0)        mods |= Mod4Mask;
+            else if (strcasecmp(tok, "ctrl") == 0)    mods |= ControlMask;
+            else if (strcasecmp(tok, "control") == 0) mods |= ControlMask;
+            else if (strcasecmp(tok, "alt") == 0)     mods |= Mod1Mask;
+            else if (strcasecmp(tok, "shift") == 0)   mods |= ShiftMask;
+            else sym = keysym_from_name(tok);
+        }
+        if (sym == NoSymbol) {
+            fprintf(stderr, "galaxy-test: unknown key '%s'\n", argv[2]);
+            XCloseDisplay(d);
+            return 1;
+        }
+        send_key(d, root, sym, mods);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --opacity PCT — set _NET_WM_WINDOW_OPACITY on the active client
+     * (transset-style, exercising the Sec 7 per-window opacity path).
+     */
+    if (argc >= 3 && strcmp(argv[1], "--opacity") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom opaque = XInternAtom(d, "_NET_WM_WINDOW_OPACITY", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            fprintf(stderr, "galaxy-test: no active window\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window w = *(Window *)data;
+        XFree(data);
+        long pct = atol(argv[2]);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        unsigned long v = (unsigned long)((double)pct / 100.0 * 0xffffffff);
+        XChangeProperty(d, w, opaque, XA_CARDINAL, 32, PropModeReplace,
+                        (unsigned char *)&v, 1);
+        XFlush(d);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --active-geometry — print "x y w h" of the active client's
+     * frame (root coordinates), for snapping assertions.
+     */
+    if (argc >= 2 && strcmp(argv[1], "--active-geometry") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            fprintf(stderr, "galaxy-test: no active window\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        Window frame = client, root_ret, parent = None, *kids = nullptr;
+        unsigned nkids = 0;
+        if (XQueryTree(d, client, &root_ret, &parent, &kids, &nkids)) {
+            if (parent && parent != root_ret)
+                frame = parent;      /* the WM's reparenting frame */
+            if (kids)
+                XFree(kids);
+        }
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, frame, &wa)) {
+            fprintf(stderr, "galaxy-test: active frame vanished\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        int rx = 0, ry = 0;
+        Window child;
+        XTranslateCoordinates(d, frame, root, 0, 0, &rx, &ry, &child);
+        printf("%d %d %d %d\n", rx, ry, wa.width, wa.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --osd-window — print "x y w h" of the tallest small mapped
+     * override-redirect window in the bottom-right corner: with an
+     * action row, a notification bubble stands ~98 px tall, so the
+     * test can locate (and click) its buttons without hardcoding
+     * geometry.  Exits 1 when no candidate exists.
+     */
+    if (argc >= 2 && strcmp(argv[1], "--osd-window") == 0) {
+        int sw = DisplayWidth(d, DefaultScreen(d));
+        int sh = DisplayHeight(d, DefaultScreen(d));
+        Window rret, pret, *children;
+        unsigned n;
+        Window best = None;
+        int bw = 0, bh = 0, bx = 0, by = 0;
+        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
+            for (unsigned i = 0; i < n; i++) {
+                XWindowAttributes wa;
+                if (!XGetWindowAttributes(d, children[i], &wa))
+                    continue;
+                if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
+                        wa.width < sw / 2 && wa.height >= 80 &&
+                        wa.x + wa.width > sw - 60 &&
+                        wa.y + wa.height < sh - 10) {
+                    if (wa.height > bh) {
+                        best = children[i];
+                        bw = wa.width; bh = wa.height;
+                        bx = wa.x; by = wa.y;
+                    }
+                }
+            }
+            XFree(children);
+        }
+        if (!best) {
+            fprintf(stderr, "galaxy-test: no notification bubble found\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        printf("%d %d %d %d\n", bx, by, bw, bh);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --click-at X Y — click whichever small shell window contains the
+     * screen point (X, Y): scans the root children for the smallest
+     * visible override-redirect InputOutput window whose geometry
+     * contains the point, so a tray icon click lands on the tray host
+     * rather than the full-width panel that also contains it.
+     */
+    if (argc >= 4 && strcmp(argv[1], "--click-at") == 0) {
+        int px = atoi(argv[2]), py = atoi(argv[3]);
+        Window rret, pret, *children;
+        unsigned n;
+        Window target = None;
+        long best_area = -1;
+        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
+            for (unsigned i = 0; i < n; i++) {
+                XWindowAttributes wa;
+                if (!XGetWindowAttributes(d, children[i], &wa))
+                    continue;
+                if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
+                        px >= wa.x && px < wa.x + wa.width &&
+                        py >= wa.y && py < wa.y + wa.height) {
+                    long area = (long)wa.width * (long)wa.height;
+                    if (best_area < 0 || area < best_area) {
+                        best_area = area;
+                        target = children[i];
+                    }
+                }
+            }
+            XFree(children);
+        }
+        if (!target) {
+            fprintf(stderr, "galaxy-test: no shell window at %d,%d\n", px, py);
+            return 1;
+        }
+        XWindowAttributes wa;
+        XGetWindowAttributes(d, target, &wa);
+        XButtonEvent ev;
+        memset(&ev, 0, sizeof ev);
+        ev.type = ButtonPress;
+        ev.display = d;
+        ev.window = target;
+        ev.root = root;
+        ev.subwindow = None;
+        ev.time = CurrentTime;
+        ev.x = px - wa.x;
+        ev.y = py - wa.y;
+        ev.x_root = px;
+        ev.y_root = py;
+        ev.same_screen = True;
+        ev.button = 1;
+        ev.state = 0;
+        XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
+        XFlush(d);
         return 0;
     }
 
