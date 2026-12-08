@@ -21,6 +21,7 @@
  * runs tools/galaxy-settings), or any launcher.  Esc closes.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 #include <ctype.h>
 
 #define SET_WIDTH   720                /* dialog width                */
@@ -477,16 +478,22 @@ void settings_reset(void)
 static void draw_toggle(Window w, int x, int y, bool on)
 {
     int kw = 18;                                   /* the knob */
+    GalaxyCairo canvas;
+    if (!galaxy_cairo_begin(&canvas, w))
+        return;
     if (on) {
-        win_rounded(w, pal(PAL_AQUA), rc8(0, 0, 0, 0), x, y, 44, 20, 10);
-        win_rounded(w, pal(PAL_BG), rc8(0, 0, 0, 0),
-                    x + 44 - kw - 2, y + 2, kw, 16, 8);
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_AQUA),
+                                  x, y, 44, 20, 10);
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_BG),
+                                  x + 44 - kw - 2, y + 2, kw, 16, 8);
     } else {
-        win_rounded(w, rc8(0, 0, 0, 0), pal_alpha(PAL_FRAME, 0xc0),
-                    x, y, 44, 20, 10);
-        win_rounded(w, pal(PAL_TEXT_DIM), rc8(0, 0, 0, 0),
-                    x + 2, y + 2, kw, 16, 8);
+        galaxy_cairo_stroke_rounded(canvas.context,
+                                    pal_alpha(PAL_FRAME, 0xc0),
+                                    x, y, 44, 20, 10, 1);
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_TEXT_DIM),
+                                  x + 2, y + 2, kw, 16, 8);
     }
+    galaxy_cairo_end(&canvas);
 }
 
 /*
@@ -507,13 +514,25 @@ static void draw_stepper(Window w, const SettingRow *r, int right, int y)
     int val_x = plus_x - gap - vw;
     int minus_x = val_x - gap - bw;
 
-    win_rounded(w, pal(PAL_PRIMARY_CONTAINER), pal_alpha(PAL_FRAME, 0x90),
-                minus_x, y, bw, BTN_H - 4, 8);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context,
+                                  pal(PAL_PRIMARY_CONTAINER),
+                                  minus_x, y, bw, BTN_H - 4, 8);
+        galaxy_cairo_stroke_rounded(canvas.context,
+                                    pal_alpha(PAL_FRAME, 0x90),
+                                    minus_x, y, bw, BTN_H - 4, 8, 1);
+        galaxy_cairo_fill_rounded(canvas.context,
+                                  pal(PAL_PRIMARY_CONTAINER),
+                                  plus_x, y, bw, BTN_H - 4, 8);
+        galaxy_cairo_stroke_rounded(canvas.context,
+                                    pal_alpha(PAL_FRAME, 0x90),
+                                    plus_x, y, bw, BTN_H - 4, 8, 1);
+        galaxy_cairo_end(&canvas);
+    }
     draw_text(w, f, minus_x + bw / 2 - text_width(f, "-") / 2,
               y + 15, "-", pal(PAL_ON_PRIMARY));
     draw_text(w, f, val_x, y + 15, val, pal(PAL_TEXT));
-    win_rounded(w, pal(PAL_PRIMARY_CONTAINER), pal_alpha(PAL_FRAME, 0x90),
-                plus_x, y, bw, BTN_H - 4, 8);
     draw_text(w, f, plus_x + bw / 2 - text_width(f, "+") / 2,
               y + 15, "+", pal(PAL_ON_PRIMARY));
 }
@@ -528,19 +547,35 @@ static int draw_choice(Window w, const SettingRow *r, int right, int y)
     int gap = 6, x = right;
     int n = r->n_choices > 8 ? 8 : r->n_choices;
     int cw[8];
+    int xpos[8];
+    GalaxyCairo canvas;
+    bool drawing = galaxy_cairo_begin(&canvas, w);
     for (int i = n - 1; i >= 0; i--) {             /* right to left */
         cw[i] = 14 + text_width(f, r->labels[i]);
         x -= cw[i];
-        if (row_get_choice(r) == i) {
-            win_rounded(w, pal(PAL_AQUA), rc8(0, 0, 0, 0),
-                        x, y, cw[i], BTN_H - 4, 10);
-            draw_text(w, f, x + 7, y + 15, r->labels[i], pal(PAL_BG));
-        } else {
-            win_rounded(w, rc8(0, 0, 0, 0), pal_alpha(PAL_FRAME, 0x90),
-                        x, y, cw[i], BTN_H - 4, 10);
-            draw_text(w, f, x + 7, y + 15, r->labels[i], pal(PAL_TEXT_DIM));
+        xpos[i] = x;
+        if (drawing) {
+            if (row_get_choice(r) == i) {
+                galaxy_cairo_fill_rounded(canvas.context, pal(PAL_AQUA),
+                                          x, y, cw[i], BTN_H - 4, 10);
+            } else {
+                galaxy_cairo_stroke_rounded(
+                    canvas.context, pal_alpha(PAL_FRAME, 0x90),
+                    x, y, cw[i], BTN_H - 4, 10, 1);
+            }
         }
         x -= gap;
+    }
+    if (drawing)
+        galaxy_cairo_end(&canvas);
+    for (int i = 0; i < n; i++) {
+        if (row_get_choice(r) == i) {
+            draw_text(w, f, xpos[i] + 7, y + 15,
+                      r->labels[i], pal(PAL_BG));
+        } else {
+            draw_text(w, f, xpos[i] + 7, y + 15,
+                      r->labels[i], pal(PAL_TEXT_DIM));
+        }
     }
     return x + gap;                                /* left edge */
 }
@@ -640,11 +675,17 @@ void settings_paint(void)
     s_btn_save_w = 30 + text_width(fb, "Save");
     s_btn_save_x = s_btn_reset_x - 14 - s_btn_save_w;
 
-    win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
-                s_btn_save_x, s_btn_y, s_btn_save_w, s_btn_h, 10);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PRIMARY),
+                                  s_btn_save_x, s_btn_y,
+                                  s_btn_save_w, s_btn_h, 10);
+        galaxy_cairo_stroke_rounded(
+            canvas.context, pal_alpha(PAL_FRAME, 0xc0),
+            s_btn_reset_x, s_btn_y, s_btn_reset_w, s_btn_h, 10, 1);
+        galaxy_cairo_end(&canvas);
+    }
     draw_text(w, fb, s_btn_save_x + 15, s_btn_y + 21, "Save", pal(PAL_BG));
-    win_rounded(w, rc8(0, 0, 0, 0), pal_alpha(PAL_FRAME, 0xc0),
-                s_btn_reset_x, s_btn_y, s_btn_reset_w, s_btn_h, 10);
     draw_text(w, fb, s_btn_reset_x + 15, s_btn_y + 21,
               "Reset to defaults", pal(PAL_TEXT));
 
@@ -691,6 +732,7 @@ void settings_toggle(void)
         XMoveResizeWindow(dpy, set_win, (sw - set_w) / 2,
                           panel_height() + 40, (unsigned)set_w,
                           (unsigned)set_h);
+        galaxy_cairo_resize(set_win, set_w, set_h);
     }
     set_open = true;
     settings_paint();

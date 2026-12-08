@@ -54,8 +54,12 @@ static void draw_action_icon_badge(Window w, SessionAction action, int x, int y,
     XRenderColor background = action == SESSION_ACTION_SHUTDOWN
         ? pal_alpha(PAL_DANGER, 0x30)
         : pal_alpha(PAL_PRIMARY, 0x28);
-    win_rounded(w, background, rc8(0, 0, 0, 0), x, y,
-                badge_size, badge_size, badge_size / 4);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context, background, x, y,
+                                  badge_size, badge_size, badge_size / 4);
+        galaxy_cairo_end(&canvas);
+    }
     int inset = (badge_size - icon_size) / 2;
     draw_action_icon(w, action, x + inset, y + inset, icon_size, icon_color);
 }
@@ -88,8 +92,12 @@ static void session_menu_paint(void)
             XRenderColor accent = actions[i] == SESSION_ACTION_SHUTDOWN
                 ? pal_alpha(PAL_DANGER, 0x20)
                 : pal_alpha(PAL_PRIMARY, 0x14);
-            win_rounded(s_window, accent, rc8(0, 0, 0, 0),
-                        10, y, SESSION_MENU_W - 20, 30, 9);
+            GalaxyCairo canvas;
+            if (galaxy_cairo_begin(&canvas, s_window)) {
+                galaxy_cairo_fill_rounded(canvas.context, accent, 10, y,
+                                          SESSION_MENU_W - 20, 30, 9);
+                galaxy_cairo_end(&canvas);
+            }
             XRenderColor icon_color = actions[i] == SESSION_ACTION_SHUTDOWN
                 ? pal(PAL_DANGER) : pal(PAL_TEXT);
             draw_action_icon_badge(s_window, actions[i], 15, y + 4,
@@ -107,10 +115,19 @@ static void session_menu_paint(void)
         ? pal(PAL_DANGER) : pal(PAL_TEXT);
     draw_action_icon_badge(s_window, action, 14, 8, 26, 16, icon_color);
     draw_text(s_window, title_font, 48, 28, prompt, pal(PAL_TEXT));
-    win_rounded(s_window, pal(PAL_PANEL), pal(PAL_FRAME),
-                10, 72, 96, 34, 9);
-    win_rounded(s_window, pal_alpha(PAL_DANGER, 0x35),
-                pal(PAL_DANGER), 118, 72, 100, 34, 9);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, s_window)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PANEL),
+                                  10, 72, 96, 34, 9);
+        galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME),
+                                    10, 72, 96, 34, 9, 1);
+        galaxy_cairo_fill_rounded(canvas.context,
+                                  pal_alpha(PAL_DANGER, 0x35),
+                                  118, 72, 100, 34, 9);
+        galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_DANGER),
+                                    118, 72, 100, 34, 9, 1);
+        galaxy_cairo_end(&canvas);
+    }
     draw_centered(s_window, body_font, "Cancel", 10, 94, 96,
                   pal(PAL_TEXT));
     draw_centered(s_window, body_font, action_label(action),
@@ -317,6 +334,7 @@ void session_menu_shutdown(void)
     if (s_mapped)
         XUngrabPointer(dpy, CurrentTime);
     XUnmapWindow(dpy, s_window);
+    galaxy_cairo_forget(s_window);
     XDestroyWindow(dpy, s_window);
     s_window = None;
     s_mapped = false;

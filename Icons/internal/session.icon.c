@@ -26,10 +26,14 @@ void icon_session_draw(Window w, int x, int y, int size, XRenderColor color)
     int head_w = icon_unit(size, 11) - head_x;
     int head_h = icon_unit(size, 7) - head_y;
 
-    win_rounded(w, color, rc8(0, 0, 0, 0), x + body_x, y + body_y,
-                body_w, body_h, body_h / 2);
-    win_rounded(w, color, rc8(0, 0, 0, 0), x + neck_x, y + neck_y,
-                neck_w, neck_h, neck_w / 2);
-    win_rounded(w, color, rc8(0, 0, 0, 0), x + head_x, y + head_y,
-                head_w, head_h, head_h / 2);
+    GalaxyCairo canvas;
+    if (!galaxy_cairo_begin(&canvas, w))
+        return;
+    galaxy_cairo_fill_rounded(canvas.context, color, x + body_x, y + body_y,
+                              body_w, body_h, body_h / 2);
+    galaxy_cairo_fill_rounded(canvas.context, color, x + neck_x, y + neck_y,
+                              neck_w, neck_h, neck_w / 2);
+    galaxy_cairo_fill_rounded(canvas.context, color, x + head_x, y + head_y,
+                              head_w, head_h, head_h / 2);
+    galaxy_cairo_end(&canvas);
 }

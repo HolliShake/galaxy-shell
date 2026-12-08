@@ -13,6 +13,7 @@
  * otherwise they render opaque and square.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 #include <X11/extensions/shape.h>
 
 /* What an in-progress pointer drag is doing to a client. */
@@ -233,8 +234,10 @@ void frame_create(Client *c, XWindowAttributes *wa)
  */
 void frame_destroy(Client *c)
 {
-    if (c->frame)
+    if (c->frame) {
+        galaxy_cairo_forget(c->frame);
         XDestroyWindow(dpy, c->frame);
+    }
     c->frame = None;
 }
 
@@ -378,6 +381,7 @@ void frame_draw(Client *c)
     int W = c->w, H = c->h;
     c->frame_draw_w = W;
     c->frame_draw_h = H;
+    galaxy_cairo_resize(f, W, H);
     bool active = (g_focused == c);            /* primary tones = focus */
     int R = frame_radius();                    /* Material corner radius */
 
@@ -397,15 +401,30 @@ void frame_draw(Client *c)
 
     /* Mac-style close, minimize and maximize controls on the left. */
     int cy = T / 2 - CONTROL_RADIUS;
-    win_rounded(f, rc8(255, 95, 86, 255), rc8(0, 0, 0, 0),
-                CONTROL_CLOSE_X - CONTROL_RADIUS, cy,
-                CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
-    win_rounded(f, rc8(255, 189, 46, 255), rc8(0, 0, 0, 0),
-                CONTROL_MINIMIZE_X - CONTROL_RADIUS, cy,
-                CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
-    win_rounded(f, rc8(39, 201, 63, 255), rc8(0, 0, 0, 0),
-                CONTROL_MAXIMIZE_X - CONTROL_RADIUS, cy,
-                CONTROL_RADIUS * 2, CONTROL_RADIUS * 2, CONTROL_RADIUS);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, f)) {
+        galaxy_cairo_fill_rounded(canvas.context, rc8(255, 95, 86, 255),
+                                  CONTROL_CLOSE_X - CONTROL_RADIUS, cy,
+                                  CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
+                                  CONTROL_RADIUS);
+        galaxy_cairo_fill_rounded(canvas.context, rc8(255, 189, 46, 255),
+                                  CONTROL_MINIMIZE_X - CONTROL_RADIUS, cy,
+                                  CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
+                                  CONTROL_RADIUS);
+        galaxy_cairo_fill_rounded(canvas.context, rc8(39, 201, 63, 255),
+                                  CONTROL_MAXIMIZE_X - CONTROL_RADIUS, cy,
+                                  CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
+                                  CONTROL_RADIUS);
+        if (c->hovered_control == 2) {
+            int side = 6;
+            int x = CONTROL_MAXIMIZE_X - side / 2;
+            int y = T / 2 - side / 2;
+            galaxy_cairo_stroke_rounded(canvas.context,
+                                        rc8(60, 56, 54, 255),
+                                        x, y, side, side, 0, 1);
+        }
+        galaxy_cairo_end(&canvas);
+    }
 
     XftFont *title_font = font_get(FONT_TITLE);
     if (title_font) {
@@ -421,15 +440,6 @@ void frame_draw(Client *c)
             int gy = T / 2 - title_font->height / 2 + title_font->ascent;
             draw_text(f, title_font, gx, gy, glyphs[i], glyph_color);
         }
-        if (c->hovered_control == 2) {
-            int side = 6;
-            int x = CONTROL_MAXIMIZE_X - side / 2;
-            int y = T / 2 - side / 2;
-            win_fill_over(f, glyph_color, x, y, side, 1);
-            win_fill_over(f, glyph_color, x, y + side - 1, side, 1);
-            win_fill_over(f, glyph_color, x, y, 1, side);
-            win_fill_over(f, glyph_color, x + side - 1, y, 1, side);
-        }
     }
 
     int title_w = text_width(title_font, c->name);
@@ -441,9 +451,16 @@ void frame_draw(Client *c)
     int icon_x = W - icon_size - 12;
     int icon_y = (T - icon_size) / 2;
     if (!taskbar_icon_draw(f, c, icon_x, icon_y, icon_size)) {
-        win_rounded(f, pal_icon_fallback((unsigned)c->win),
-                    rc8(0, 0, 0, 0x30), icon_x, icon_y,
-                    icon_size, icon_size, icon_size / 4);
+        GalaxyCairo icon_canvas;
+        if (galaxy_cairo_begin(&icon_canvas, f)) {
+            galaxy_cairo_fill_rounded(
+                icon_canvas.context, pal_icon_fallback((unsigned)c->win),
+                icon_x, icon_y, icon_size, icon_size, icon_size / 4);
+            galaxy_cairo_stroke_rounded(
+                icon_canvas.context, rc8(0, 0, 0, 0x30),
+                icon_x, icon_y, icon_size, icon_size, icon_size / 4, 1);
+            galaxy_cairo_end(&icon_canvas);
+        }
         const char *p = c->name;
         while (*p == ' ')
             p++;

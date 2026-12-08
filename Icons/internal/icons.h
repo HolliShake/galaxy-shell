@@ -2,6 +2,7 @@
 #define GALAXY_INTERNAL_ICONS_H
 
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 
 typedef struct {
     int width;

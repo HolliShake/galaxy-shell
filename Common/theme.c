@@ -9,6 +9,7 @@
  * Picture cache — both are keyed by window id and evicted oldest-first.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 #include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
 /* ------------------------------------------------------------------ */
@@ -379,6 +380,7 @@ Picture win_pic(Window w)
  */
 void pic_forget(Window w)
 {
+    galaxy_cairo_forget(w);
     for (int i = 0; i < n_pic; i++) {
         if (pic_cache[i].w == w) {
             XRenderFreePicture(dpy, pic_cache[i].p);

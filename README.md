@@ -37,7 +37,9 @@ verified; it is the checklist to consult before changing anything.
 
 ## Build
 
-Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr and D-Bus (and pkg-config).
+Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib
+development headers and pkg-config. Cairo draws the reusable controls and
+procedural internal icons; other shell surfaces remain on XRender.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to

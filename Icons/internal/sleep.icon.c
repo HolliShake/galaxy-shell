@@ -20,8 +20,18 @@ void icon_sleep_draw(Window w, int x, int y, int size, XRenderColor color)
     }
     icon_strokes_draw(w, x, y, size, color, 3.2, arc, ARC_SEGMENTS);
 
-    int sparkle_x = x + 14 * size / 16;
-    int sparkle_y = y + 6 * size / 16;
-    int sparkle_size = size >= 12 ? 2 : 1;
-    win_diamond(w, sparkle_x, sparkle_y, sparkle_size, color);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        double center_x = x + 14.0 * size / 16.0;
+        double center_y = y + 6.0 * size / 16.0;
+        double radius = size >= 12 ? 1.5 : 1.0;
+        cairo_move_to(canvas.context, center_x, center_y - radius);
+        cairo_line_to(canvas.context, center_x + radius, center_y);
+        cairo_line_to(canvas.context, center_x, center_y + radius);
+        cairo_line_to(canvas.context, center_x - radius, center_y);
+        cairo_close_path(canvas.context);
+        galaxy_cairo_source(canvas.context, color);
+        cairo_fill(canvas.context);
+        galaxy_cairo_end(&canvas);
+    }
 }

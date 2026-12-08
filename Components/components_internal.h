@@ -5,6 +5,7 @@
 #define GALAXY_COMPONENTS_INTERNAL_H
 
 #include "galaxy/components.h"
+#include "galaxy/cairo_draw.h"
 
 enum { COMPONENT_MENU_GAP = 4, COMPONENT_MENU_PAD = 4 };
 

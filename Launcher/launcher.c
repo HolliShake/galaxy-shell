@@ -17,6 +17,7 @@
  * Esc closes.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -454,17 +455,27 @@ void launcher_button(XButtonEvent *ev)
 static void draw_row(Window w, int x, int y, int width, App *a, bool is_sel,
                      int index)
 {
-    if (is_sel) {                             /* selection highlight */
-        win_rounded(w, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd0), pal(PAL_PRIMARY),
-                    x, y, width, ROW_H - 6, 12);
+    int ts = icon_size() + 12;                 /* tile size */
+    int ty = y + (ROW_H - 6 - ts) / 2;
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        if (is_sel) {
+            galaxy_cairo_fill_rounded(
+                canvas.context, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd0),
+                x, y, width, ROW_H - 6, 12);
+            galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_PRIMARY),
+                                        x, y, width, ROW_H - 6, 12, 1);
+        }
+        galaxy_cairo_fill_rounded(canvas.context,
+                                  pal_icon_fallback((unsigned)index),
+                                  x + 14, ty, ts, ts, 10);
+        galaxy_cairo_stroke_rounded(canvas.context,
+                                    rc8(0x00, 0x00, 0x00, 0x30),
+                                    x + 14, ty, ts, ts, 10, 1);
+        galaxy_cairo_end(&canvas);
     }
 
     /* the icon tile: sized to the configured icon size (+ padding) */
-    int ts = icon_size() + 12;                 /* tile size              */
-    int ty = y + (ROW_H - 6 - ts) / 2;        /* centered vertically   */
-    win_rounded(w, pal_icon_fallback((unsigned)index),
-                rc8(0x00, 0x00, 0x00, 0x30), x + 14, ty, ts, ts, 10);
-
     /* the tile content: themed icon when available, letter otherwise */
     Picture ipic = None;
     if (a && a->icon[0])

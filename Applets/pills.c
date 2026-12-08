@@ -7,6 +7,7 @@
  * pill switches to that workspace (with the usual workspace OSD).
  */
 #include "applets.h"
+#include "galaxy/cairo_draw.h"
 
 /* Hit rectangle of every pill, in window-local x coordinates.  Refreshed
  * by every draw so clicks always match what is on screen. */
@@ -66,16 +67,24 @@ int applet_pills_draw(Window w, int x)
         int py = (H - ph) / 2;               /* vertically centered */
         int radius = ph / 4;
 
+        GalaxyCairo canvas;
+        if (galaxy_cairo_begin(&canvas, w)) {
+            if (active) {
+                galaxy_cairo_fill_rounded(canvas.context,
+                                          pal(PAL_PRIMARY_CONTAINER),
+                                          x, py, width, ph, radius);
+            } else {
+                galaxy_cairo_stroke_rounded(
+                    canvas.context, pal_alpha(PAL_FRAME, 0x90),
+                    x, py, width, ph, radius, 1);
+            }
+            galaxy_cairo_end(&canvas);
+        }
+
         if (active) {
-            /* Material selected chip: primaryContainer, no extra outline */
-            win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
-                        x, py, width, ph, radius);
             draw_text(w, f, x + width / 2 - text_width(f, ws_names[i]) / 2,
                       py + ph / 2 + 4, ws_names[i], pal(PAL_ON_PRIMARY));
         } else {
-            /* Material outlined chips keep the panel surface visible */
-            win_rounded(w, rc8(0, 0, 0, 0), pal_alpha(PAL_FRAME, 0x90),
-                        x, py, width, ph, radius);
             char num[2] = { (char)('1' + i), 0 };
             draw_text(w, f, x + width / 2 - text_width(f, num) / 2,
                       py + ph / 2 + 4, num, pal(PAL_TEXT_DIM));

@@ -10,6 +10,7 @@
  * small, and partial redraws would cost more than they save.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 #include "../Icons/internal/icons.h"
 
 /* Dock geometry constants (px). */
@@ -319,18 +320,27 @@ static void draw_button(Window w, Client *c, bool launcher,
     int inner_size = icon_size - 2 * inset;
     if (inner_size < 1)
         inner_size = 1;
-    win_rounded(w, pal(PAL_FRAME_BG), pal_alpha(PAL_FRAME, 0x60),
-                ix, iy, icon_size, icon_size, radius);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_FRAME_BG),
+                                  ix, iy, icon_size, icon_size, radius);
+        galaxy_cairo_stroke_rounded(canvas.context,
+                                    pal_alpha(PAL_FRAME, 0x60),
+                                    ix, iy, icon_size, icon_size, radius, 1);
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_TEXT_DIM),
+                                  center_x - TB_ICON_DOT / 2,
+                                  max_icon_y + max_icon_size +
+                                      TB_ICON_DOT_GAP,
+                                  TB_ICON_DOT, TB_ICON_DOT,
+                                  TB_ICON_DOT / 2);
+        galaxy_cairo_end(&canvas);
+    }
 
     if (!taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size)) {
         icon_fallback_draw(w, ix + inset, iy + inset, inner_size,
                            (unsigned)index, c->name);
     }
 
-    int dx = center_x - TB_ICON_DOT / 2;
-    int dy = max_icon_y + max_icon_size + TB_ICON_DOT_GAP;
-    win_rounded(w, pal(PAL_TEXT_DIM), rc8(0, 0, 0, 0),
-                dx, dy, TB_ICON_DOT, TB_ICON_DOT, TB_ICON_DOT / 2);
 }
 
 /*
@@ -385,6 +395,7 @@ void taskbar_update(void)
     tb_home_y = sh - taskbar_height();
     tb_y = tb_home_y + (int)(tb_slide + 0.5);
     XMoveResizeWindow(dpy, w, tb_x, tb_y, (unsigned)tb_w, (unsigned)tb_h);
+    galaxy_cairo_resize(w, tb_w, tb_h);
 
     win_fill(w, rc8(0, 0, 0, 0), 0, 0, tb_w, tb_h);
     if (g_composite && g_have_argb) {

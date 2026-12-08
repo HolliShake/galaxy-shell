@@ -39,8 +39,14 @@ void galaxy_button_draw(Window window, const GalaxyButton *button)
         }
     }
 
-    win_rounded(window, fill, border, button->x, button->y,
-                button->w, button->h, radius);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, window)) {
+        galaxy_cairo_fill_rounded(canvas.context, fill, button->x, button->y,
+                                  button->w, button->h, radius);
+        galaxy_cairo_stroke_rounded(canvas.context, border, button->x,
+                                    button->y, button->w, button->h, radius, 1);
+        galaxy_cairo_end(&canvas);
+    }
     component_draw_label(window, button->label, button->x, button->y,
                          button->w, button->h, text);
 }

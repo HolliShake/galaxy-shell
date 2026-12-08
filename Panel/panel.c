@@ -27,6 +27,7 @@
  * g_panel_applets registry in Applets/applets.c.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/cairo_draw.h"
 
 /* Layout constants — the geometry contract of the bar. */
 #define PANEL_EDGE  14     /* outer margin from the screen edges       */
@@ -243,8 +244,12 @@ static void draw_chevron(Window w, int x, bool point_left)
     XftFont *f = font_get(FONT_PANEL_BOLD);
     const char *g = point_left ? "\u00ab" : "\u00bb";
 
-    win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
-                x, py, CHEVRON_W, ph, ph / 2);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PRIMARY),
+                                  x, py, CHEVRON_W, ph, ph / 2);
+        galaxy_cairo_end(&canvas);
+    }
     draw_text(w, f, x + CHEVRON_W / 2 - text_width(f, g) / 2,
               py + ph / 2 + 4, g, pal(PAL_BG));
 }
@@ -340,6 +345,7 @@ void panel_resize(void)
         return;
     XMoveResizeWindow(dpy, g_panel_win, 0, 0, (unsigned)sw,
                       (unsigned)panel_height());
+    galaxy_cairo_resize(g_panel_win, sw, panel_height());
     tray_panel_update();                 /* the tray host follows suit */
     panel_update();
 }

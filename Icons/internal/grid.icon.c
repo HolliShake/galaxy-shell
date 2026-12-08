@@ -8,54 +8,7 @@ static const unsigned short s_grid_rows[10] = {
     0x333, 0x000, 0x000, 0x333, 0x333
 };
 
-enum {
-    ICON_AA_GRID = 4,
-    ICON_AA_FULL = ICON_AA_GRID * ICON_AA_GRID
-};
-
-static unsigned bitmap_pixel_coverage(const InternalIconBitmap *bitmap,
-                                      int size, int x, int y)
-{
-    unsigned covered = 0;
-    for (int sy = 0; sy < ICON_AA_GRID; sy++) {
-        int source_y = (int)(((int64_t)y * ICON_AA_GRID + sy) *
-                             bitmap->height / ((int64_t)size * ICON_AA_GRID));
-        unsigned short row = bitmap->rows[source_y];
-        for (int sx = 0; sx < ICON_AA_GRID; sx++) {
-            int source_x = (int)(((int64_t)x * ICON_AA_GRID + sx) *
-                                 bitmap->width /
-                                 ((int64_t)size * ICON_AA_GRID));
-            if (row & (1u << (bitmap->width - 1 - source_x)))
-                covered++;
-        }
-    }
-    return covered;
-}
-
-static XRenderColor bitmap_coverage_color(XRenderColor color, unsigned coverage)
-{
-    return (XRenderColor){
-        (unsigned short)(((unsigned int)color.red * coverage + ICON_AA_FULL / 2)
-                         / ICON_AA_FULL),
-        (unsigned short)(((unsigned int)color.green * coverage + ICON_AA_FULL / 2)
-                         / ICON_AA_FULL),
-        (unsigned short)(((unsigned int)color.blue * coverage + ICON_AA_FULL / 2)
-                         / ICON_AA_FULL),
-        (unsigned short)(((unsigned int)color.alpha * coverage + ICON_AA_FULL / 2)
-                         / ICON_AA_FULL)
-    };
-}
-
-static void bitmap_fill_edge(Window w, XRenderColor color,
-                             int x, int y, int width)
-{
-    Picture picture = win_pic(w);
-    if (picture)
-        XRenderFillRectangle(dpy, PictOpOver, picture, &color,
-                             x, y, (unsigned)width, 1);
-}
-
-/* Scale row masks with subpixel coverage so curved and diagonal edges blend smoothly. */
+/* Scale the mask as Cairo paths so arbitrary bitmap sizes get smooth edges. */
 void icon_bitmap_draw(Window w, int x, int y, int size,
                       const InternalIconBitmap *bitmap, XRenderColor color)
 {
@@ -63,24 +16,33 @@ void icon_bitmap_draw(Window w, int x, int y, int size,
             bitmap->height < 1 || !bitmap->rows)
         return;
 
-    for (int row = 0; row < size; row++) {
-        int start = 0;
-        while (start < size) {
-            unsigned coverage = bitmap_pixel_coverage(bitmap, size, start, row);
-            int end = start + 1;
-            while (end < size &&
-                    bitmap_pixel_coverage(bitmap, size, end, row) == coverage)
-                end++;
+    GalaxyCairo canvas;
+    if (!galaxy_cairo_begin(&canvas, w))
+        return;
 
-            if (coverage == ICON_AA_FULL) {
-                win_fill(w, color, x + start, y + row, end - start, 1);
-            } else if (coverage) {
-                XRenderColor edge = bitmap_coverage_color(color, coverage);
-                bitmap_fill_edge(w, edge, x + start, y + row, end - start);
-            }
-            start = end;
+    cairo_t *context = canvas.context;
+    cairo_save(context);
+    cairo_translate(context, x, y);
+    cairo_scale(context, (double)size / bitmap->width,
+                (double)size / bitmap->height);
+    for (int row = 0; row < bitmap->height; row++) {
+        int col = 0;
+        while (col < bitmap->width) {
+            while (col < bitmap->width &&
+                   !(bitmap->rows[row] & (1u << (bitmap->width - 1 - col))))
+                col++;
+            int start = col;
+            while (col < bitmap->width &&
+                   (bitmap->rows[row] & (1u << (bitmap->width - 1 - col))))
+                col++;
+            if (col > start)
+                cairo_rectangle(context, start, row, col - start, 1);
         }
     }
+    galaxy_cairo_source(context, color);
+    cairo_fill(context);
+    cairo_restore(context);
+    galaxy_cairo_end(&canvas);
 }
 
 void icon_grid_draw(Window w, int x, int y, int size, XRenderColor color)
@@ -95,8 +57,12 @@ void icon_launcher_draw(Window w, int x, int y, int size, int radius)
     if (size < 1)
         return;
 
-    win_rounded(w, pal(PAL_PRIMARY_CONTAINER), rc8(0, 0, 0, 0),
-                x, y, size, size, radius);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PRIMARY_CONTAINER),
+                                  x, y, size, size, radius);
+        galaxy_cairo_end(&canvas);
+    }
 
     int dot = size / 10;
     if (dot < 1)

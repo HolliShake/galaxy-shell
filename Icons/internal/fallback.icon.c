@@ -11,8 +11,14 @@ void icon_fallback_draw(Window w, int x, int y, int size, unsigned index,
     if (size < 1)
         return;
 
-    win_rounded(w, pal_icon_fallback(index), rc8(0, 0, 0, 0x30),
-                x, y, size, size, size / 4);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, w)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal_icon_fallback(index),
+                                  x, y, size, size, size / 4);
+        galaxy_cairo_stroke_rounded(canvas.context, rc8(0, 0, 0, 0x30),
+                                    x, y, size, size, size / 4, 1);
+        galaxy_cairo_end(&canvas);
+    }
     const char *initial = name ? name : "";
     while (*initial == ' ')
         initial++;

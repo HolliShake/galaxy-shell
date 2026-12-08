@@ -1,6 +1,7 @@
 # GalaxyShell — a galaxy-themed X11 desktop shell in C23
 #
-# Plain Make; rendering, Shape clipping and RandR detection use X11,
+# Plain Make; controls and internal icons use Cairo Xlib, while the
+# shell's other rendering, Shape clipping and RandR detection use X11,
 # Xrender, Xft, Xext and Xrandr.
 # Xcomposite / Xfixes / Xdamage are not needed at build time: the
 # compositor dlopens libXcomposite.so.1 and libXfixes.so.3 at runtime.
@@ -9,8 +10,8 @@ CC        ?= gcc                 # any C23-capable compiler works
 
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
-INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr dbus-1)
-LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr dbus-1) -lfontconfig -lm -ldl
+INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr dbus-1 cairo-xlib)
+LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr dbus-1 cairo-xlib) -lfontconfig -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -27,6 +28,7 @@ GALAXY_SRC  := main.c \
              Common/util.c \
              Common/config.c \
              Common/theme.c \
+             Common/cairo_draw.c \
              Common/icontheme.c \
              Common/anim.c \
              Common/syspoll.c \

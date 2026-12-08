@@ -26,9 +26,37 @@ void galaxy_select_draw(Window window, const GalaxySelect *select)
 
     const char *label = select->selected < select->option_count
         ? select->options[select->selected] : "";
-    win_rounded(window, pal_alpha(PAL_FRAME_BG, 0xe8), pal(PAL_FRAME),
-                select->x, select->y, select->w, select->h,
-                component_shape_radius(select->h));
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, window)) {
+        galaxy_cairo_fill_rounded(canvas.context, pal_alpha(PAL_FRAME_BG, 0xe8),
+                                  select->x, select->y, select->w, select->h,
+                                  component_shape_radius(select->h));
+        galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME), select->x,
+                                    select->y, select->w, select->h,
+                                    component_shape_radius(select->h), 1);
+        if (select->open && select->option_count) {
+            int menu_y = select->y + select->h + COMPONENT_MENU_GAP;
+            int menu_h = (int)select->option_count * select->h +
+                         COMPONENT_MENU_PAD * 2;
+            galaxy_cairo_fill_rounded(canvas.context,
+                                      pal_alpha(PAL_FRAME_BG, 0xf2),
+                                      select->x, menu_y, select->w, menu_h, 10);
+            galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME),
+                                        select->x, menu_y, select->w, menu_h,
+                                        10, 1);
+            for (size_t i = 0; i < select->option_count; i++) {
+                int row_y = menu_y + COMPONENT_MENU_PAD + (int)i * select->h;
+                if (i == select->selected || i == select->hovered)
+                    galaxy_cairo_fill_rounded(canvas.context,
+                                              pal_alpha(PAL_PRIMARY_CONTAINER,
+                                                        0xd8),
+                                              select->x + 3, row_y,
+                                              select->w - 6, select->h,
+                                              component_shape_radius(select->h));
+            }
+        }
+        galaxy_cairo_end(&canvas);
+    }
     component_draw_label(window, label, select->x + 8, select->y,
                          select->w - 32, select->h, pal(PAL_TEXT));
     draw_text(window, font_get(FONT_PANEL), select->x + select->w - 20,
@@ -38,16 +66,8 @@ void galaxy_select_draw(Window window, const GalaxySelect *select)
         return;
 
     int menu_y = select->y + select->h + COMPONENT_MENU_GAP;
-    int menu_h = (int)select->option_count * select->h + COMPONENT_MENU_PAD * 2;
-    win_rounded(window, pal_alpha(PAL_FRAME_BG, 0xf2), pal(PAL_FRAME),
-                select->x, menu_y, select->w, menu_h, 10);
     for (size_t i = 0; i < select->option_count; i++) {
         int row_y = menu_y + COMPONENT_MENU_PAD + (int)i * select->h;
-        if (i == select->selected || i == select->hovered)
-            win_rounded(window, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd8),
-                        rc8(0, 0, 0, 0), select->x + 3, row_y,
-                        select->w - 6, select->h,
-                        component_shape_radius(select->h));
         component_draw_label(window, select->options[i], select->x + 8, row_y,
                              select->w - 16, select->h, pal(PAL_TEXT));
     }

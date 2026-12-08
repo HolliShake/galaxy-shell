@@ -46,30 +46,51 @@ void galaxy_combobox_draw(Window window, const GalaxyComboBox *combo)
 
     const char *label = combo->text[0] ? combo->text : combo->placeholder;
     XRenderColor label_color = combo->text[0] ? pal(PAL_TEXT) : pal(PAL_TEXT_DIM);
-    win_rounded(window, pal_alpha(PAL_FRAME_BG, 0xe8), pal(PAL_FRAME),
-                combo->x, combo->y, combo->w, combo->h,
-                component_shape_radius(combo->h));
+    size_t matches = component_combo_match_count(combo);
+    GalaxyCairo canvas;
+    if (galaxy_cairo_begin(&canvas, window)) {
+        galaxy_cairo_fill_rounded(canvas.context,
+                                  pal_alpha(PAL_FRAME_BG, 0xe8),
+                                  combo->x, combo->y, combo->w, combo->h,
+                                  component_shape_radius(combo->h));
+        galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME), combo->x,
+                                    combo->y, combo->w, combo->h,
+                                    component_shape_radius(combo->h), 1);
+        if (combo->open && matches) {
+            int menu_y = combo->y + combo->h + COMPONENT_MENU_GAP;
+            int menu_h = (int)matches * combo->h + COMPONENT_MENU_PAD * 2;
+            galaxy_cairo_fill_rounded(canvas.context,
+                                      pal_alpha(PAL_FRAME_BG, 0xf2),
+                                      combo->x, menu_y, combo->w, menu_h, 10);
+            galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME),
+                                        combo->x, menu_y, combo->w, menu_h,
+                                        10, 1);
+            for (size_t row = 0; row < matches; row++) {
+                size_t index = component_combo_match_at(combo, row);
+                int row_y = menu_y + COMPONENT_MENU_PAD +
+                            (int)row * combo->h;
+                if (index == combo->selected || row == combo->hovered)
+                    galaxy_cairo_fill_rounded(
+                        canvas.context,
+                        pal_alpha(PAL_PRIMARY_CONTAINER, 0xd8),
+                        combo->x + 3, row_y, combo->w - 6, combo->h,
+                        component_shape_radius(combo->h));
+            }
+        }
+        galaxy_cairo_end(&canvas);
+    }
     component_draw_label(window, label, combo->x + 8, combo->y,
                          combo->w - 32, combo->h, label_color);
     draw_text(window, font_get(FONT_PANEL), combo->x + combo->w - 20,
               combo->y + combo->h / 2 + 4, "v", pal(PAL_TEXT_DIM));
 
-    size_t matches = component_combo_match_count(combo);
     if (!combo->open || !matches)
         return;
 
     int menu_y = combo->y + combo->h + COMPONENT_MENU_GAP;
-    int menu_h = (int)matches * combo->h + COMPONENT_MENU_PAD * 2;
-    win_rounded(window, pal_alpha(PAL_FRAME_BG, 0xf2), pal(PAL_FRAME),
-                combo->x, menu_y, combo->w, menu_h, 10);
     for (size_t row = 0; row < matches; row++) {
         size_t index = component_combo_match_at(combo, row);
         int row_y = menu_y + COMPONENT_MENU_PAD + (int)row * combo->h;
-        if (index == combo->selected || row == combo->hovered)
-            win_rounded(window, pal_alpha(PAL_PRIMARY_CONTAINER, 0xd8),
-                        rc8(0, 0, 0, 0), combo->x + 3, row_y,
-                        combo->w - 6, combo->h,
-                        component_shape_radius(combo->h));
         component_draw_label(window, combo->options[index], combo->x + 8,
                              row_y, combo->w - 16, combo->h, pal(PAL_TEXT));
     }
