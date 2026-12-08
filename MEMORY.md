@@ -60,8 +60,8 @@ build clean under `-Wall -Wextra`.
       — the affordance AND what the smoke test scans for
 - [x] Top panel (height configurable 28..56, live), click/wheel routing
 - [x] Applets: logo/launcher, workspace pills, title, **sysmon (CPU +
-      RAM from /proc)**, **audio (pactl→amixer auto-detect, click=mute,
-      wheel=volume)**, **battery (sysfs uevent)**, XEmbed tray
+      RAM from /proc)**, **audio (pactl→amixer, speaker=mute,
+      mixer=pavucontrol, wheel=volume)**, **battery (sysfs uevent)**, XEmbed tray
       (starts nm-applet when available), clock (configurable strftime
       formats, 12/24 h)
 - [x] Each status applet hides via its `[applets]` key (width() reports

@@ -2,7 +2,7 @@
  * tray.c — the XEmbed system-tray host (Applets/).
  *
  * Owns the screen's _NET_SYSTEM_TRAY selection and embeds legacy
- * XEmbed notification icons into a small transparent panel-side window.
+ * XEmbed icons into a compact, styled panel-side module.
  */
 #include "applets.h"
 #include <ctype.h>
@@ -10,6 +10,8 @@
 
 #define TRAY_ICON_SIZE 22
 #define TRAY_ICON_GAP   4
+#define TRAY_PAD_LEFT  10
+#define TRAY_PAD_RIGHT  6
 #define TRAY_MAX_ICONS 32
 
 /* The tray never overflows into the popover — it is the "system tray"
@@ -109,6 +111,20 @@ static bool nm_applet_running(void)
     return false;
 }
 
+static void tray_announce_manager(void)
+{
+    XEvent announce = {0};
+    announce.xclient.type = ClientMessage;
+    announce.xclient.display = dpy;
+    announce.xclient.window = root;
+    announce.xclient.message_type = s_manager;
+    announce.xclient.format = 32;
+    announce.xclient.data.l[0] = CurrentTime;
+    announce.xclient.data.l[1] = s_selection;
+    announce.xclient.data.l[2] = s_traywin;
+    XSendEvent(dpy, root, False, StructureNotifyMask, &announce);
+}
+
 static bool executable_in_path(const char *name)
 {
     const char *path = getenv("PATH");
@@ -134,8 +150,11 @@ static bool executable_in_path(const char *name)
 
 static void tray_start_nm_applet(void)
 {
-    if (nm_applet_running())
+    if (nm_applet_running()) {
+        tray_announce_manager();
+        XFlush(dpy);
         return;
+    }
     if (!executable_in_path("nm-applet")) {
         fprintf(stderr, GALAXY_NAME
                 ": nm-applet is not installed; network tray controls are unavailable\n");
@@ -174,7 +193,8 @@ static bool tray_icon_mapped(Window w)
 /* How many icons fit in the capped zone, and the width they use. */
 static int tray_visible_count(void)
 {
-    int max_fit = (TRAY_MAX_W - TRAY_ICON_GAP) /
+    int max_fit = (TRAY_MAX_W - TRAY_PAD_LEFT - TRAY_PAD_RIGHT +
+                   TRAY_ICON_GAP) /
                   (TRAY_ICON_SIZE + TRAY_ICON_GAP);
     if (max_fit < 1)
         max_fit = 1;
@@ -182,10 +202,11 @@ static int tray_visible_count(void)
     for (int i = 0; i < s_icon_count && visible < max_fit; i++) {
         if (s_icons[i].mapped) {
             visible++;
-            width += TRAY_ICON_SIZE + TRAY_ICON_GAP;
+            width += TRAY_ICON_SIZE;
         }
     }
-    return width ? width + TRAY_ICON_GAP : 0;
+    return width ? TRAY_PAD_LEFT + width + TRAY_PAD_RIGHT +
+                   (visible - 1) * TRAY_ICON_GAP : 0;
 }
 
 int applet_tray_width(void)
@@ -201,16 +222,29 @@ static void tray_layout(void)
         return;
 
     int width = tray_visible_count();
+    if (!width) {
+        XMoveResizeWindow(dpy, s_traywin, sw + 1, 0, 1,
+                          (unsigned)panel_height());
+        XMapWindow(dpy, s_traywin);
+        return;
+    }
     int x = s_pos_x;
     if (x + width > sw)                     /* never run off the screen */
         x = sw - width;
     if (x < 0)
         x = 0;
-    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)(width ? width : 1),
+    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
                       panel_height());
+    int H = panel_height();
+    win_fill(s_traywin,
+             g_composite && g_have_argb
+                 ? rc8(0, 0, 0, 0) : pal(PAL_PANEL),
+             0, 0, width, H);
+    win_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
 
     int slot = 0;
-    int max_fit = (TRAY_MAX_W - TRAY_ICON_GAP) /
+    int max_fit = (TRAY_MAX_W - TRAY_PAD_LEFT - TRAY_PAD_RIGHT +
+                   TRAY_ICON_GAP) /
                   (TRAY_ICON_SIZE + TRAY_ICON_GAP);
     if (max_fit < 1)
         max_fit = 1;
@@ -222,7 +256,7 @@ static void tray_layout(void)
             XUnmapWindow(dpy, s_icons[i].win);
             continue;
         }
-        int ix = TRAY_ICON_GAP + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+        int ix = TRAY_PAD_LEFT + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
         int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
         XMoveResizeWindow(dpy, s_icons[i].win, ix, iy,
                           TRAY_ICON_SIZE, TRAY_ICON_SIZE);
@@ -230,10 +264,7 @@ static void tray_layout(void)
         used++;
     }
 
-    if (width)
-        XMapWindow(dpy, s_traywin);
-    else
-        XUnmapWindow(dpy, s_traywin);
+    XMapWindow(dpy, s_traywin);
 }
 
 /*
@@ -386,17 +417,9 @@ void tray_init(void)
                     XInternAtom(dpy, "VISUALID", False), 32,
                     PropModeReplace, (unsigned char *)&visual_id, 1);
 
-    XEvent announce = {0};
-    announce.xclient.type = ClientMessage;
-    announce.xclient.display = dpy;
-    announce.xclient.window = root;
-    announce.xclient.message_type = s_manager;
-    announce.xclient.format = 32;
-    announce.xclient.data.l[0] = CurrentTime;
-    announce.xclient.data.l[1] = s_selection;
-    announce.xclient.data.l[2] = s_traywin;
-    XSendEvent(dpy, root, False, StructureNotifyMask, &announce);
+    tray_announce_manager();
     tray_layout();
+    XFlush(dpy);                              /* publish manager before app launch */
     tray_start_nm_applet();
 }
 

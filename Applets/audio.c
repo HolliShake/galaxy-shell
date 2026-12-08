@@ -11,12 +11,12 @@
  *
  * Queries run through Common/syspoll.c — an async child whose stdout
  * is watched by the main select() loop — so a missing or slow helper
- * never blocks an animation frame.  Changes (click = mute toggle,
- * wheel = volume step) are fire-and-forget spawns followed by a
- * requery a quarter second later.
+ * never blocks an animation frame. Changes (speaker click = mute,
+ * mixer button = pavucontrol, wheel = volume) are fire-and-forget
+ * spawns followed by a requery a quarter second later.
  *
- * The glyph is drawn geometrically (speaker body + two arcs as thin
- * rounded rects) so it never depends on a font having a music symbol.
+ * The speaker and mixer controls are drawn geometrically, so they do
+ * not depend on font glyph coverage.
  * [applets] audio = false hides the applet; [audio] step sets the
  * wheel step size (1..20, default 5).
  */
@@ -217,8 +217,8 @@ static void draw_glyph(Window w, int x, int y, bool muted)
 }
 
 /*
- * measure() — build the percent label and compute the group width
- * (glyph box + gap + text).  Shared by the width hook and draw().
+ * measure() — build the percent label and reserve the width for the
+ * speaker, value and dedicated mixer button.
  */
 static void draw_mixer_glyph(Window w, int x, int y)
 {
@@ -278,25 +278,29 @@ int applet_audio_draw(Window w, int x)
     draw_glyph(w, x + 10, y, audio.muted);
     draw_text(w, f, x + 30, H / 2 + 4, pct,
               audio.muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT));
+    int mixer_x = x + 42 + pct_w;
     win_fill(w, pal_alpha(PAL_FRAME, 0x90),
              x + 39 + pct_w, (H - 12) / 2, 1, 12);
-    draw_mixer_glyph(w, x + 46 + pct_w, (H - 14) / 2);
+    win_rounded(w, pal_alpha(PAL_PANEL, 0xc0), pal_alpha(PAL_FRAME, 0x90),
+                mixer_x, (H - 18) / 2, 18, 18, 4);
+    draw_mixer_glyph(w, mixer_x + 4, (H - 14) / 2);
 
     s_hit_x = x - 6;
     s_hit_w = width + 12;
-    s_mixer_start = x + 36 + pct_w;
+    s_mixer_start = mixer_x;
     return x + width;
 }
 
 bool applet_audio_hit(int px)
 {
-    s_mixer_hit = px >= s_mixer_start;
+    s_mixer_hit = px >= s_mixer_start &&
+                  px < s_hit_x + s_hit_w;
     return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 /*
- * applet_audio_click() — toggle mute.  Fire-and-forget spawn, then a
- * requery shortly after; the display updates when it lands.
+ * applet_audio_click() — open the graphical mixer from its button, or
+ * toggle mute from the speaker/value area.
  */
 void applet_audio_click(void)
 {

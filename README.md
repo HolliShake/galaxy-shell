@@ -136,7 +136,7 @@ factory values.
   Settings) instead of snapping. Status applets:
   **sysmon** (CPU/RAM from /proc, click for details),
   **audio** (volume across PulseAudio, PipeWire and plain ALSA — auto-detected
-  between `pactl` and `amixer`; the speaker toggles mute, the mixer glyph
+  between `pactl` and `amixer`; the speaker toggles mute, the mixer button
   opens `pavucontrol`, the wheel steps volume; queried asynchronously so
   a slow helper can never stall a frame),
   **battery** (capacity capsule from sysfs, click for the estimate) —
