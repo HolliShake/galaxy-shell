@@ -1,9 +1,9 @@
 /*
  * clock.c — the date + clock applet (Applets/).
  *
- * The rightmost element of the panel: the date (weekday and
- * day-of-month by default) in the dim body font, then the time in the
- * mono display font.  Both strings are strftime formats from
+ * The rightmost element of the panel: a bright mono time with the
+ * date (weekday and day-of-month by default) in a dim body font.
+ * Both strings are strftime formats from
  * galaxy.conf ([clock] date_format / time_format — the Settings GUI's
  * 12/24 h switch lives here too).  Refreshed once per second by the
  * main loop's panel_update() call.  A left click opens the full-date
@@ -32,7 +32,7 @@ static int measure(char *date, size_t date_n, char *clock_s, size_t clock_n)
 
     int dw = text_width(font_get(FONT_PANEL), date) + 10;
     int cw = text_width(font_get(FONT_CLOCK), clock_s);
-    return dw + cw;
+    return dw + cw + 20;
 }
 
 int applet_clock_width(void)
@@ -54,14 +54,17 @@ int applet_clock_draw(Window w, int x)
     (void)measure(date, sizeof date, clock_s, sizeof clock_s);
 
     int dw = text_width(font_get(FONT_PANEL), date) + 10;
+    int width = dw + text_width(font_get(FONT_CLOCK), clock_s) + 20;
 
-    s_hit_x = x - 4;
-    s_hit_w = dw + text_width(font_get(FONT_CLOCK), clock_s) + 8;
+    s_hit_x = x;
+    s_hit_w = width;
 
-    draw_text(w, font_get(FONT_PANEL), x, H / 2 + 4, date, pal(PAL_TEXT_DIM));
-    draw_text(w, font_get(FONT_CLOCK), x + dw, H / 2 + 5, clock_s,
-              pal(PAL_TEXT));
-    return s_hit_x + s_hit_w - 4;
+    win_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
+    draw_text(w, font_get(FONT_PANEL), x + 10, H / 2 + 4,
+              date, pal(PAL_TEXT_DIM));
+    draw_text(w, font_get(FONT_CLOCK), x + 10 + dw, H / 2 + 5,
+              clock_s, pal(PAL_PRIMARY));
+    return x + width;
 }
 
 /*

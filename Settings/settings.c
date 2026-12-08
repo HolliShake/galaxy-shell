@@ -127,8 +127,6 @@ static const SettingRow s_rows[] = {
     /* Panel applets */
     { .kind = SET_TOGGLE,  .label = "System monitor", .key = "applets.sysmon",
       .def_bool = true, .on_change = hook_generic },
-    { .kind = SET_TOGGLE,  .label = "Network status", .key = "applets.netstatus",
-      .def_bool = true, .on_change = hook_generic },
     { .kind = SET_TOGGLE,  .label = "Volume applet", .key = "applets.audio",
       .def_bool = true, .on_change = hook_generic },
     { .kind = SET_TOGGLE,  .label = "Battery applet", .key = "applets.battery",

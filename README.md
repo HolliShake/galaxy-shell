@@ -14,7 +14,7 @@ and the occasional shooting star.
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
-                 netstatus, audio, battery, tray, clock (+ registry)
+                 audio, battery, tray, clock (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
    Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
@@ -81,7 +81,7 @@ factory values.
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `96` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
-| `[applets] sysmon` / `netstatus` / `audio` / `battery` | `true` | panel applet visibility |
+| `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
 | `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
 
@@ -135,13 +135,14 @@ factory values.
   content changes (tray icon docks, pill widens, applet hidden in
   Settings) instead of snapping. Status applets:
   **sysmon** (CPU/RAM from /proc, click for details),
-  **netstatus** (LAN/WIFI/Bluetooth chips from sysfs and rfkill, click for
-  a per-link summary),
   **audio** (volume across PulseAudio, PipeWire and plain ALSA — auto-detected
-  between `pactl` and `amixer`; click mutes, the wheel steps; queried
-  asynchronously so a slow helper can never stall a frame),
+  between `pactl` and `amixer`; the speaker toggles mute, the mixer glyph
+  opens `pavucontrol`, the wheel steps volume; queried asynchronously so
+  a slow helper can never stall a frame),
   **battery** (capacity capsule from sysfs, click for the estimate) —
-  plus the XEmbed system tray and the clock/date popup (12/24 h).
+  plus the XEmbed system tray (GalaxyShell starts NetworkManager's
+  `nm-applet` when installed, exposing its normal connection menu) and
+  the clock/date popup (12/24 h).
 - **Settings GUI**: a table-driven window over the whole live config —
   toggles, steppers and choice chips, applied the instant they change,
   persisted on demand. Open with Super+S or the galaxyshell-settings

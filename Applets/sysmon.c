@@ -1,8 +1,8 @@
 /*
  * sysmon.c — the system monitor applet (Applets/).
  *
- * A quiet text readout of CPU and memory use in the panel's right
- * group.  Both values come from /proc, read at most once per second
+ * Compact CPU and memory modules in the panel's right group. Both
+ * values come from /proc, read at most once per second
  * from draw() (the panel repaints every second with the clock), so
  * there is no timer or thread of its own.  A click opens an OSD
  * bubble with the full numbers.
@@ -120,9 +120,9 @@ static int measure(char *cpu_s, size_t cpu_n, char *mem_s, size_t mem_n)
     snprintf(cpu_s, cpu_n, "CPU %d%%", snap.cpu);
     snprintf(mem_s, mem_n, "RAM %d%%", mem_pct);
 
-    XftFont *f = font_get(FONT_PANEL);
+    XftFont *f = font_get(FONT_CLOCK);
     int dot = text_width(f, "·") ? text_width(f, "·") : 6;
-    return text_width(f, cpu_s) + dot + text_width(f, mem_s) + 4;
+    return text_width(f, cpu_s) + dot + text_width(f, mem_s) + 20;
 }
 
 int applet_sysmon_width(void)
@@ -146,14 +146,16 @@ int applet_sysmon_draw(Window w, int x)
     char cpu_s[24], mem_s[24];
     int width = measure(cpu_s, sizeof cpu_s, mem_s, sizeof mem_s);
 
-    XftFont *f = font_get(FONT_PANEL);
+    XftFont *f = font_get(FONT_CLOCK);
     int cw = text_width(f, cpu_s);
     int dot = text_width(f, "·") ? text_width(f, "·") : 6;
-    int y = panel_height() / 2 + 4;
+    int H = panel_height();
+    int y = H / 2 + 4;
+    win_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
 
-    draw_text(w, f, x, y, cpu_s, pal(PAL_TEXT_DIM));
-    draw_text(w, f, x + cw + 4, y, "·", pal(PAL_TEXT_DIM));
-    draw_text(w, f, x + cw + 4 + dot, y, mem_s, pal(PAL_TEXT_DIM));
+    draw_text(w, f, x + 10, y, cpu_s, pal(PAL_PRIMARY));
+    draw_text(w, f, x + 10 + cw + 4, y, "·", pal(PAL_TEXT_DIM));
+    draw_text(w, f, x + 10 + cw + 4 + dot, y, mem_s, pal(PAL_AQUA));
 
     s_hit_x = x - 6;
     s_hit_w = width + 12;

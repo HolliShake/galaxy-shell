@@ -5,6 +5,8 @@
  * XEmbed notification icons into a small transparent panel-side window.
  */
 #include "applets.h"
+#include <ctype.h>
+#include <dirent.h>
 
 #define TRAY_ICON_SIZE 22
 #define TRAY_ICON_GAP   4
@@ -35,6 +37,112 @@ static bool s_selection_owned;
  * applet's draw hook).  Kept so tray_layout() can re-position after
  * icon changes without waiting for the next layout pass. */
 static int s_pos_x;
+
+static bool same_display(const char *a, const char *b)
+{
+    size_t an = strlen(a), bn = strlen(b);
+    const char *colon = strrchr(a, ':');
+    const char *screen = colon ? strchr(colon + 1, '.') : nullptr;
+    if (screen)
+        an = (size_t)(screen - a);
+    colon = strrchr(b, ':');
+    screen = colon ? strchr(colon + 1, '.') : nullptr;
+    if (screen)
+        bn = (size_t)(screen - b);
+    return an == bn && strncmp(a, b, an) == 0;
+}
+
+static bool process_uses_display(const char *pid)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%.20s/environ", pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+
+    char *entry = nullptr;
+    size_t cap = 0;
+    char display[256] = "";
+    ssize_t n;
+    while ((n = getdelim(&entry, &cap, '\0', f)) >= 0) {
+        if (n >= 8 && strncmp(entry, "DISPLAY=", 8) == 0) {
+            snprintf(display, sizeof display, "%s", entry + 8);
+            break;
+        }
+    }
+    free(entry);
+    fclose(f);
+    const char *current = DisplayString(dpy);
+    return display[0] && current && same_display(display, current);
+}
+
+static bool nm_applet_running(void)
+{
+    DIR *proc = opendir("/proc");
+    if (!proc) {
+        perror(GALAXY_NAME ": cannot inspect running processes");
+        return false;
+    }
+
+    struct dirent *entry;
+    while ((entry = readdir(proc))) {
+        if (!isdigit((unsigned char)entry->d_name[0]))
+            continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/%.20s/comm", entry->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            continue;
+        char name[64] = "";
+        bool found = fgets(name, sizeof name, f) != nullptr;
+        fclose(f);
+        if (found) {
+            name[strcspn(name, "\n")] = '\0';
+            if (strcmp(name, "nm-applet") == 0 &&
+                    process_uses_display(entry->d_name)) {
+                closedir(proc);
+                return true;
+            }
+        }
+    }
+    closedir(proc);
+    return false;
+}
+
+static bool executable_in_path(const char *name)
+{
+    const char *path = getenv("PATH");
+    if (!path || !*path)
+        return false;
+
+    char *dirs = xstrdup(path);
+    char *save = nullptr;
+    bool found = false;
+    for (char *dir = strtok_r(dirs, ":", &save); dir;
+         dir = strtok_r(nullptr, ":", &save)) {
+        char full[1024];
+        if (snprintf(full, sizeof full, "%s/%s", *dir ? dir : ".", name) <
+                    (int)sizeof full &&
+                access(full, X_OK) == 0) {
+            found = true;
+            break;
+        }
+    }
+    free(dirs);
+    return found;
+}
+
+static void tray_start_nm_applet(void)
+{
+    if (nm_applet_running())
+        return;
+    if (!executable_in_path("nm-applet")) {
+        fprintf(stderr, GALAXY_NAME
+                ": nm-applet is not installed; network tray controls are unavailable\n");
+        return;
+    }
+    spawn("nm-applet");
+}
 
 static TrayIcon *tray_find_icon(Window w)
 {
@@ -289,6 +397,7 @@ void tray_init(void)
     announce.xclient.data.l[2] = s_traywin;
     XSendEvent(dpy, root, False, StructureNotifyMask, &announce);
     tray_layout();
+    tray_start_nm_applet();
 }
 
 /*

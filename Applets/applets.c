@@ -10,11 +10,10 @@
  *   left    logo   the shared 3x3 launcher button
  *           pills  one workspace pill per desktop
  *   center  title  the focused window's title (display only)
- *   right   sysmon    CPU/RAM readout          (status group)
- *           netstatus LAN/WIFI/BT chips
+ *   right   sysmon    CPU/RAM readout          (status modules)
  *           audio     volume glyph + percent, wheel-adjustable
  *           battery   battery capsule + percent
- *           tray      XEmbed system-tray icons (never overflows)
+ *           tray      XEmbed system-tray icons (includes nm-applet)
  *           clock     weekday + time, rightmost
  *
  * Order inside a segment is the on-screen order.  When the right
@@ -36,8 +35,6 @@ const PanelApplet g_panel_applets[] = {
       nullptr,                 nullptr,                nullptr             },
     { "sysmon",    SEG_RIGHT,  false, applet_sysmon_width,    applet_sysmon_draw,
       applet_sysmon_hit,       applet_sysmon_click,    nullptr             },
-    { "netstatus", SEG_RIGHT,  false, applet_netstatus_width, applet_netstatus_draw,
-      applet_netstatus_hit,    applet_netstatus_click, nullptr             },
     { "audio",     SEG_RIGHT,  false, applet_audio_width,     applet_audio_draw,
       applet_audio_hit,        applet_audio_click,     applet_audio_wheel  },
     { "battery",   SEG_RIGHT,  false, applet_battery_width,   applet_battery_draw,

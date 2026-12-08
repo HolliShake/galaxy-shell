@@ -47,12 +47,6 @@ int  applet_sysmon_draw(Window w, int x);
 bool applet_sysmon_hit(int px);
 void applet_sysmon_click(void);
 
-/* Applets/netstatus.c — LAN/WIFI/BT chips from sysfs; click for details. */
-int  applet_netstatus_width(void);
-int  applet_netstatus_draw(Window w, int x);
-bool applet_netstatus_hit(int px);
-void applet_netstatus_click(void);
-
 /* Applets/audio.c — volume over pactl (Pulse/PipeWire) or amixer
  * (ALSA); click toggles mute, wheel steps the volume. */
 int  applet_audio_width(void);

@@ -100,7 +100,7 @@ static int measure(char *pct, size_t n)
         return 0;                             /* no battery at all */
 
     snprintf(pct, n, "%d%%", bat.capacity);
-    return 26 + 6 + text_width(font_get(FONT_PANEL), pct);
+    return 52 + text_width(font_get(FONT_CLOCK), pct);
 }
 
 int applet_battery_width(void)
@@ -125,22 +125,24 @@ int applet_battery_draw(Window w, int x)
     if (width == 0)
         return x;                            /* no battery: draw nothing */
 
-    XftFont *f = font_get(FONT_PANEL);
+    XftFont *f = font_get(FONT_CLOCK);
     int H = panel_height();
-    int gw = 26, gh = 13;
+    int gh = 13;
+    int x0 = x + 10;
     int gy = (H - gh) / 2;
     int fill_w = 20 * bat.capacity / 100;
     PalId color = bat.charging ? PAL_TERTIARY
                  : bat.capacity < 20 ? PAL_DANGER
-                 : PAL_TEXT;
+                 : PAL_AQUA;
 
+    win_panel_module(w, x, (H - 24) / 2, width, 24, color);
     win_rounded(w, rc8(0, 0, 0, 0), pal(PAL_FRAME),
-                x, gy, 24, gh, 4);                        /* the outline */
-    win_fill(w, pal(PAL_FRAME), x + 24, gy + 4, 2, 5);    /* the nub     */
+                x0, gy, 24, gh, 4);                       /* the outline */
+    win_fill(w, pal(PAL_FRAME), x0 + 24, gy + 4, 2, 5);   /* the nub     */
     if (fill_w > 0)
         win_rounded(w, pal(color), rc8(0, 0, 0, 0),
-                    x + 2, gy + 2, fill_w, gh - 4, 2);
-    draw_text(w, f, x + gw + 6, H / 2 + 4, pct, pal(PAL_TEXT));
+                    x0 + 2, gy + 2, fill_w, gh - 4, 2);
+    draw_text(w, f, x + 42, H / 2 + 4, pct, pal(PAL_TEXT));
 
     s_hit_x = x - 6;
     s_hit_w = width + 12;

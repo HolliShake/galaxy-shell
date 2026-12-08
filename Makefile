@@ -45,7 +45,6 @@ GALAXY_SRC  := main.c \
              Applets/tray.c \
              Applets/clock.c \
              Applets/sysmon.c \
-             Applets/netstatus.c \
              Applets/audio.c \
              Applets/battery.c \
              Launcher/launcher.c \

@@ -43,7 +43,6 @@
 
 /* [applets] toggles */
 #define DEFAULT_CONFIG_APPLETS_SYSMON true
-#define DEFAULT_CONFIG_APPLETS_NETSTATUS true
 #define DEFAULT_CONFIG_APPLETS_AUDIO true
 #define DEFAULT_CONFIG_APPLETS_BATTERY true
 

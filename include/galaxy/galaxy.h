@@ -183,6 +183,9 @@ typedef enum {
     PAL_COUNT              /* sentinel: number of roles         */
 } PalId;
 
+/* Compact status module with a subtle surface and colored edge marker. */
+void win_panel_module(Window w, int x, int y, int wd, int ht, PalId accent);
+
 XRenderColor pal(PalId id);                       /* premultiplied, opaque */
 XRenderColor pal_alpha(PalId id, int a);           /* same, custom alpha    */
 XRenderColor pal_icon_fallback(unsigned int index); /* Gruvbox tile colors */

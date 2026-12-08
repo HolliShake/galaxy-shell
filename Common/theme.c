@@ -583,6 +583,23 @@ void win_rounded(Window w, XRenderColor fill, XRenderColor border,
 }
 
 /*
+ * win_panel_module() — compact status-block styling for the right
+ * panel segment: raised surface, quiet outline and a narrow accent rail.
+ */
+void win_panel_module(Window w, int x, int y, int wd, int ht, PalId accent)
+{
+    if (wd < 8 || ht < 8)
+        return;
+    win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xd8),
+                pal_alpha(PAL_FRAME, 0x70), x, y, wd, ht, 5);
+    int mark_h = ht / 2;
+    if (mark_h < 4)
+        mark_h = 4;
+    win_rounded(w, pal(accent), rc8(0, 0, 0, 0),
+                x + 4, y + (ht - mark_h) / 2, 2, mark_h, 1);
+}
+
+/*
  * win_launcher_icon() — shared rounded launcher tile and hand-drawn
  * 3x3 grid, used by both the panel and taskbar.
  */

@@ -38,6 +38,8 @@ static Audio audio;
 
 /* Hit rectangle in panel-local x; refreshed by every draw. */
 static int s_hit_x, s_hit_w;
+static int s_mixer_start;
+static bool s_mixer_hit;
 
 /*
  * on_path() — is <name> executable in any directory of $PATH?  The
@@ -218,6 +220,17 @@ static void draw_glyph(Window w, int x, int y, bool muted)
  * measure() — build the percent label and compute the group width
  * (glyph box + gap + text).  Shared by the width hook and draw().
  */
+static void draw_mixer_glyph(Window w, int x, int y)
+{
+    static const int knob_y[3] = { 2, 8, 5 };
+    for (int i = 0; i < 3; i++) {
+        int sx = x + i * 4;
+        win_fill(w, pal(PAL_TEXT_DIM), sx + 1, y, 1, 14);
+        win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
+                    sx, y + knob_y[i], 3, 3, 1);
+    }
+}
+
 static int measure(char *pct, size_t n)
 {
     query();
@@ -227,7 +240,7 @@ static int measure(char *pct, size_t n)
         snprintf(pct, n, "muted");
     else
         snprintf(pct, n, "%d%%", audio.volume);
-    return 14 + 6 + text_width(font_get(FONT_PANEL), pct);
+    return 64 + text_width(font_get(FONT_CLOCK), pct);
 }
 
 int applet_audio_width(void)
@@ -255,21 +268,29 @@ int applet_audio_draw(Window w, int x)
     char pct[24];
     int width = measure(pct, sizeof pct);
 
-    XftFont *f = font_get(FONT_PANEL);
+    XftFont *f = font_get(FONT_CLOCK);
     int H = panel_height();
-    int y = (H - 13) / 2;                    /* glyph vertical centering */
+    int y = (H - 13) / 2;
+    int pct_w = text_width(f, pct);
 
-    draw_glyph(w, x, y, audio.muted);
-    draw_text(w, f, x + 14 + 6, H / 2 + 4, pct,
+    win_panel_module(w, x, (H - 24) / 2, width, 24,
+                     audio.muted ? PAL_DANGER : PAL_AQUA);
+    draw_glyph(w, x + 10, y, audio.muted);
+    draw_text(w, f, x + 30, H / 2 + 4, pct,
               audio.muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT));
+    win_fill(w, pal_alpha(PAL_FRAME, 0x90),
+             x + 39 + pct_w, (H - 12) / 2, 1, 12);
+    draw_mixer_glyph(w, x + 46 + pct_w, (H - 14) / 2);
 
     s_hit_x = x - 6;
     s_hit_w = width + 12;
+    s_mixer_start = x + 36 + pct_w;
     return x + width;
 }
 
 bool applet_audio_hit(int px)
 {
+    s_mixer_hit = px >= s_mixer_start;
     return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
@@ -279,6 +300,14 @@ bool applet_audio_hit(int px)
  */
 void applet_audio_click(void)
 {
+    if (s_mixer_hit) {
+        if (on_path("pavucontrol"))
+            spawn("pavucontrol");
+        else
+            osd_message("Volume mixer",
+                        "Install pavucontrol to open the graphical mixer");
+        return;
+    }
     int backend = probe_backend();
     if (backend == AUDIO_BACKEND_NONE || audio.volume < 0)
         return;

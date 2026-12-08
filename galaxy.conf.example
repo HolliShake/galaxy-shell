@@ -86,7 +86,6 @@ time_format = %H:%M
 [applets]
 # Panel applet visibility toggles.
 sysmon = true        # CPU / RAM readout
-netstatus = true     # LAN / WIFI / BT chips
 audio = true         # volume applet
 battery = true       # battery applet
 
