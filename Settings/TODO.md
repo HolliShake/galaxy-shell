@@ -1,0 +1,217 @@
+# GalaxyShell — Implementation Roadmap
+
+What still needs to be built, based on a review of the repo (X11 shell, ~15k lines of C23, Xlib + Xrender + Xft + libdbus; panels moving to Cairo + PangoCairo).
+Items are ordered by priority. Check items off here and move them into `MEMORY.md` once `make test` and `make asan` pass.
+
+Legend: **P0** = do first, **P1** = next, **P2** = later, **P3** = nice to have.
+
+> **Rendering policy (mandatory):** all drawing in panel surfaces goes through **Cairo** (with PangoCairo for text). No new code may call Xrender or Xft directly from `Panel/`, `Applets/`, or the panel popovers. See section 0.
+
+---
+
+## 0. Cairo as the mandatory drawing layer for panels (P0)
+
+Today the panel draws with Xrender and Xft. Every panel surface must move to Cairo, so drawing is uniform, antialiased, backend-independent (X11 now, `wl_shm` buffers on Wayland later), and easy to test.
+
+**Boundary: what stays X11 and what becomes Cairo**
+
+- Stays Xlib, unchanged: panel window creation (`XCreateWindow`, `override_redirect`, ARGB visual), map/raise/move/resize, event handling in the `select()` loop (`ButtonPress`, `MotionNotify`, `Expose`, `ConfigureNotify`), pointer grabs for the popover, EWMH, and XComposite blur/shadows.
+- Becomes Cairo: only the pixel painting inside the panel window (backgrounds, chips, pills, icons, glass gradients) and text via PangoCairo.
+- Connection: `cairo_xlib_surface_create(dpy, g_panel_win, visual, w, h)` draws onto the existing X11 window; call `cairo_xlib_surface_set_size()` on resize.
+- The panel remains a pure X11 window. Cairo targeting `wl_shm` buffers is only a future option for the Wayland backend (section 10).
+
+**Scope (mandatory)**
+
+- `Panel/panel.c` (bar background, glass surface, applet layout painting)
+- `Panel/popover.c` (overflow popover)
+- `Panel/session_menu.c` (session dropdown and confirmation)
+- Every applet in `Applets/` (logo, pills, title, sysmon, audio, battery, tray, clock, session)
+- `Icons/internal/*.icon.c` (vector icon renderers become Cairo path code)
+
+**Scope (follow-up, same Cairo canvas)**
+
+- `Taskbar/` (dock), `OSD/`, `Launcher/`, `Settings/`, `Components/`
+
+**Tasks**
+
+- [ ] Add Cairo to the build: `pkg-config --cflags --libs cairo cairo-xlib pangocairo` in the `Makefile` (`INCLUDES` and `LIBS`); document the new dependency in `README.md`
+- [ ] Create `Common/draw.c` and `include/galaxy/draw.h`: a thin wrapper that owns a `cairo_surface_t` (Xlib surface for the X11 backend) and a `cairo_t` per panel window
+- [ ] Double-buffer: render each frame into an off-screen image surface (or Xlib pixmap surface) and blit once, to avoid flicker
+- [ ] Use an ARGB visual (32-bit) for the panel window so Cairo alpha and rounded corners work with the compositor
+- [ ] Handle resize: `cairo_xlib_surface_set_size()` on `ConfigureNotify`, and recreate the buffer when the panel height changes in Settings
+- [ ] Text: replace Xft with **PangoCairo** (`pango_cairo_create_layout`, `pango_layout_get_pixel_size`); keep fontconfig family and size from `[fonts]` in `galaxy.conf`; support ellipsis for the title truncation rule
+- [ ] Update every applet `width()` hook to measure through Pango so the three-segment layout engine keeps working
+- [ ] Theme bridge: convert the Gruvbox palette in `Common/theme.c` to `cairo_set_source_rgba` (store colors as doubles or provide a `theme_cairo_color()` helper); live theme reapply must still work
+- [ ] Rounded rectangles, chips and pills: one shared `draw_round_rect()` helper (arc-based path) instead of per-file Xrender masks
+- [ ] Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect
+- [ ] Port the `Icons/internal/*.icon.c` renderers to Cairo paths with `cairo_scale` so icons are resolution independent
+- [ ] Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
+- [ ] Panel animation (applet glide, popover slide) must repaint through Cairo with the existing `anim.c` easing; no per-frame surface allocations
+- [ ] Hit regions: during the layout pass each applet registers clickable rectangles (rect, applet, action, mouse button) in a per-panel list; `ButtonPress`, `ButtonRelease`, wheel and `MotionNotify` look up the region under the pointer (pattern used by polybar's action blocks)
+- [ ] Button states: store `normal`, `hover` and `pressed` per region and drive the Cairo drawing from them (hover glow, press feedback), with `anim.c` easing for the transitions
+- [ ] Hover tracking: repaint only the old and new hovered regions; clear the hover state on `LeaveNotify`
+- [ ] Popover and overflow applets reuse the same hit-region list so clicks and wheel keep working inside the strip
+- [ ] Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar
+- [ ] HiDPI hook: apply `cairo_surface_set_device_scale` from the scale factor setting (see section 7)
+- [ ] Lint rule / CI check: fail the build if `Panel/` or `Applets/` includes `<X11/Xft/Xft.h>` or `<X11/extensions/Xrender.h>` (e.g. a grep step in `tests/smoke.sh` or `make check-cairo`)
+- [ ] Verify: `make test` screenshots still pass their assertions (chevron color scan, popover pixel diff) and `make asan` shows no Cairo/Pango leaks (`cairo_destroy`, `cairo_surface_destroy`, `g_object_unref` on layouts)
+- [ ] Remove the Xft/Xrender code paths from the panel after the port; keep Xft only where other modules still use it until their follow-up port lands
+
+**Done when:** `grep -rn "Xft\|XRender" Panel/ Applets/` returns nothing, and the panel screenshots match the pre-port look within test tolerance.
+
+## 1. System tray: StatusNotifierItem (P0)
+
+Modern apps (Electron, Qt6, many GNOME apps) no longer use XEmbed, so they never appear in the current tray.
+
+- [ ] Own `org.kde.StatusNotifierWatcher` on the session bus (or detect an existing one)
+- [ ] Implement `org.kde.StatusNotifierHost` registration
+- [ ] Track `RegisterStatusNotifierItem` and item removal (name owner changes)
+- [ ] Read item properties: `Id`, `Title`, `Status`, `IconName`, `IconPixmap`, `OverlayIconName`, `AttentionIconName`, `ToolTip`
+- [ ] Subscribe to `NewIcon`, `NewStatus`, `NewToolTip` signals and repaint
+- [ ] Left click -> `Activate`, middle click -> `SecondaryActivate`, scroll -> `Scroll`
+- [ ] Right click -> `ContextMenu`, or render the `com.canonical.dbusmenu` menu natively
+- [ ] Merge SNI icons with the existing XEmbed tray in `Applets/tray.c` (one layout, one overflow rule)
+- [ ] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
+- [ ] Smoke test: spawn a test SNI client and assert the icon paints
+
+## 2. Backend and canvas abstraction (P0)
+
+All of `Window/`, `Compositor/`, `Panel/`, `Taskbar/` and `main.c` use Xlib types (`Window`, `Display *dpy`, `XEvent`) directly. Wayland support depends on separating these.
+
+- [ ] Define a backend-neutral event type (window mapped/unmapped, focus, key command, pointer, output change) and convert in `dispatch()` in `main.c`
+- [ ] Define a `Canvas` interface (fill rect, rounded rect, gradient, image blit, text measure/draw, clip) implemented on **Cairo + PangoCairo** (see section 0), so UI code never calls Xft/Xrender directly
+- [ ] Define a `Surface` interface (create, resize, map, raise, input region) for panel, dock, launcher, OSD, Settings
+- [ ] Define a `Backend` vtable: outputs, input grabs, window list, workspaces, idle, lock
+- [ ] Move X11 code behind `backend_x11.c`; keep behavior identical (all existing tests must stay green)
+- [ ] Keep these modules backend-neutral: `Panel/`, `Applets/`, `Launcher/`, `Settings/`, `Components/`, `OSD/`, `Common/`
+- [ ] Document the interface in `docs/BACKEND.md`
+
+## 3. Multi-monitor support (P1)
+
+Currently single monitor with a fixed screen size at startup.
+
+- [ ] Enumerate outputs through RandR (`XRRGetMonitors`) and track hotplug events
+- [ ] Apply screen-size and layout changes live (resize wallpaper, panel, dock)
+- [ ] Per-output panel and dock (or choose a primary output) via config
+- [ ] Per-output workspaces or a shared workspace set (decide and document)
+- [ ] Correct tiling, maximize, fullscreen and workarea per output
+- [ ] Use the compositor's per-output repaint where possible
+- [ ] Settings GUI: output selection and placement options
+- [ ] Test with multiple Xvfb screens or `xrandr --setmonitor`
+
+## 4. Session services: logind, UPower, lock screen (P1)
+
+- [ ] logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal
+- [ ] Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting)
+- [ ] UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback)
+- [ ] Screen lock: fullscreen lock surface with PAM authentication, grabs held until success
+- [ ] Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts
+- [ ] Lock on suspend (`PrepareForSleep` inhibitor delay)
+- [ ] Polkit authentication agent (`org.freedesktop.PolicyKit1.AuthenticationAgent`) with a themed dialog in `Components/`
+- [ ] Settings GUI: idle, lock and power options
+
+## 5. Notifications (P1)
+
+`Common/notifications.c` currently shows only summary and body in the OSD.
+
+- [ ] Notification icons (`app_icon`, `image-data`, `image-path` hints)
+- [ ] Actions: render buttons and emit `ActionInvoked`
+- [ ] Urgency levels (low, normal, critical) with distinct styling and timeouts
+- [ ] `CloseNotification` and `NotificationClosed` reasons
+- [ ] Replace-id and stacking of multiple bubbles
+- [ ] Notification history and a "do not disturb" toggle
+- [ ] Capabilities: report `actions`, `body-markup`, `icon-static`, `persistence` accurately
+- [ ] Markup subset support (`<b>`, `<i>`, `<u>`, `<a>`)
+- [ ] Add the D-Bus fd to the main `select()` loop through the watch functions if not already done
+
+## 6. Applets and controls (P2)
+
+Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
+
+- [ ] Native audio applet via PipeWire/PulseAudio API (device list, per-app volume, mute events)
+- [ ] Network applet via NetworkManager D-Bus (Wi-Fi list, connect, VPN, state)
+- [ ] Bluetooth applet via BlueZ D-Bus
+- [ ] MPRIS media controls (title, artist, play/pause/next, album art in a popup)
+- [ ] Brightness applet (backlight sysfs or logind `SetBrightness`)
+- [ ] Calendar popup on the clock applet
+- [ ] Do-not-disturb and notification-center applet
+- [ ] Keyboard layout indicator
+- [ ] Applet ordering and per-applet options in Settings
+
+## 7. Window manager and compositor (P2)
+
+- [ ] XDamage-based per-window damage tracking (README: the full scene repaints every frame)
+- [ ] Skip repaint when nothing changed (idle frame budget)
+- [ ] Vsync/Present extension support for tear-free output
+- [ ] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
+- [ ] Window snapping (half/quarter screen) and edge tiling
+- [ ] Per-window rules (workspace, floating, size) in config
+- [ ] Configurable keybindings in `galaxy.conf` (currently fixed)
+- [ ] Configurable workspace count
+- [ ] Sticky windows, "show desktop", and window overview
+- [ ] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`)
+- [ ] HiDPI scaling (`Xft.dpi`, scale factor config)
+- [ ] Flicker-free software fallback path
+
+## 8. Launcher and Settings (P2)
+
+- [ ] Frecency ranking of launcher results (remember launches)
+- [ ] Desktop actions (`Actions=` in `.desktop` files)
+- [ ] Calculator, unit conversion, and web search rows
+- [ ] File search row and recent files
+- [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
+- [ ] Settings GUI: scrolling for very small screens
+- [ ] Input method support (XIM or IBus/Fcitx) in launcher and settings text fields
+- [ ] Clipboard history manager (selection ownership handling)
+
+## 9. IPC and scripting (P2)
+
+- [ ] D-Bus interface `org.galaxyshell.Control` (open launcher/settings, switch workspace, get state, reload config)
+- [ ] CLI tool `galaxyctl` built on that interface (replace ad-hoc `_GALAXY_COMMAND` where possible, keep it for compatibility)
+- [ ] Event subscription for external bars and scripts
+- [ ] Config reload on SIGHUP or file change (inotify)
+
+## 10. Wayland backend (P3, after sections 2 and 3)
+
+Wayland merges the WM and compositor, so this is a second backend plus a shared UI core, not a port of a single module.
+
+- [ ] Choose approach: wlroots-based compositor, or layer-shell clients on top of an existing compositor
+- [ ] Surface backend with `wl_shm` buffers; panels keep drawing through the same Cairo canvas (`cairo_image_surface_create_for_data` on the shared buffer)
+- [ ] Panel, dock, wallpaper and OSD via `wlr-layer-shell` (note: GNOME Mutter does not support layer-shell)
+- [ ] Window list via `wlr-foreign-toplevel-management` or `ext-foreign-toplevel-list`
+- [ ] Workspaces via `ext-workspace-v1`
+- [ ] Lock via `ext-session-lock-v1`, idle via `ext-idle-notify-v1`
+- [ ] Outputs via `xdg-output` and `wlr-output-management`
+- [ ] Clipboard manager via `data-control`
+- [ ] Input methods via `text-input-v3` and `input-method-v2`
+- [ ] Global shortcuts (compositor config or portal GlobalShortcuts)
+- [ ] Protocol detection with graceful degradation per compositor
+- [ ] XWayland support if you write the compositor yourself
+
+## 11. Quality, packaging and documentation (ongoing)
+
+- [ ] Extend `tests/smoke.sh` for each new feature above (screenshot plus assertion)
+- [ ] Add a `make check-cairo` target that fails if panel code uses Xft or Xrender directly (see section 0)
+- [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher)
+- [ ] Fuzz the D-Bus message parsing paths and the icon loaders (PNG/XPM)
+- [ ] CI: build with gcc and clang, run `make test` and `make asan`
+- [ ] Accessibility: AT-SPI exposure for shell-owned windows (long-term)
+- [ ] Packaging: distro packages, a PKGBUILD, and a release process
+- [ ] Update `README.md` and `MEMORY.md` with every landed feature
+- [ ] `docs/` pages: architecture, config reference, keybindings, backend interface
+
+---
+
+## Suggested order
+
+1. Cairo drawing layer for panels (section 0)
+2. StatusNotifierItem (section 1)
+3. Backend and canvas abstraction (section 2), building on the Cairo canvas from step 1
+4. Multi-monitor support (section 3)
+5. logind, UPower, lock screen, polkit agent (section 4)
+6. Notification actions and icons (section 5)
+7. Compositor damage tracking (section 7)
+8. Native applets and IPC (sections 6, 9)
+9. Wayland backend (section 10)
+
+Sections 0, 1, 4 and 5 are mostly backend-independent, so they carry over unchanged to a Wayland backend later.
