@@ -2,6 +2,7 @@
  * session_menu.c — the panel dropdown for sleep, logout and shutdown.
  */
 #include "galaxy/galaxy.h"
+#include "../Icons/internal/icons.h"
 
 #define SESSION_MENU_W 228
 #define SESSION_MENU_H 156
@@ -26,6 +27,37 @@ static const char *action_label(SessionAction action)
     case SESSION_ACTION_SHUTDOWN: return "Shut down";
     default: return "";
     }
+}
+
+static void draw_action_icon(Window w, SessionAction action, int x, int y,
+                             int size, XRenderColor color)
+{
+    switch (action) {
+    case SESSION_ACTION_SLEEP:
+        icon_sleep_draw(w, x, y, size, color);
+        break;
+    case SESSION_ACTION_LOGOUT:
+        icon_logout_draw(w, x, y, size, color);
+        break;
+    case SESSION_ACTION_SHUTDOWN:
+        icon_shutdown_draw(w, x, y, size, color);
+        break;
+    default:
+        break;
+    }
+}
+
+static void draw_action_icon_badge(Window w, SessionAction action, int x, int y,
+                                   int badge_size, int icon_size,
+                                   XRenderColor icon_color)
+{
+    XRenderColor background = action == SESSION_ACTION_SHUTDOWN
+        ? pal_alpha(PAL_DANGER, 0x30)
+        : pal_alpha(PAL_PRIMARY, 0x28);
+    win_rounded(w, background, rc8(0, 0, 0, 0), x, y,
+                badge_size, badge_size, badge_size / 4);
+    int inset = (badge_size - icon_size) / 2;
+    draw_action_icon(w, action, x + inset, y + inset, icon_size, icon_color);
 }
 
 static void draw_centered(Window w, XftFont *font, const char *text,
@@ -57,8 +89,12 @@ static void session_menu_paint(void)
                 ? pal_alpha(PAL_DANGER, 0x20)
                 : pal_alpha(PAL_PRIMARY, 0x14);
             win_rounded(s_window, accent, rc8(0, 0, 0, 0),
-                        10, y, SESSION_MENU_W - 20, 30, 7);
-            draw_text(s_window, body_font, 22, y + 20,
+                        10, y, SESSION_MENU_W - 20, 30, 9);
+            XRenderColor icon_color = actions[i] == SESSION_ACTION_SHUTDOWN
+                ? pal(PAL_DANGER) : pal(PAL_TEXT);
+            draw_action_icon_badge(s_window, actions[i], 15, y + 4,
+                                   22, 16, icon_color);
+            draw_text(s_window, body_font, 46, y + 20,
                       action_label(actions[i]), pal(PAL_TEXT));
         }
         return;
@@ -67,11 +103,14 @@ static void session_menu_paint(void)
     SessionAction action = (SessionAction)s_confirm;
     char prompt[64];
     snprintf(prompt, sizeof prompt, "Confirm %s?", action_label(action));
-    draw_text(s_window, title_font, 16, 28, prompt, pal(PAL_TEXT));
+    XRenderColor icon_color = action == SESSION_ACTION_SHUTDOWN
+        ? pal(PAL_DANGER) : pal(PAL_TEXT);
+    draw_action_icon_badge(s_window, action, 14, 8, 26, 16, icon_color);
+    draw_text(s_window, title_font, 48, 28, prompt, pal(PAL_TEXT));
     win_rounded(s_window, pal(PAL_PANEL), pal(PAL_FRAME),
-                10, 72, 96, 34, 7);
+                10, 72, 96, 34, 9);
     win_rounded(s_window, pal_alpha(PAL_DANGER, 0x35),
-                pal(PAL_DANGER), 118, 72, 100, 34, 7);
+                pal(PAL_DANGER), 118, 72, 100, 34, 9);
     draw_centered(s_window, body_font, "Cancel", 10, 94, 96,
                   pal(PAL_TEXT));
     draw_centered(s_window, body_font, action_label(action),

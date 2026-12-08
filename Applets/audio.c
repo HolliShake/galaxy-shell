@@ -11,9 +11,9 @@
  *
  * Queries run through Common/syspoll.c — an async child whose stdout
  * is watched by the main select() loop — so a missing or slow helper
- * never blocks an animation frame. Changes (speaker click = mute,
- * wheel = volume) are fire-and-forget
- * spawns followed by a requery a quarter second later.
+ * never blocks an animation frame. Speaker mute changes read their
+ * resulting state asynchronously before showing an OSD toast; wheel
+ * volume changes are fire-and-forget and refresh on the next poll.
  *
  * The speaker control is drawn geometrically, so it does not depend
  * on font glyph coverage. Pasystray supplies the graphical mixer from
@@ -22,7 +22,10 @@
  * wheel step size (1..20, default 5).
  */
 #include "applets.h"
+#include "../Icons/internal/icons.h"
 #include <ctype.h>
+
+#define AUDIO_MUTE_STATUS_MARKER "\n__GALAXY_MUTE_STATUS="
 
 /* Backend selection: cached at first use. */
 enum { AUDIO_BACKEND_NONE, AUDIO_BACKEND_PULSE, AUDIO_BACKEND_ALSA };
@@ -34,11 +37,16 @@ typedef struct {
     char sink[48];                     /* parsed sink name, for the OSD */
     unsigned long taken_ms;            /* last successful parse        */
     bool  query_out;                   /* a query child is running      */
+    bool  mute_out;                    /* a mute action is running      */
+    unsigned long generation;          /* invalidates pre-action queries */
+    unsigned long query_generation;
 } Audio;
 static Audio audio;
 
 /* Hit rectangle in panel-local x; refreshed by every draw. */
 static int s_hit_x, s_hit_w;
+
+static void query(void);
 
 /*
  * on_path() — is <name> executable in any directory of $PATH?  The
@@ -83,19 +91,13 @@ static int probe_backend(void)
     return backend;
 }
 
-/*
- * audio_on_query_done() — syspoll callback: parse the helper output.
- * pactl:  "Volume: 0:  64% 1:  64% ..." and "Mute: yes|no" and the
- * "Sink #n" line's description.  amixer:  "Front Left: Playback 64%"
- * style plus "[on]"/"[off]".
- */
-static void audio_on_query_done(void *user, const char *out)
+static bool audio_parse_output(const char *out, int *volume, bool *muted,
+                               bool *have_mute, char *sink, size_t sink_size)
 {
-    (void)user;
-    audio.query_out = false;
-    int vol = -1;
-    bool muted = false, have_mute = false;
-    char sink[64] = "";
+    *volume = -1;
+    *muted = false;
+    *have_mute = false;
+    sink[0] = '\0';
 
     if (audio.backend == AUDIO_BACKEND_PULSE) {
         const char *v = strstr(out, "Volume:");
@@ -114,17 +116,17 @@ static void audio_on_query_done(void *user, const char *out)
                         break;
                 }
                 if (mult > 1)
-                    vol = n;
+                    *volume = n;
             }
         }
         const char *m = strstr(out, "Mute:");
         if (m) {
-            have_mute = true;
-            muted = strncmp(m + 5, " yes", 4) == 0;
+            *have_mute = true;
+            *muted = strncmp(m + 5, " yes", 4) == 0;
         }
         const char *s = strstr(out, "Description:");
         if (s)
-            sscanf(s + 12, " %63[^\n]", sink);
+            sscanf(s + 12, " %47[^\n]", sink);
     } else if (audio.backend == AUDIO_BACKEND_ALSA) {
         /* "Mono: Playback 64% [-12.00dB] [on]" — take the first % */
         const char *p = strchr(out, '%');
@@ -139,27 +141,51 @@ static void audio_on_query_done(void *user, const char *out)
                     break;
             }
             if (mult > 1)
-                vol = n;
+                *volume = n;
         }
         const char *on = strstr(out, "[on]");
         const char *off = strstr(out, "[off]");
         if (off && (!on || off < on)) {
-            have_mute = true;
-            muted = true;
+            *have_mute = true;
+            *muted = true;
         } else if (on) {
-            have_mute = true;
-            muted = false;
+            *have_mute = true;
+            *muted = false;
         }
     }
 
-    if (vol >= 0) {
-        audio.volume = vol > 100 ? 100 : vol;
-        if (have_mute)
-            audio.muted = muted;
-        audio.taken_ms = now_ms();
-        snprintf(audio.sink, sizeof audio.sink, "%.47s", sink);
-        panel_update();
+    if (sink_size)
+        sink[sink_size - 1] = '\0';
+    return *volume >= 0;
+}
+
+/*
+ * audio_on_query_done() — discard snapshots started before a mute
+ * action; otherwise update the cached volume and mute state.
+ */
+static void audio_on_query_done(void *user, const char *out)
+{
+    (void)user;
+    audio.query_out = false;
+    if (audio.query_generation != audio.generation) {
+        if (!audio.mute_out && !audio.taken_ms)
+            query();
+        return;
     }
+
+    int volume;
+    bool muted, have_mute;
+    char sink[64];
+    if (!audio_parse_output(out, &volume, &muted, &have_mute,
+                            sink, sizeof sink))
+        return;
+
+    audio.volume = volume > 100 ? 100 : volume;
+    if (have_mute)
+        audio.muted = muted;
+    audio.taken_ms = now_ms();
+    snprintf(audio.sink, sizeof audio.sink, "%.47s", sink);
+    panel_update();
 }
 
 /*
@@ -168,6 +194,8 @@ static void audio_on_query_done(void *user, const char *out)
  */
 static void query(void)
 {
+    if (audio.mute_out)
+        return;
     unsigned long interval = (unsigned long)
         cfg_int("netpoll.ms", DEFAULT_CONFIG_NETPOLL_MS, 500, 10000);
     unsigned long now = now_ms();
@@ -188,30 +216,8 @@ static void query(void)
         : "amixer sget Master 2>/dev/null";
     if (syspoll_start(cmd, audio_on_query_done, nullptr)) {
         audio.query_out = true;
+        audio.query_generation = audio.generation;
         audio.taken_ms = now;           /* don't relaunch every frame */
-    }
-}
-
-/*
- * draw_glyph() — a small speaker icon: 5x7 body, then two "wave" bars
- * of increasing height, 1 px wide rounded rects.  In PAL_TEXT when
- * playing, PAL_TEXT_DIM when muted, with a danger X over it when muted.
- */
-static void draw_glyph(Window w, int x, int y, bool muted)
-{
-    XRenderColor body = muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT);
-    win_rounded(w, body, rc8(0, 0, 0, 0), x, y + 3, 5, 7, 1);      /* box  */
-    win_fill(w, body, x + 5, y + 4, 2, 5);                         /* cone base */
-    win_fill(w, body, x + 7, y + 5, 1, 3);
-    if (!muted) {                         /* the two sound arcs        */
-        win_rounded(w, body, rc8(0, 0, 0, 0), x + 9,  y + 5, 1, 3, 1);
-        win_rounded(w, body, rc8(0, 0, 0, 0), x + 11, y + 3, 1, 7, 1);
-    } else {                              /* muted: strike it out      */
-        XRenderColor danger = pal(PAL_DANGER);
-        for (int i = 0; i < 3; i++) {
-            win_fill(w, danger, x + 8 + i,  y + 1 + i, 1, 1);
-            win_fill(w, danger, x + 12 - i, y + 1 + i, 1, 1);
-        }
     }
 }
 
@@ -261,7 +267,7 @@ int applet_audio_draw(Window w, int x)
     int y = (H - 13) / 2;
     win_panel_module(w, x, (H - 24) / 2, width, 24,
                      audio.muted ? PAL_DANGER : PAL_AQUA);
-    draw_glyph(w, x + 10, y, audio.muted);
+    icon_speaker_draw(w, x + 10, y, audio.muted);
     draw_text(w, f, x + 30, H / 2 + 4, pct,
               audio.muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT));
 
@@ -275,21 +281,94 @@ bool applet_audio_hit(int px)
     return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
+static void audio_mute_done(void *user, const char *out)
+{
+    (void)user;
+    audio.mute_out = false;
+
+    const char *marker = strstr(out, AUDIO_MUTE_STATUS_MARKER);
+    char *end = nullptr;
+    long status = marker
+        ? strtol(marker + strlen(AUDIO_MUTE_STATUS_MARKER), &end, 10)
+        : -1;
+    if (!marker || end == marker + strlen(AUDIO_MUTE_STATUS_MARKER) ||
+            status != 0) {
+        char details[144];
+        size_t length = marker ? (size_t)(marker - out) : strlen(out);
+        if (length >= sizeof details)
+            length = sizeof details - 1;
+        memcpy(details, out, length);
+        while (length && (details[length - 1] == '\n' ||
+                          details[length - 1] == '\r'))
+            length--;
+        details[length] = '\0';
+        if (!details[0])
+            snprintf(details, sizeof details, "Could not change mute state");
+        osd_message("Audio", details);
+        audio.taken_ms = 0;
+        if (!audio.query_out)
+            query();
+        return;
+    }
+
+    int volume;
+    bool muted, have_mute;
+    char sink[64];
+    if (!audio_parse_output(out, &volume, &muted, &have_mute,
+                            sink, sizeof sink) || !have_mute) {
+        osd_message("Audio", "Could not read the mute state");
+        audio.taken_ms = 0;
+        if (!audio.query_out)
+            query();
+        return;
+    }
+
+    audio.volume = volume > 100 ? 100 : volume;
+    audio.muted = muted;
+    if (sink[0])
+        snprintf(audio.sink, sizeof audio.sink, "%.47s", sink);
+    audio.taken_ms = now_ms();
+    panel_update();
+    osd_message("Audio", audio.muted ? "Muted" : "Unmuted");
+}
+
 /*
- * applet_audio_click() — toggle mute; pasystray's native tray icon
- * opens the graphical audio controls.
+ * applet_audio_click() — toggle mute and show the actual resulting state;
+ * pasystray's native tray icon opens the graphical audio controls.
  */
 void applet_audio_click(void)
 {
     int backend = probe_backend();
-    if (backend == AUDIO_BACKEND_NONE || audio.volume < 0)
+    if (backend == AUDIO_BACKEND_NONE || audio.mute_out)
         return;
-    if (backend == AUDIO_BACKEND_PULSE)
-        spawn("pactl set-sink-mute @DEFAULT_SINK@ toggle");
-    else
-        spawn("amixer -q sset Master playback toggle");
-    audio.taken_ms = 0;                  /* force a refresh */
-    query();
+    if (audio.volume < 0) {
+        osd_message("Audio", "Mute state is not available yet");
+        return;
+    }
+
+    const char *cmd = backend == AUDIO_BACKEND_PULSE
+        ? "pactl set-sink-mute @DEFAULT_SINK@ toggle && "
+          "pactl get-sink-volume @DEFAULT_SINK@ && "
+          "pactl get-sink-mute @DEFAULT_SINK@"
+        : "amixer -q sset Master playback toggle && amixer sget Master";
+    char wrapped[320];
+    int written = snprintf(wrapped, sizeof wrapped,
+            "%s 2>&1; result=$?; printf '\\n__GALAXY_MUTE_STATUS=%%d\\n' "
+            "\"$result\"", cmd);
+    if (written < 0 || (size_t)written >= sizeof wrapped) {
+        osd_message("Audio", "Could not prepare the mute request");
+        return;
+    }
+
+    audio.mute_out = true;
+    audio.generation++;
+    audio.taken_ms = 0;
+    if (!syspoll_start(wrapped, audio_mute_done, nullptr)) {
+        audio.mute_out = false;
+        osd_message("Audio", "Could not start the mute request");
+        if (!audio.query_out)
+            query();
+    }
 }
 
 /*

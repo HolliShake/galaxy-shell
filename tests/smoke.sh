@@ -64,7 +64,42 @@ start_xvfb
 
 # --- composited mode ---------------------------------------------------
 # Start the shell, then the three sample clients, then walk the features.
-DISPLAY="$DISPLAY_ID" "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
+FAKE_AUDIO_STATE="$ART/.fake-audio-muted"
+rm -f "$FAKE_AUDIO_STATE"
+mkdir -p "$ART/fakebin"
+cat >"$ART/fakebin/pactl" <<'FAKE_PACTL'
+#!/usr/bin/env bash
+case "$*" in
+    "get-sink-volume @DEFAULT_SINK@")
+        printf 'Volume: 0: 64%%\n'
+        ;;
+    "get-sink-mute @DEFAULT_SINK@")
+        if [ -f "$GALAXY_TEST_AUDIO_STATE" ]; then
+            printf 'Mute: yes\n'
+        else
+            printf 'Mute: no\n'
+        fi
+        ;;
+    "set-sink-mute @DEFAULT_SINK@ toggle")
+        if [ -f "$GALAXY_TEST_AUDIO_STATE" ]; then
+            rm -f "$GALAXY_TEST_AUDIO_STATE"
+        else
+            : >"$GALAXY_TEST_AUDIO_STATE"
+        fi
+        ;;
+    info)
+        printf 'Description: Smoke Test Sink\n'
+        ;;
+    *)
+        printf 'Unexpected pactl arguments: %s\n' "$*" >&2
+        exit 1
+        ;;
+esac
+FAKE_PACTL
+chmod +x "$ART/fakebin/pactl"
+DISPLAY="$DISPLAY_ID" PATH="$ART/fakebin:$PATH" \
+    GALAXY_TEST_AUDIO_STATE="$FAKE_AUDIO_STATE" \
+    "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1                                   # let the shell claim the WM role
 
@@ -101,6 +136,41 @@ PY
     fi
     rm -f "$ART/.notify-before.ppm" "$ART/.notify-after.ppm"
 fi
+
+# Exercise the speaker applet with an isolated fake PulseAudio backend.
+# The toast must paint after the command succeeds and its state is read back.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.audio-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 895 18
+sleep 0.3
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.audio-after.ppm"
+if python3 - "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+
+before = Image.open(sys.argv[1]).convert("RGB").crop((850, 520, 1280, 760))
+after = Image.open(sys.argv[2]).convert("RGB").crop((850, 520, 1280, 760))
+changed = sum(ImageChops.difference(before, after).convert("L").point(
+    lambda value: 255 if value > 25 else 0).histogram()[1:])
+raise SystemExit(0 if changed > 2000 else 1)
+PY
+then
+    echo "audio mute toast: OK (state notification painted)"
+else
+    fail "audio mute toast: FAILED (no state notification was painted)"
+fi
+if [ -f "$FAKE_AUDIO_STATE" ]; then
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 895 18
+    sleep 0.3
+    if [ ! -f "$FAKE_AUDIO_STATE" ]; then
+        echo "audio unmute:     OK (state changed back)"
+    else
+        fail "audio unmute:     FAILED (mute state did not clear)"
+    fi
+else
+    fail "audio mute:       FAILED (fake backend did not enter muted state)"
+fi
+rm -f "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" \
+    "$FAKE_AUDIO_STATE"
 
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
 TEST_PID=$!

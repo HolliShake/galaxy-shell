@@ -2,6 +2,7 @@
  * session.c — the panel's session-menu button.
  */
 #include "applets.h"
+#include "../Icons/internal/icons.h"
 
 static int s_hit_x, s_hit_w;
 
@@ -16,14 +17,9 @@ int applet_session_draw(Window w, int x)
     int button_y = (height - 24) / 2;
     win_panel_module(w, x, button_y, applet_session_width(), 24, PAL_PRIMARY);
 
-    int center_x = x + 20;
-    int center_y = height / 2;
-    win_rounded(w, pal(PAL_TEXT), rc8(0, 0, 0, 0),
-                center_x - 5, center_y - 4, 10, 2, 1);
-    win_rounded(w, pal(PAL_TEXT), rc8(0, 0, 0, 0),
-                center_x - 5, center_y - 1, 7, 2, 1);
-    win_rounded(w, pal(PAL_TEXT), rc8(0, 0, 0, 0),
-                center_x - 5, center_y + 2, 10, 2, 1);
+    int icon_size = 16;
+    icon_session_draw(w, x + (applet_session_width() - icon_size) / 2,
+                      (height - icon_size) / 2, icon_size, pal(PAL_TEXT));
 
     s_hit_x = x - 4;
     s_hit_w = applet_session_width() + 8;

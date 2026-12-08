@@ -15,6 +15,7 @@ CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
 
 # One source file per shell module; Applets/ holds the individual panel
 # applets that Applets/applets.c registers for Panel/panel.c to lay out.
+# Icons/internal/ holds pure-C, reusable panel and taskbar icon renderers.
 # Components/ contains reusable Material controls for shell-owned windows.
 # config.c (galaxy.conf) and icontheme.c (Icon Theme Specification) are
 # the Material theming layer of Common/; icontheme.c dlopens libz.so.1
@@ -30,6 +31,15 @@ GALAXY_SRC  := main.c \
              Common/anim.c \
              Common/syspoll.c \
              Common/notifications.c \
+             Icons/internal/vector.icon.c \
+             Icons/internal/grid.icon.c \
+             Icons/internal/session.icon.c \
+             Icons/internal/speaker.icon.c \
+             Icons/internal/battery.icon.c \
+             Icons/internal/fallback.icon.c \
+             Icons/internal/sleep.icon.c \
+             Icons/internal/logout.icon.c \
+             Icons/internal/shutdown.icon.c \
              Compositor/compositor.c \
              Compositor/wallpaper.c \
              Window/wm.c \

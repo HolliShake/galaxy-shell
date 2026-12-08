@@ -10,7 +10,7 @@
  * small, and partial redraws would cost more than they save.
  */
 #include "galaxy/galaxy.h"
-#include <ctype.h>     /* toupper for the letter-tile fallback */
+#include "../Icons/internal/icons.h"
 
 /* Dock geometry constants (px). */
 #define TB_PAD           8
@@ -307,7 +307,7 @@ static void draw_button(Window w, Client *c, bool launcher,
     int radius = icon_size / 4;
 
     if (launcher) {
-        win_launcher_icon(w, ix, iy, icon_size, radius);
+        icon_launcher_draw(w, ix, iy, icon_size, radius);
         return;
     }
 
@@ -323,23 +323,8 @@ static void draw_button(Window w, Client *c, bool launcher,
                 ix, iy, icon_size, icon_size, radius);
 
     if (!taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size)) {
-        int tile_x = ix + inset;
-        int tile_y = iy + inset;
-        win_rounded(w, pal_icon_fallback((unsigned)index),
-                    rc8(0, 0, 0, 0x30), tile_x, tile_y,
-                    inner_size, inner_size, inner_size / 4);
-        char tile[2];
-        const char *p = c->name;
-        while (*p == ' ')
-            p++;
-        tile[0] = (char)toupper((unsigned char)(*p ? *p : '?'));
-        tile[1] = '\0';
-        XftFont *font = font_get(FONT_LAUNCH_BOLD);
-        if (font)
-            draw_text(w, font, tile_x + inner_size / 2 -
-                      text_width(font, tile) / 2,
-                      tile_y + (inner_size - font->height) / 2 + font->ascent,
-                      tile, pal(PAL_BG));
+        icon_fallback_draw(w, ix + inset, iy + inset, inner_size,
+                           (unsigned)index, c->name);
     }
 
     int dx = center_x - TB_ICON_DOT / 2;

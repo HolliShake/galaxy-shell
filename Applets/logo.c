@@ -6,6 +6,7 @@
  * Lays out at whatever cursor the segment layout hands it.
  */
 #include "applets.h"
+#include "../Icons/internal/icons.h"
 
 /* Hit rectangle in window-local coordinates; refreshed by every draw
  * so clicks always match what is on screen. */
@@ -25,7 +26,7 @@ int applet_logo_draw(Window w, int x)
     int H = panel_height();                  /* panel height, for centering */
     int size = applet_logo_width();
     int y = (H - size) / 2;
-    win_launcher_icon(w, x, y, size, size / 4);
+    icon_launcher_draw(w, x, y, size, size / 4);
 
     s_hit_x = x - 4;                          /* a little slop either side */
     s_hit_w = size + 8;

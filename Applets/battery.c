@@ -3,8 +3,8 @@
  *
  * Reads the BAT* supply's uevent directly (no upower, no
  * D-Bus, no subprocess): capacity, charging state, and — when the
- * kernel exports it — the time to empty/full.  The glyph is a drawn
- * battery: outline capsule, fill proportional to capacity, a nub on
+ * kernel exports it — the time to empty/full. The battery icon is a
+ * reusable outline capsule with fill proportional to capacity and a nub on
  * the right; the fill color encodes state — charging TERTIARY (amber),
  * low (<20%) DANGER, otherwise TEXT.
  *
@@ -13,6 +13,7 @@
  * first refresh finds no supply and the applet stays blank).
  */
 #include "applets.h"
+#include "../Icons/internal/icons.h"
 #include <dirent.h>
 
 typedef struct {
@@ -130,18 +131,13 @@ int applet_battery_draw(Window w, int x)
     int gh = 13;
     int x0 = x + 10;
     int gy = (H - gh) / 2;
-    int fill_w = 20 * bat.capacity / 100;
     PalId color = bat.charging ? PAL_TERTIARY
                  : bat.capacity < 20 ? PAL_DANGER
                  : PAL_AQUA;
 
     win_panel_module(w, x, (H - 24) / 2, width, 24, color);
-    win_rounded(w, rc8(0, 0, 0, 0), pal(PAL_FRAME),
-                x0, gy, 24, gh, 4);                       /* the outline */
-    win_fill(w, pal(PAL_FRAME), x0 + 24, gy + 4, 2, 5);   /* the nub     */
-    if (fill_w > 0)
-        win_rounded(w, pal(color), rc8(0, 0, 0, 0),
-                    x0 + 2, gy + 2, fill_w, gh - 4, 2);
+    icon_battery_draw(w, x0, gy, 26, gh, bat.capacity,
+                      pal(PAL_FRAME), pal(color));
     draw_text(w, f, x + 42, H / 2 + 4, pct, pal(PAL_TEXT));
 
     s_hit_x = x - 6;

@@ -14,8 +14,9 @@ and the occasional shooting star.
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
-                 audio, battery, tray, clock (+ registry)
+                 audio, battery, tray, clock, session (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
+   Icons/internal/ pure-C resizable bitmaps and reusable panel/taskbar icons
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
    Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
    Components/   reusable Material controls, one source file per component
