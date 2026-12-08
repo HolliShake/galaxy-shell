@@ -89,7 +89,7 @@ factory values.
 | `[panel] height` | `36` | top panel height, 28..56 px |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
-| `[wallpaper] mode` / `color` | `nebula` / `#28323f` | backdrop: `nebula`, `gradient` or `solid` + its flat color |
+| `[wallpaper] mode` / `color` | `tech` / `#28323f` | backdrop: animated `tech`, `nebula`, `gradient` or `solid` + its flat color |
 | `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
@@ -131,8 +131,11 @@ factory values.
   window map, ghost fade-outs on unmap (a pixel snapshot of the vanishing
   window), soft shadows, frosted blur, rounded antialiased corners, and an
   optional repaint-rate cap.
-- **Animated galaxy wallpaper**: a procedural nebula (or a plain gradient /
-  solid color), two drifting aurora curtains, a twinkling starfield of up
+- **Animated galaxy wallpaper**: the default Gruvbox technical line-art
+  wallpaper with rotating gears, moving packets along commit/branch paths,
+  breathing status lights and blinking terminal cursors, or a procedural
+  nebula / plain gradient / solid color.
+  The galaxy mode adds two drifting aurora curtains, a twinkling starfield of up
   to 400 stars, and shooting stars that streak by every few seconds — all
   refresh-rate-paced and live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running

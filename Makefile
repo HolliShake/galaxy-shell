@@ -61,6 +61,7 @@ GALAXY_SRC  := main.c \
              Icons/internal/logout.icon.c \
              Icons/internal/shutdown.icon.c \
              Compositor/compositor.c \
+             Compositor/tech_wallpaper.c \
              Compositor/wallpaper.c \
              Window/wm.c \
              Window/frames.c \

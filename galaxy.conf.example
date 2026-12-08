@@ -45,9 +45,10 @@ size = 24
 icon_size = 44
 
 [wallpaper]
-# Static backdrop: nebula (the full galaxy), gradient (deep-space
-# gradient only) or solid (a flat [wallpaper] color).
-mode = nebula
+# Static backdrop: tech (the Gruvbox technical line-art wallpaper),
+# nebula (the full galaxy), gradient (deep-space gradient only), or
+# solid (a flat [wallpaper] color).
+mode = tech
 # Flat color for mode = solid, as #rrggbb.
 color = #28323f
 # The two drifting aurora curtains (composited mode).
