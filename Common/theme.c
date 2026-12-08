@@ -14,7 +14,7 @@
 #include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
 /* ------------------------------------------------------------------ */
-/* Palette: Gruvbox dark/light scheme                                    */
+/* Palette: Gruvbox dark scheme                                           */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -26,9 +26,7 @@
  *   PAL_BG     background              PAL_FRAME_BG raised surface
  *   PAL_PANEL  panel surface           PAL_DANGER    red
  *
- * The colors are fixed Gruvbox tones; [theme] dark selects the dark
- * or light variant. Always fetch through pal()/pal_alpha(), which
- * premultiply.
+ * The shell intentionally uses the fixed Gruvbox dark palette.
  */
 static XRenderColor palette[PAL_COUNT];
 
@@ -42,27 +40,25 @@ static XRenderColor gruvbox_rgb(uint32_t hex)
 }
 
 /*
- * gruvbox_palette() — assign Gruvbox dark or light colors to the
- * shell's semantic roles before any surfaces are drawn.
+ * gruvbox_palette() — assign Gruvbox dark colors to the shell's
+ * semantic roles before any surfaces are drawn.
  */
 static void gruvbox_palette(void)
 {
-    bool dark = cfg_bool("theme.dark", DEFAULT_CONFIG_THEME_DARK);
+    palette[PAL_BG]        = gruvbox_rgb(0x282828);
+    palette[PAL_PANEL]     = gruvbox_rgb(0x32302f);
+    palette[PAL_FRAME_BG]  = gruvbox_rgb(0x3c3836);
+    palette[PAL_TEXT]      = gruvbox_rgb(0xebdbb2);
+    palette[PAL_TEXT_DIM]  = gruvbox_rgb(0xa89984);
+    palette[PAL_FRAME]     = gruvbox_rgb(0x665c54);
 
-    palette[PAL_BG]        = gruvbox_rgb(dark ? 0x282828 : 0xfbf1c7);
-    palette[PAL_PANEL]     = gruvbox_rgb(dark ? 0x32302f : 0xf2e5bc);
-    palette[PAL_FRAME_BG]  = gruvbox_rgb(dark ? 0x3c3836 : 0xebdbb2);
-    palette[PAL_TEXT]      = gruvbox_rgb(dark ? 0xebdbb2 : 0x3c3836);
-    palette[PAL_TEXT_DIM]  = gruvbox_rgb(dark ? 0xa89984 : 0x7c6f64);
-    palette[PAL_FRAME]     = gruvbox_rgb(dark ? 0x665c54 : 0xbdae93);
-
-    palette[PAL_PRIMARY]   = gruvbox_rgb(dark ? 0xfe8019 : 0xaf3a03);
-    palette[PAL_SECONDARY] = gruvbox_rgb(dark ? 0xd3869b : 0x8f3f71);
-    palette[PAL_TERTIARY]  = gruvbox_rgb(dark ? 0xfabd2f : 0xb57614);
-    palette[PAL_AQUA]      = gruvbox_rgb(dark ? 0x8ec07c : 0x427b58);
-    palette[PAL_PRIMARY_CONTAINER] = gruvbox_rgb(dark ? 0x504945 : 0xd5c4a1);
-    palette[PAL_ON_PRIMARY] = gruvbox_rgb(dark ? 0xebdbb2 : 0x3c3836);
-    palette[PAL_DANGER]    = gruvbox_rgb(dark ? 0xfb4934 : 0x9d0006);
+    palette[PAL_PRIMARY]   = gruvbox_rgb(0xfe8019);
+    palette[PAL_SECONDARY] = gruvbox_rgb(0xd3869b);
+    palette[PAL_TERTIARY]  = gruvbox_rgb(0xfabd2f);
+    palette[PAL_AQUA]      = gruvbox_rgb(0x8ec07c);
+    palette[PAL_PRIMARY_CONTAINER] = gruvbox_rgb(0x504945);
+    palette[PAL_ON_PRIMARY] = gruvbox_rgb(0xebdbb2);
+    palette[PAL_DANGER]    = gruvbox_rgb(0xfb4934);
 }
 
 /*
@@ -197,7 +193,7 @@ static void build_font_patterns(void)
  */
 void theme_init(void)
 {
-    gruvbox_palette();                        /* selected dark/light scheme */
+    gruvbox_palette();
     build_font_patterns();                    /* fonts from galaxy.conf  */
 
     for (int i = 0; i < FONT_COUNT; i++) {    /* one slot per font id */
@@ -214,7 +210,7 @@ void theme_init(void)
 
 /*
  * theme_reapply() — re-read the theme config and reopen everything it
- * drives: the Gruvbox palette (theme.dark) and the font set.  Used by
+ * drives: the fixed Gruvbox dark palette and the font set.  Used by
  * the Settings GUI for live theme flips; callers repaint their surfaces
  * afterwards.  Fonts are closed before reopening so nothing leaks.
  */

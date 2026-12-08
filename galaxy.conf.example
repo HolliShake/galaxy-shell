@@ -6,7 +6,7 @@
 # Every key below is also editable live in the Settings GUI
 # (Super+S or the "GalaxyShell Settings" application); its Save button
 # writes this same file.  The shell uses the Gruvbox palette with
-# configurable dark/light mode, fonts, blur and corner radius.  App
+# configurable fonts, blur and corner radius.  App
 # icons follow the freedesktop.org Icon Theme Specification.
 
 [fonts]
@@ -16,10 +16,6 @@ family = DejaVu Sans
 mono_family = DejaVu Sans Mono
 # Base size in pixels; every other size is a step up/down from it.
 size = 10
-
-[theme]
-# Gruvbox dark scheme (false = Gruvbox light scheme).
-dark = true
 
 [material]
 # Frosted-glass backdrop blur behind translucent surfaces. Disabled by

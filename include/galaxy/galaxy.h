@@ -4,7 +4,7 @@
  * GalaxyShell is a galaxy-themed X11 desktop shell written from scratch in
  * C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
  * process, one X connection, one event loop.  The visual identity is
- * **Gruvbox colors with Material-inspired surfaces**: fixed dark/light
+ * **Gruvbox colors with Material-inspired surfaces**: fixed dark
  * palette, typography and shapes, frosted-glass blur, plus the procedural
  * nebula wallpaper and drifting aurora curtains.
  *
@@ -175,7 +175,7 @@ void    win_rounded(Window w, XRenderColor fill, XRenderColor border,
                     int x, int y, int wd, int ht, int r);
 /* Small diamond glyph (four-pointed star) centered at (cx, cy). */
 void    win_diamond(Window w, int cx, int cy, int r, XRenderColor c);
-/* Semantic Gruvbox color roles; [theme] dark selects dark or light tones. */
+/* Semantic Gruvbox dark color roles. */
 typedef enum {
     PAL_BG,                /* background                        */
     PAL_PANEL,             /* panel glass surface               */

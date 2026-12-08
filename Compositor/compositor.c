@@ -50,6 +50,7 @@ typedef struct Top {
     Picture  pic;           /* picture wrapping pm                        */
     Pixmap   move_pm;       /* stable snapshot while a frame is moved     */
     Picture  move_pic;
+    int      move_w, move_h;
     Picture  clip_pic;      /* scene destination with this window's clip  */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
@@ -149,6 +150,7 @@ static void top_release_buffers(Top *t)
     t->pm = t->fade_pm = None;
     t->move_pic = None;
     t->move_pm = None;
+    t->move_w = t->move_h = 0;
     t->rounded_mask_pm = None;
     t->rounded_mask_w = t->rounded_mask_h = t->rounded_mask_radius = 0;
     t->shadow_pic = None;
@@ -753,8 +755,18 @@ void compositor_track_geometry(Window w, int width, int height)
     bool resized = t->wd != width || t->ht != height;
     t->wd = width;
     t->ht = height;
-    if (resized)
+    if (resized) {
+        Pixmap move_pm = t->move_pm;
+        Picture move_pic = t->move_pic;
+        int move_w = t->move_w, move_h = t->move_h;
+        t->move_pm = None;
+        t->move_pic = None;
         top_release_buffers(t);
+        t->move_pm = move_pm;
+        t->move_pic = move_pic;
+        t->move_w = move_w;
+        t->move_h = move_h;
+    }
 }
 
 void compositor_track_configure(Window w, int x, int y, int width, int height)
@@ -787,6 +799,8 @@ void compositor_begin_move_snapshot(Window w)
                      0, 0, (unsigned)t->wd, (unsigned)t->ht);
     t->move_pm = pm;
     t->move_pic = pic;
+    t->move_w = t->wd;
+    t->move_h = t->ht;
 }
 
 void compositor_end_move_snapshot(Window w)
@@ -800,6 +814,7 @@ void compositor_end_move_snapshot(Window w)
         XFreePixmap(dpy, t->move_pm);
     t->move_pic = None;
     t->move_pm = None;
+    t->move_w = t->move_h = 0;
 }
 
 /*
@@ -1148,6 +1163,8 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;                     /* [compositor] shadows off */
     if (t->ghost)
         return false;                     /* a dying snapshot has none */
+    if (t->move_pic)
+        return false;                     /* drag snapshot already has edges */
     if (t->alpha < 0.4)
         return false;
     if (t->w == tray_window())
@@ -1282,6 +1299,21 @@ static void draw_top(Top *t)
         }
     }
     Picture source = t->move_pic ? t->move_pic : t->pic;
+    XTransform source_transform = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    bool transformed_source = t->move_pic &&
+        (t->move_w != w || t->move_h != h);
+    if (transformed_source) {
+        source_transform.matrix[0][0] =
+            XDoubleToFixed((double)t->move_w / w);
+        source_transform.matrix[1][1] =
+            XDoubleToFixed((double)t->move_h / h);
+        XRenderSetPictureFilter(dpy, source, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, source, &source_transform);
+    }
 
     /* advance the fade curve and the pop-in scale together */
     t->alpha += (t->target - t->alpha) * fade_step;
@@ -1324,7 +1356,8 @@ static void draw_top(Top *t)
 
     XRectangle clip_rects[49];
     Client *framed_client = wm_find_frame(t->w);
-    int clip_count = framed_client && !framed_client->fullscreen &&
+    int clip_count = !t->move_pic && framed_client &&
+                     !framed_client->fullscreen &&
                      !framed_client->dock
         ? frame_shape_rectangles(w, h, clip_rects, 49) : 0;
     Picture destination = root_pic;
@@ -1417,6 +1450,15 @@ static void draw_top(Top *t)
                                  destination, 0, 0, 0, 0, x, y,
                                  (unsigned)w, (unsigned)h);
             }
+        }
+        if (transformed_source) {
+            XTransform identity = {{
+                { XDoubleToFixed(1), 0, 0 },
+                { 0, XDoubleToFixed(1), 0 },
+                { 0, 0, XDoubleToFixed(1) },
+            }};
+            XRenderSetPictureTransform(dpy, source, &identity);
+            XRenderSetPictureFilter(dpy, source, FilterNearest, nullptr, 0);
         }
     }
 }

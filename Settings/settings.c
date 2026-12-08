@@ -23,6 +23,8 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/components.h"
 #include "galaxy/cairo_draw.h"
+#include <errno.h>
+#include <sys/stat.h>
 #include <ctype.h>
 
 #define SET_WIDTH   720                /* dialog width                */
@@ -55,8 +57,6 @@ typedef struct {
 } SettingRow;
 
 /* choice label/value tables */
-static const char *const c_theme_labels[] = { "Dark", "Light" };
-static const char *const c_theme_values[] = { "true", "false" };
 static const char *const c_wp_labels[]    = { "Nebula", "Gradient", "Solid" };
 static const char *const c_wp_values[]    = { "nebula", "gradient", "solid" };
 static const char *const c_clock_labels[] = { "24 h", "12 h" };
@@ -65,7 +65,6 @@ static const char *const c_title_labels[] = { "Top", "Left" };
 static const char *const c_title_values[] = { "top", "left" };
 
 /* on-change hooks (defined below the table) */
-static void hook_theme(void);
 static void hook_wallpaper(void);
 static void hook_panel(void);
 static void hook_generic(void);
@@ -77,9 +76,6 @@ static void hook_titlebar(void);
  */
 static const SettingRow s_rows[] = {
     /* Appearance */
-    { .kind = SET_CHOICE,  .label = "Theme",  .key = "theme.dark",
-      .labels = c_theme_labels, .values = c_theme_values,
-      .n_choices = 2, .on_change = hook_theme },
     { .kind = SET_STEPPER, .label = "Panel height", .key = "panel.height",
       .def = 36, .lo = 28, .hi = 56, .step = 4, .unit = "px",
       .on_change = hook_panel },
@@ -159,12 +155,12 @@ static const SettingRow s_rows[] = {
 typedef struct { const char *title; int first_row; } SectionHead;
 static const SectionHead s_heads[] = {
     { "Appearance", 0 },
-    { "Dock", 6 },
-    { "Wallpaper", 7 },
-    { "Animation", 11 },
-    { "Compositor", 14 },
-    { "Panel applets", 16 },
-    { "Clock", 21 },
+    { "Dock", 5 },
+    { "Wallpaper", 6 },
+    { "Animation", 10 },
+    { "Compositor", 13 },
+    { "Panel applets", 15 },
+    { "Clock", 20 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -249,14 +245,6 @@ static void hook_titlebar(void)
     frame_reconfigure_all();
 }
 
-static void hook_theme(void)
-{
-    theme_reapply();                    /* palette + fonts, live */
-    repaint_shell_surfaces();
-    if (set_open)
-        settings_paint();
-}
-
 static void hook_wallpaper(void)
 {
     wallpaper_reapply();                /* regenerate the backdrop */
@@ -328,6 +316,15 @@ bool settings_save(void)
 {
     char path[1152];
     user_conf_path(path, sizeof path);
+    char *slash = strrchr(path, '/');
+    if (!slash)
+        return false;
+    *slash = '\0';
+    if (mkdir(path, 0755) < 0 && errno != EEXIST) {
+        *slash = '/';
+        return false;
+    }
+    *slash = '/';
 
     /* read the existing file (missing is fine: empty list) */
     enum { MAX_LINES = 512 };
@@ -384,13 +381,18 @@ bool settings_save(void)
             char *eq = strchr(p, '=');
             if (!eq)
                 continue;
-            *eq = '\0';                            /* split key/value  */
-            char *kend = p + strlen(p) - 1;        /* rstrip the key */
-            while (kend >= p && (*kend == ' ' || *kend == '\t'))
-                *kend-- = '\0';
-            char flat[96];
-            snprintf(flat, sizeof flat, "%s.%s", running, p);
-            *eq = '=';                             /* restore         */
+            char parsed_key[96];
+            size_t parsed_length = (size_t)(eq - p);
+            if (parsed_length >= sizeof parsed_key)
+                parsed_length = sizeof parsed_key - 1;
+            memcpy(parsed_key, p, parsed_length);
+            parsed_key[parsed_length] = '\0';
+            while (parsed_length &&
+                    (parsed_key[parsed_length - 1] == ' ' ||
+                     parsed_key[parsed_length - 1] == '\t'))
+                parsed_key[--parsed_length] = '\0';
+            char flat[144];
+            snprintf(flat, sizeof flat, "%s.%s", running, parsed_key);
             if (strcmp(flat, r->key) == 0) {
                 char fresh[192];
                 snprintf(fresh, sizeof fresh, "%s = %s\n", keypart, val);
@@ -515,10 +517,12 @@ void settings_paint(void)
 
     /* two columns of rows, split at a group boundary near the middle */
     int col_w = set_w / 2;
-    int split = N_ROWS / 2;                        /* rows in column 1 */
+    int desired_split = N_ROWS / 2;
+    int split = 0;                                 /* rows in column 1 */
     /* nudge the split to the closest group start so headers stay whole */
     for (int h = 0; h < N_HEADS; h++)
-        if (s_heads[h].first_row <= split)
+        if (s_heads[h].first_row <= desired_split &&
+                s_heads[h].first_row > split)
             split = s_heads[h].first_row;
     if (split < 4)
         split = 4;

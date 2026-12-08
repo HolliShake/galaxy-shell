@@ -48,13 +48,15 @@ dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 ```sh
 make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
 ./galaxy        # run (set DISPLAY first)
-make install    # optional: /usr/local layout with xsessions + applications entries
+make install    # optional: /usr/local layout with xsessions, cursor and GTK themes
 ```
 
 `make install` also installs the bundled Gruvbox cursor themes. GalaxyShell
 selects **Gruvbox-Charcoal** for the session and passes that choice on to
 applications launched from it. After cloning, initialize the cursor
 submodule with `git submodule update --init`.
+The bundled **Gruvbox-Orange-Dark** GTK theme is installed alongside it and
+forced for GTK applications launched by GalaxyShell.
 
 ## Run
 
@@ -79,7 +81,6 @@ factory values.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
-| `[theme] dark` | `true` | Gruvbox dark scheme (`false` = light) |
 | `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
 | `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
 | `[panel] height` | `36` | top panel height, 28..56 px |
@@ -96,7 +97,7 @@ factory values.
 
 ## Features
 
-- **Gruvbox theme and Material surfaces**: selectable dark and light Gruvbox
+- **Gruvbox theme and Material surfaces**: fixed Gruvbox dark shell
   palettes, configurable fonts, rounded corners, and coordinated surface and
   text colors. Panel and window decorations are solid and opaque; the dock
   and launcher blur their backdrops in composited mode.

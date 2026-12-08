@@ -183,6 +183,14 @@ install: all
 	install -d $(DESTDIR)$(DATADIR)/icons
 	cp -a Icons/gruvbox-cursors/Gruvbox-Charcoal \
 		Icons/gruvbox-cursors/Gruvbox-Cream $(DESTDIR)$(DATADIR)/icons/
+	@test -f Themes/Gruvbox-GTK-Theme/themes/install.sh || \
+		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }
+	install -d $(DESTDIR)$(DATADIR)/themes
+	@tmp=$$(mktemp -d); \
+		cp -a Themes/Gruvbox-GTK-Theme/themes "$$tmp/themes"; \
+		bash "$$tmp/themes/install.sh" -d $(DESTDIR)$(DATADIR)/themes \
+			-n Gruvbox -t orange -c dark -s standard; \
+		status=$$?; rm -rf "$$tmp"; exit $$status
 
 # Remove build outputs and test artifacts.
 clean:

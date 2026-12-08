@@ -437,11 +437,12 @@ static void draw_button(Window w, Client *c, bool launcher,
         galaxy_cairo_end(&canvas);
     }
 
-    bool drawn = c &&
-        taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size);
-    if (!drawn && s_btn[index].app_id[0])
+    bool drawn = false;
+    if (s_btn[index].app_id[0])
         drawn = launcher_draw_app_icon(w, s_btn[index].app_id,
                                        ix + inset, iy + inset, inner_size);
+    if (!drawn && c)
+        drawn = taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size);
     if (!drawn) {
         GalaxyCairo icon_canvas;
         if (galaxy_cairo_begin(&icon_canvas, w)) {
@@ -704,7 +705,9 @@ void taskbar_tick(void)
         }
     }
 
-    bool show = !overlaps || animating || reveal_edge || pointer_on_dock ||
+    bool shell_overlay = settings_is_open() || launcher_is_open();
+    bool show = (!overlaps && !shell_overlay) || animating ||
+                reveal_edge || pointer_on_dock ||
                 now < tb_force_visible_until;
     bool hidden = !show;
     if (hidden != tb_hidden) {

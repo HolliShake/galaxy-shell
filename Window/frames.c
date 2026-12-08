@@ -731,8 +731,7 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
     drag.ly = py;
     drag.ox = c->x; drag.oy = c->y;
     drag.ow = c->w; drag.oh = c->h;
-    if (mode == DRAG_MOVE)
-        compositor_begin_move_snapshot(c->frame);
+    compositor_begin_move_snapshot(c->frame);
 }
 
 /*
@@ -887,8 +886,7 @@ void frame_cancel_drag(Client *c)
 {
     if (!drag.c || (c && drag.c != c))
         return;
-    if (drag.mode == DRAG_MOVE)
-        compositor_end_move_snapshot(drag.c->frame);
+    compositor_end_move_snapshot(drag.c->frame);
     XUngrabPointer(dpy, CurrentTime);
     drag.c = nullptr;
     drag.mode = DRAG_NONE;

@@ -3,7 +3,7 @@ Type=Application
 Name=GalaxyShell Session
 GenericName=X11 Desktop Shell
 Comment=Galaxy-themed desktop shell: panel, dock, compositor and window manager in one process
-Exec=galaxy
+Exec=env GTK_THEME=Gruvbox-Orange-Dark galaxy
 TryExec=galaxy
 Icon=preferences-desktop-display
 Terminal=false

@@ -177,7 +177,7 @@ build clean under `-Wall -Wextra`.
 
 ## Common (Common/)
 - [x] XDG config layering + **live set/touch/foreach API** (config.c)
-- [x] Theme engine (Gruvbox dark/light) with live reapply (theme.c)
+- [x] Theme engine (fixed Gruvbox dark) with live reapply (theme.c)
 - [x] **anim.c**: shared easing curves (smoothstep, cubic in/out,
       out-back, elastic, exp-approach)
 - [x] **syspoll.c**: async command runner watched by the main select()

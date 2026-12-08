@@ -50,6 +50,11 @@ static void x11_cursor_theme_init(void)
     /* GalaxyShell owns the session, so applications launched from it
      * should inherit the same cursor selection. */
     setenv("XCURSOR_THEME", "Gruvbox-Charcoal", 1);
+    setenv("GTK_THEME", "Gruvbox-Orange-Dark", 1);
+    char gtk2_rc[1024];
+    snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/"
+             "Gruvbox-Orange-Dark/gtk-2.0/gtkrc", GALAXY_DATA_DIR);
+    setenv("GTK2_RC_FILES", gtk2_rc, 1);
     if (!getenv("XCURSOR_PATH")) {
         const char *path = GALAXY_DATA_DIR
                            "/icons:/usr/share/icons:"
