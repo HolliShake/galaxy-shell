@@ -1,10 +1,11 @@
 /*
  * compositor.c — GalaxyShell's compositor (Compositor/).
  *
- * Loads libXcomposite and libXfixes at runtime (no dev headers needed),
+ * Loads libXcomposite at runtime (no dev headers needed),
  * redirects all root subwindows to MANUAL mode and repaints the whole
  * scene itself: animated galaxy wallpaper (wallpaper.c), soft shadows,
- * alpha fade-ins and the cursor.  When the COMPOSITE extension is
+ * and alpha fade-ins. The X server continues to draw its hardware cursor.
+ * When the COMPOSITE extension is
  * missing (or GALAXY_NO_COMPOSITE=1) the shell falls back to classic
  * server-side rendering.
  *
@@ -27,28 +28,10 @@
 typedef void   (*FN_RedirectSubwindows)(Display *, Window, int);
 typedef void   (*FN_UnredirectSubwindows)(Display *, Window);
 typedef Pixmap (*FN_NameWindowPixmap)(Display *, Window);
-typedef void   (*FN_SelectCursorInput)(Display *, Window, unsigned long);
 
 static FN_RedirectSubwindows   f_redirect_subwindows;
 static FN_UnredirectSubwindows f_unredirect_subwindows;
 static FN_NameWindowPixmap     f_name_window_pixmap;
-static FN_SelectCursorInput    f_select_cursor_input;
-
-typedef struct {
-    short x, y;
-    unsigned short width, height, xhot, yhot;
-    unsigned long cursor_serial;
-    unsigned long *pixels;
-} CursorImage;
-typedef CursorImage *(*FN_GetCursorImage)(Display *);
-static FN_GetCursorImage f_get_cursor_image;
-static Picture cursor_pic = None;
-static unsigned long cursor_serial;
-static bool cursor_serial_valid;
-static int cursor_event_base = -1;
-static int cursor_x, cursor_y;
-static unsigned short cursor_width, cursor_height, cursor_xhot, cursor_yhot;
-static bool cursor_position_valid;
 
 /* ------------------------------------------------------------------ */
 /* Toplevel bookkeeping (direct children of the root window)            */
@@ -99,8 +82,6 @@ static unsigned long long frame_interval_us = 16667;
 static bool refresh_rate_detected;
 static bool clip_picture_warned;
 static bool rounded_mask_warned;
-
-static void cursor_refresh_image(void);
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -497,15 +478,6 @@ int compositor_refresh_rate_hz(void)
 
 void compositor_handle_event(XEvent *e)
 {
-    if (e->type == MotionNotify) {
-        cursor_x = e->xmotion.x_root;
-        cursor_y = e->xmotion.y_root;
-        cursor_position_valid = true;
-    }
-    if (cursor_event_base >= 0 && e->type == cursor_event_base + 1) {
-        cursor_refresh_image();
-        return;
-    }
     if (!randr_available)
         return;
     if (e->type == randr_event_base + RRScreenChangeNotify) {
@@ -600,25 +572,6 @@ void compositor_init(bool force_off)
                         XRenderChangePicture(dpy, screen_pic, CPSubwindowMode, &pa);
                         g_composite = true;
                         pre_scan_existing();
-                        void *fixes = dlopen("libXfixes.so.3",
-                                             RTLD_LAZY | RTLD_GLOBAL);
-                        if (fixes && XQueryExtension(dpy, "XFIXES",
-                                                     &op, &evb, &errb)) {
-                            f_get_cursor_image =
-                                (FN_GetCursorImage)dlsym(fixes, "XFixesGetCursorImage");
-                            f_select_cursor_input =
-                                (FN_SelectCursorInput)dlsym(fixes,
-                                        "XFixesSelectCursorInput");
-                            if (f_get_cursor_image && f_select_cursor_input) {
-                                cursor_event_base = evb;
-                                f_select_cursor_input(dpy, root, 1UL);
-                                cursor_refresh_image();
-                            }
-                        }
-                        if (!f_get_cursor_image || !f_select_cursor_input)
-                            fprintf(stderr, GALAXY_NAME
-                                    ": XFixes cursor image unavailable; "
-                                      "software cursors may be hidden\n");
                     } else {
                         fprintf(stderr, GALAXY_NAME ": scene picture failed, "
                                         "falling back to server rendering\n");
@@ -659,8 +612,6 @@ void compositor_shutdown(void)
         return;
     if (root_pic)
         XRenderFreePicture(dpy, root_pic);
-    if (cursor_pic)
-        XRenderFreePicture(dpy, cursor_pic);
     if (screen_pic)
         XRenderFreePicture(dpy, screen_pic);
     if (scene_pm)
@@ -673,9 +624,7 @@ void compositor_shutdown(void)
         top_release_buffers(t);
         free(t);
     }
-    root_pic = screen_pic = cursor_pic = None;
-    cursor_event_base = -1;
-    cursor_position_valid = false;
+    root_pic = screen_pic = None;
     scene_pm = None;
     g_composite = false;
 }
@@ -1426,99 +1375,6 @@ static void draw_top(Top *t)
 }
 
 /*
- * cursor_picture_create() — upload an XFixes cursor image as an ARGB
- * picture so it can be drawn above the completed scene.
- */
-static Picture cursor_picture_create(const CursorImage *image)
-{
-    if (!g_argb_visual || !image->pixels || !image->width || !image->height)
-        return None;
-    size_t count = (size_t)image->width * image->height;
-    if (count > SIZE_MAX / sizeof(uint32_t))
-        return None;
-
-    uint32_t *pixels = xmalloc(count * sizeof *pixels);
-    for (size_t i = 0; i < count; i++)
-        pixels[i] = (uint32_t)image->pixels[i];
-
-    XImage *ximage = XCreateImage(dpy, g_argb_visual, 32, ZPixmap, 0,
-                                  (char *)pixels, image->width, image->height,
-                                  32, 0);
-    if (!ximage) {
-        free(pixels);
-        fprintf(stderr, GALAXY_NAME ": could not create cursor image\n");
-        return None;
-    }
-
-    Pixmap pm = XCreatePixmap(dpy, root, image->width, image->height, 32);
-    if (!pm) {
-        XDestroyImage(ximage);
-        fprintf(stderr, GALAXY_NAME ": could not allocate cursor pixmap\n");
-        return None;
-    }
-    GC gc = XCreateGC(dpy, pm, 0, nullptr);
-    if (!gc) {
-        XFreePixmap(dpy, pm);
-        XDestroyImage(ximage);
-        fprintf(stderr, GALAXY_NAME ": could not create cursor graphics context\n");
-        return None;
-    }
-    XPutImage(dpy, pm, gc, ximage, 0, 0, 0, 0,
-              image->width, image->height);
-    XFreeGC(dpy, gc);
-    XDestroyImage(ximage);
-
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    Picture pic = fmt ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
-    XFreePixmap(dpy, pm);
-    return pic;
-}
-
-static void cursor_refresh_image(void)
-{
-    if (!f_get_cursor_image)
-        return;
-    CursorImage *image = f_get_cursor_image(dpy);
-    if (!image)
-        return;
-
-    if (!cursor_serial_valid || cursor_serial != image->cursor_serial) {
-        Picture next = cursor_picture_create(image);
-        if (next) {
-            if (cursor_pic)
-                XRenderFreePicture(dpy, cursor_pic);
-            cursor_pic = next;
-            cursor_serial = image->cursor_serial;
-            cursor_serial_valid = true;
-        }
-    }
-    cursor_x = image->x;
-    cursor_y = image->y;
-    cursor_width = image->width;
-    cursor_height = image->height;
-    cursor_xhot = image->xhot;
-    cursor_yhot = image->yhot;
-    cursor_position_valid = true;
-    XFree(image);
-}
-
-/*
- * draw_cursor() — paint the current pointer image over the scene. The
- * cached XFixes image is refreshed when the cursor shape changes;
- * MotionNotify events keep its position current without a per-frame
- * server round trip.
- */
-static void draw_cursor(void)
-{
-    if (!cursor_pic || !cursor_position_valid ||
-            !cursor_width || !cursor_height)
-        return;
-    XRenderComposite(dpy, PictOpOver, cursor_pic, None, root_pic,
-                     0, 0, 0, 0, cursor_x - cursor_xhot,
-                     cursor_y - cursor_yhot, cursor_width, cursor_height);
-}
-
-/*
  * compositor_paint() — one full scene repaint (called from main.c at
  * the frame rate).
  *
@@ -1562,7 +1418,6 @@ void compositor_paint(double t)
     }
     XFree(children);
 
-    draw_cursor();
     XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
                      0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
 

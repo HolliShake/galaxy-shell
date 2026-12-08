@@ -552,16 +552,14 @@ void wm_manage(Window w)
 
     /* Listen for the client's own lifecycle (StructureNotify: unmap/
      * destroy), title/icon/hint changes (PropertyChange) and pointer
-     * entry (EnterWindow: focus follows the mouse).  ButtonPressMask
-     * is deliberately NOT selected: on some toplevels (observed with
-     * Tk) requesting it fails the whole ChangeWindowAttributes with
-     * BadAccess, leaving the WM with no mask at all — it would then
-     * never see the window's UnmapNotify/DestroyNotify and the dead
-     * client would leak in _NET_CLIENT_LIST forever.  All WM pointer
-     * interaction lives on the frame anyway; clicks inside the client
-     * belong to the application. */
+     * entry (EnterWindow: focus follows the mouse). Pointer motion is
+     * deliberately not selected on the client: the compositor uses the
+     * server cursor, drag grabs receive their own motion events, and
+     * forwarding every client movement into the WM would only add
+     * event-loop pressure over busy application surfaces. ButtonPressMask
+     * is also omitted for the same client-ownership reason. */
     XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask |
-                          EnterWindowMask | PointerMotionMask);
+                          EnterWindowMask);
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */

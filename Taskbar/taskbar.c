@@ -12,6 +12,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
 #include "../Icons/internal/icons.h"
+#include <ctype.h>
 
 /* Dock geometry constants (px). */
 #define TB_PAD           8
@@ -337,8 +338,32 @@ static void draw_button(Window w, Client *c, bool launcher,
     }
 
     if (!taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size)) {
-        icon_fallback_draw(w, ix + inset, iy + inset, inner_size,
-                           (unsigned)index, c->name);
+        GalaxyCairo icon_canvas;
+        if (galaxy_cairo_begin(&icon_canvas, w)) {
+            galaxy_cairo_fill_rounded(
+                icon_canvas.context, pal_icon_fallback((unsigned)index),
+                ix + inset, iy + inset, inner_size, inner_size,
+                inner_size / 4);
+            galaxy_cairo_stroke_rounded(
+                icon_canvas.context, rc8(0, 0, 0, 0x30),
+                ix + inset, iy + inset, inner_size, inner_size,
+                inner_size / 4, 1);
+            galaxy_cairo_end(&icon_canvas);
+        }
+        const char *name = c->name;
+        while (*name == ' ')
+            name++;
+        char initial[] = {
+            (char)toupper((unsigned char)(*name ? *name : '?')), '\0'
+        };
+        XftFont *font = font_get(FONT_LAUNCH_BOLD);
+        if (font) {
+            int tx = ix + inset +
+                     (inner_size - text_width(font, initial)) / 2;
+            int ty = iy + inset +
+                     (inner_size - font->height) / 2 + font->ascent;
+            draw_text(w, font, tx, ty, initial, pal(PAL_BG));
+        }
     }
 
 }
@@ -395,14 +420,16 @@ void taskbar_update(void)
     tb_home_y = sh - taskbar_height();
     tb_y = tb_home_y + (int)(tb_slide + 0.5);
     XMoveResizeWindow(dpy, w, tb_x, tb_y, (unsigned)tb_w, (unsigned)tb_h);
+    gdraw_resize(w, tb_w, tb_h);
     galaxy_cairo_resize(w, tb_w, tb_h);
 
-    win_fill(w, rc8(0, 0, 0, 0), 0, 0, tb_w, tb_h);
+    gdraw_fill(w, gcolor(0, 0, 0, 0), 0, 0, tb_w, tb_h);
     if (g_composite && g_have_argb) {
-        win_rounded(w, pal_alpha(PAL_PANEL, 0xe0), pal_alpha(PAL_FRAME, 0x90),
-                    0, 0, tb_w, tb_h, taskbar_corner_radius());
+        gdraw_round_rect(w, theme_color_alpha(PAL_PANEL, 0xe0),
+                         theme_color_alpha(PAL_FRAME, 0x90),
+                         0, 0, tb_w, tb_h, taskbar_corner_radius());
     } else {
-        win_fill(w, pal(PAL_PANEL), 0, 0, tb_w, tb_h);
+        gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, tb_w, tb_h);
     }
 
     s_btn_n = item_count;
@@ -416,7 +443,9 @@ void taskbar_update(void)
         x += cell + tb_gap;
     }
     taskbar_update_targets();
-    for (int i = 0; i < s_btn_n; i++)
+    draw_button(w, nullptr, true, s_btn[0].x, s_btn[0].w, tb_h, 0);
+    gdraw_flush(w);
+    for (int i = 1; i < s_btn_n; i++)
         draw_button(w, s_btn[i].c, s_btn[i].launcher,
                     s_btn[i].x, s_btn[i].w, tb_h, i);
 }

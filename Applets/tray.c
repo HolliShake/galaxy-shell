@@ -5,6 +5,7 @@
  * XEmbed icons into a compact, styled panel-side module.
  */
 #include "applets.h"
+#include "galaxy/cairo_draw.h"
 #include <ctype.h>
 #include <dirent.h>
 
@@ -43,6 +44,11 @@ static int s_pos_x;
 /* Window-local x where the SNI zone starts (after the XEmbed icons);
  * pointer events at or right of it belong to the SNI items. */
 static int s_xembed_end;
+
+/* Size of the host window's Cairo canvas.  The X window is resized
+ * whenever the module width changes; the canvas must follow, or the
+ * newly added strip is never painted and shows up as black. */
+static int s_cv_w, s_cv_h;
 
 /* Forward declarations — the SNI merge and the relayout hook below. */
 static void tray_relayout(void);
@@ -300,9 +306,20 @@ static void tray_layout(void)
         x = sw - width;
     if (x < 0)
         x = 0;
-    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
-                      (unsigned)panel_height());
     int H = panel_height();
+    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
+                      (unsigned)H);
+
+    /* Keep the Cairo canvas the same size as the window.  Without
+     * this the canvas stays at its old width when an icon docks, the
+     * new strip is never painted, and the ARGB window shows it black. */
+    if (width != s_cv_w || H != s_cv_h) {
+        gdraw_resize(s_traywin, width, H);
+        galaxy_cairo_resize(s_traywin, width, H);
+        s_cv_w = width;
+        s_cv_h = H;
+    }
+
     gdraw_fill(s_traywin,
                g_composite && g_have_argb
                    ? gcolor(0, 0, 0, 0) : theme_color(PAL_PANEL),
@@ -337,10 +354,10 @@ static void tray_layout(void)
         ? xembed - TRAY_PAD_RIGHT + TRAY_ICON_GAP
         : TRAY_PAD_LEFT;
 
+    gdraw_flush(s_traywin);
     if (sni_icons)
         sni_paint(s_traywin, s_xembed_end,
                   (panel_height() - TRAY_ICON_SIZE) / 2);
-    gdraw_flush(s_traywin);
 
     XMapWindow(dpy, s_traywin);
 }
@@ -480,6 +497,7 @@ void tray_init(void)
                                   CWEventMask | CWBackPixel |
                                   CWOverrideRedirect, &attrs);
     }
+    s_cv_w = s_cv_h = 0;                      /* canvas not sized yet */
 
     XSetSelectionOwner(dpy, s_selection, s_traywin, CurrentTime);
     XSync(dpy, False);
@@ -632,6 +650,7 @@ void tray_shutdown(void)
     s_traywin = None;
     s_icon_count = 0;
     s_selection_owned = false;
+    s_cv_w = s_cv_h = 0;
 }
 
 /*

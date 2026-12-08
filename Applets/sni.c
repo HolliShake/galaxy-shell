@@ -33,6 +33,7 @@
  * takes.
  */
 #include "applets.h"
+#include "galaxy/cairo_draw.h"
 #include <dbus/dbus.h>
 
 #define SNI_MAX_ITEMS       16
@@ -917,19 +918,45 @@ int sni_count(void)
  */
 int sni_paint(Window w, int x, int y)
 {
+    GalaxyCairo canvas;
+    bool drawing = galaxy_cairo_begin(&canvas, w);
     for (int i = 0; i < SNI_MAX_ITEMS; i++) {
         SniItem *item = &items[i];
         if (!item->alive || strcmp(item->status, "Passive") == 0)
             continue;
-        if (item->pixmap) {
-            gdraw_blit_surface(w, item->pixmap, x, y, SNI_ICON_SIZE);
-        } else {
+        if (drawing && item->pixmap) {
+            int iw = cairo_image_surface_get_width(item->pixmap);
+            int ih = cairo_image_surface_get_height(item->pixmap);
+            if (iw > 0 && ih > 0) {
+                double fit = (double)SNI_ICON_SIZE / (iw > ih ? iw : ih);
+                cairo_save(canvas.context);
+                cairo_set_operator(canvas.context, CAIRO_OPERATOR_OVER);
+                cairo_translate(canvas.context,
+                                 x + (SNI_ICON_SIZE - iw * fit) / 2,
+                                 y + (SNI_ICON_SIZE - ih * fit) / 2);
+                cairo_scale(canvas.context, fit, fit);
+                cairo_set_source_surface(canvas.context, item->pixmap, 0, 0);
+                cairo_paint(canvas.context);
+                cairo_restore(canvas.context);
+            }
+        } else if (drawing) {
             /* no pixmap (yet): a quiet placeholder dot keeps the slot */
-            gdraw_diamond(w, x + SNI_ICON_SIZE / 2, y + SNI_ICON_SIZE / 2,
-                          3, theme_color(PAL_TEXT_DIM));
+            double cx = x + SNI_ICON_SIZE / 2.0;
+            double cy = y + SNI_ICON_SIZE / 2.0;
+            cairo_save(canvas.context);
+            cairo_move_to(canvas.context, cx, cy - 3);
+            cairo_line_to(canvas.context, cx + 3, cy);
+            cairo_line_to(canvas.context, cx, cy + 3);
+            cairo_line_to(canvas.context, cx - 3, cy);
+            cairo_close_path(canvas.context);
+            galaxy_cairo_source(canvas.context, pal(PAL_TEXT_DIM));
+            cairo_fill(canvas.context);
+            cairo_restore(canvas.context);
         }
         x += SNI_ICON_SIZE;
     }
+    if (drawing)
+        galaxy_cairo_end(&canvas);
     return x;
 }
 
