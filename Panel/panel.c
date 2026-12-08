@@ -112,6 +112,9 @@ void panel_region_begin(Window w)
             s_regions[kept++] = s_regions[i];
     s_region_count = kept;
     g_region_window = w;
+    if (w == g_panel_win)
+        for (int i = 0; i < g_panel_applet_count; i++)
+            s_rect_x0[i] = s_rect_x1[i] = 0;
 }
 
 /*
@@ -139,17 +142,17 @@ void panel_region_add(int x, int wd, int action)
                                       .button = Button1 };
     }
     int H = panel_height();
-    s_regions[idx].x = x - 6;                  /* a little slop either  */
+    s_regions[idx].x = x - 3;                  /* fit inside 6+ px gaps */
     s_regions[idx].y = 0;
-    s_regions[idx].w = wd + 12;
+    s_regions[idx].w = wd + 6;
     s_regions[idx].h = H;
 
     if (applet >= 0 && applet < MAX_APPLETS) {
         if (s_rect_x0[applet] >= s_rect_x1[applet] ||
-                x < s_rect_x0[applet])
-            s_rect_x0[applet] = x - 6;
-        if (x + wd + 6 > s_rect_x1[applet])
-            s_rect_x1[applet] = x + wd + 6;
+                x - 2 < s_rect_x0[applet])
+            s_rect_x0[applet] = x - 2;
+        if (x + wd + 2 > s_rect_x1[applet])
+            s_rect_x1[applet] = x + wd + 2;
     }
 }
 

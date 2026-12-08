@@ -24,7 +24,7 @@ int applet_logo_draw(Window w, int x)
     int y = (H - size) / 2;
     icon_launcher_draw(w, x, y, size, size / 4);
 
-    panel_region_add(x - 4, size + 8, 0);    /* a little slop either side */
+    panel_region_add(x, size, 0);
     return x + size;
 }
 
