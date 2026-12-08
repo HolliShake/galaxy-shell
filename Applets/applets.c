@@ -13,7 +13,7 @@
  *   right   sysmon    CPU/RAM readout          (status modules)
  *           audio     volume glyph + percent, wheel-adjustable
  *           battery   battery capsule + percent
- *           tray      XEmbed system-tray icons (includes nm-applet)
+ *           tray      XEmbed system-tray icons (nm-applet, pasystray)
  *           clock     weekday + time, rightmost
  *
  * Order inside a segment is the on-screen order.  When the right

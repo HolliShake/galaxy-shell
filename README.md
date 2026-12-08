@@ -136,14 +136,14 @@ factory values.
   Settings) instead of snapping. Status applets:
   **sysmon** (CPU/RAM from /proc, click for details),
   **audio** (volume across PulseAudio, PipeWire and plain ALSA — auto-detected
-  between `pactl` and `amixer`; the speaker toggles mute, the mixer button
-  opens `pavucontrol`, the wheel steps volume; queried asynchronously so
-  a slow helper can never stall a frame),
+  between `pactl` and `amixer`; the speaker toggles mute, `pasystray` provides
+  the graphical mixer from its tray icon, and the wheel steps volume; queried
+  asynchronously so a slow helper can never stall a frame),
   **battery** (capacity capsule from sysfs, click for the estimate) —
   plus the XEmbed system tray (GalaxyShell starts NetworkManager's
-  `nm-applet` when installed, exposing its normal connection menu; when
-  another display already has an instance, it isolates the new instance's
-  session bus so it can dock here) and
+  `nm-applet` and `pasystray` when installed, exposing their native network
+  and audio menus; when another display already has an instance, GalaxyShell
+  isolates the new instance's session bus so it can dock here) and
   the clock/date popup (12/24 h).
 - **Settings GUI**: a table-driven window over the whole live config —
   toggles, steppers and choice chips, applied the instant they change,

@@ -12,11 +12,12 @@
  * Queries run through Common/syspoll.c — an async child whose stdout
  * is watched by the main select() loop — so a missing or slow helper
  * never blocks an animation frame. Changes (speaker click = mute,
- * mixer button = pavucontrol, wheel = volume) are fire-and-forget
+ * wheel = volume) are fire-and-forget
  * spawns followed by a requery a quarter second later.
  *
- * The speaker and mixer controls are drawn geometrically, so they do
- * not depend on font glyph coverage.
+ * The speaker control is drawn geometrically, so it does not depend
+ * on font glyph coverage. Pasystray supplies the graphical mixer from
+ * its native icon in the XEmbed tray.
  * [applets] audio = false hides the applet; [audio] step sets the
  * wheel step size (1..20, default 5).
  */
@@ -38,8 +39,6 @@ static Audio audio;
 
 /* Hit rectangle in panel-local x; refreshed by every draw. */
 static int s_hit_x, s_hit_w;
-static int s_mixer_start;
-static bool s_mixer_hit;
 
 /*
  * on_path() — is <name> executable in any directory of $PATH?  The
@@ -217,20 +216,9 @@ static void draw_glyph(Window w, int x, int y, bool muted)
 }
 
 /*
- * measure() — build the percent label and reserve the width for the
- * speaker, value and dedicated mixer button.
+ * measure() — build the percent label and reserve the speaker/value
+ * group width.
  */
-static void draw_mixer_glyph(Window w, int x, int y)
-{
-    static const int knob_y[3] = { 2, 8, 5 };
-    for (int i = 0; i < 3; i++) {
-        int sx = x + i * 4;
-        win_fill(w, pal(PAL_TEXT_DIM), sx + 1, y, 1, 14);
-        win_rounded(w, pal(PAL_PRIMARY), rc8(0, 0, 0, 0),
-                    sx, y + knob_y[i], 3, 3, 1);
-    }
-}
-
 static int measure(char *pct, size_t n)
 {
     query();
@@ -240,7 +228,7 @@ static int measure(char *pct, size_t n)
         snprintf(pct, n, "muted");
     else
         snprintf(pct, n, "%d%%", audio.volume);
-    return 64 + text_width(font_get(FONT_CLOCK), pct);
+    return 40 + text_width(font_get(FONT_CLOCK), pct);
 }
 
 int applet_audio_width(void)
@@ -271,47 +259,28 @@ int applet_audio_draw(Window w, int x)
     XftFont *f = font_get(FONT_CLOCK);
     int H = panel_height();
     int y = (H - 13) / 2;
-    int pct_w = text_width(f, pct);
-
     win_panel_module(w, x, (H - 24) / 2, width, 24,
                      audio.muted ? PAL_DANGER : PAL_AQUA);
     draw_glyph(w, x + 10, y, audio.muted);
     draw_text(w, f, x + 30, H / 2 + 4, pct,
               audio.muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT));
-    int mixer_x = x + 42 + pct_w;
-    win_fill(w, pal_alpha(PAL_FRAME, 0x90),
-             x + 39 + pct_w, (H - 12) / 2, 1, 12);
-    win_rounded(w, pal_alpha(PAL_PANEL, 0xc0), pal_alpha(PAL_FRAME, 0x90),
-                mixer_x, (H - 18) / 2, 18, 18, 4);
-    draw_mixer_glyph(w, mixer_x + 4, (H - 14) / 2);
 
     s_hit_x = x - 6;
     s_hit_w = width + 12;
-    s_mixer_start = mixer_x;
     return x + width;
 }
 
 bool applet_audio_hit(int px)
 {
-    s_mixer_hit = px >= s_mixer_start &&
-                  px < s_hit_x + s_hit_w;
     return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 /*
- * applet_audio_click() — open the graphical mixer from its button, or
- * toggle mute from the speaker/value area.
+ * applet_audio_click() — toggle mute; pasystray's native tray icon
+ * opens the graphical audio controls.
  */
 void applet_audio_click(void)
 {
-    if (s_mixer_hit) {
-        if (on_path("pavucontrol"))
-            spawn("pavucontrol");
-        else
-            osd_message("Volume mixer",
-                        "Install pavucontrol to open the graphical mixer");
-        return;
-    }
     int backend = probe_backend();
     if (backend == AUDIO_BACKEND_NONE || audio.volume < 0)
         return;

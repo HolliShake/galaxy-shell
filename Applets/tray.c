@@ -78,7 +78,7 @@ static bool process_uses_display(const char *pid)
     return display[0] && current && same_display(display, current);
 }
 
-static bool nm_applet_running(bool *other_display)
+static bool tray_applet_running(const char *name, bool *other_display)
 {
     *other_display = false;
     DIR *proc = opendir("/proc");
@@ -96,12 +96,12 @@ static bool nm_applet_running(bool *other_display)
         FILE *f = fopen(path, "r");
         if (!f)
             continue;
-        char name[64] = "";
-        bool found = fgets(name, sizeof name, f) != nullptr;
+        char process_name[64] = "";
+        bool found = fgets(process_name, sizeof process_name, f) != nullptr;
         fclose(f);
         if (found) {
-            name[strcspn(name, "\n")] = '\0';
-            if (strcmp(name, "nm-applet") == 0) {
+            process_name[strcspn(process_name, "\n")] = '\0';
+            if (strcmp(process_name, name) == 0) {
                 if (process_uses_display(entry->d_name)) {
                     closedir(proc);
                     return true;
@@ -151,28 +151,31 @@ static bool executable_in_path(const char *name)
     return found;
 }
 
-static void tray_start_nm_applet(void)
+static void tray_start_applet(const char *name, const char *role)
 {
     bool other_display;
-    if (nm_applet_running(&other_display)) {
+    if (tray_applet_running(name, &other_display)) {
         tray_announce_manager();
         XFlush(dpy);
         return;
     }
-    if (!executable_in_path("nm-applet")) {
+    if (!executable_in_path(name)) {
         fprintf(stderr, GALAXY_NAME
-                ": nm-applet is not installed; network tray controls are unavailable\n");
+                ": %s is not installed; %s tray controls are unavailable\n",
+                name, role);
         return;
     }
     if (other_display && executable_in_path("dbus-run-session")) {
-        spawn("dbus-run-session -- nm-applet");
+        char command[128];
+        snprintf(command, sizeof command, "dbus-run-session -- %s", name);
+        spawn(command);
         return;
     }
     if (other_display)
         fprintf(stderr, GALAXY_NAME
-                ": nm-applet is active on another display, but dbus-run-session "
-                "is unavailable; a second instance may not start\n");
-    spawn("nm-applet");
+                ": %s is active on another display, but dbus-run-session "
+                "is unavailable; a second instance may not start\n", name);
+    spawn(name);
 }
 
 static TrayIcon *tray_find_icon(Window w)
@@ -432,7 +435,8 @@ void tray_init(void)
     tray_announce_manager();
     tray_layout();
     XFlush(dpy);                              /* publish manager before app launch */
-    tray_start_nm_applet();
+    tray_start_applet("nm-applet", "network");
+    tray_start_applet("pasystray", "audio");
 }
 
 /*
