@@ -484,6 +484,8 @@ void compositor_track_unmap(Window w);
 void compositor_track_destroy(Window w);
 void compositor_track_geometry(Window w, int width, int height);
 void compositor_track_configure(Window w, int x, int y, int width, int height);
+void compositor_begin_move_snapshot(Window w);
+void compositor_end_move_snapshot(Window w);
 void compositor_set_alpha(Window w, double target, bool animate);
 /* Per-window opacity from _NET_WM_WINDOW_OPACITY (0..1), multiplied
  * into the compositor's fade animation at paint time. */

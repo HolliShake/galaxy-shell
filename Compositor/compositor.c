@@ -48,6 +48,8 @@ typedef struct Top {
     Window   w;
     Pixmap   pm;            /* named window pixmap (aliases live buffer) */
     Picture  pic;           /* picture wrapping pm                        */
+    Pixmap   move_pm;       /* stable snapshot while a frame is moved     */
+    Picture  move_pic;
     Picture  clip_pic;      /* scene destination with this window's clip  */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
@@ -121,6 +123,10 @@ static Top *top_get(Window w)
  */
 static void top_release_buffers(Top *t)
 {
+    if (t->move_pic)
+        XRenderFreePicture(dpy, t->move_pic);
+    if (t->move_pm)
+        XFreePixmap(dpy, t->move_pm);
     if (t->pic)
         XRenderFreePicture(dpy, t->pic);
     if (t->clip_pic)
@@ -141,6 +147,8 @@ static void top_release_buffers(Top *t)
         XFreePixmap(dpy, t->shadow_pm);
     t->pic = t->clip_pic = t->fade_pic = t->rounded_mask_pic = None;
     t->pm = t->fade_pm = None;
+    t->move_pic = None;
+    t->move_pm = None;
     t->rounded_mask_pm = None;
     t->rounded_mask_w = t->rounded_mask_h = t->rounded_mask_radius = 0;
     t->shadow_pic = None;
@@ -759,6 +767,41 @@ void compositor_track_configure(Window w, int x, int y, int width, int height)
     compositor_track_geometry(w, width, height);
 }
 
+void compositor_begin_move_snapshot(Window w)
+{
+    Top *t = top_find(w);
+    if (!t || !t->pic || t->move_pic || t->wd < 1 || t->ht < 1)
+        return;
+    XRenderPictFormat *fmt =
+        XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    if (!fmt)
+        return;
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)t->wd, (unsigned)t->ht, 32);
+    Picture pic = pm ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
+    if (!pic) {
+        if (pm)
+            XFreePixmap(dpy, pm);
+        return;
+    }
+    XRenderComposite(dpy, PictOpSrc, t->pic, None, pic, 0, 0, 0, 0,
+                     0, 0, (unsigned)t->wd, (unsigned)t->ht);
+    t->move_pm = pm;
+    t->move_pic = pic;
+}
+
+void compositor_end_move_snapshot(Window w)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    if (t->move_pic)
+        XRenderFreePicture(dpy, t->move_pic);
+    if (t->move_pm)
+        XFreePixmap(dpy, t->move_pm);
+    t->move_pic = None;
+    t->move_pm = None;
+}
+
 /*
  * compositor_set_alpha() — set a toplevel's fade target (OSD fade-
  * outs, bubble re-shows).  animate=true lets draw_top() glide toward
@@ -1238,6 +1281,7 @@ static void draw_top(Top *t)
             return;
         }
     }
+    Picture source = t->move_pic ? t->move_pic : t->pic;
 
     /* advance the fade curve and the pop-in scale together */
     t->alpha += (t->target - t->alpha) * fade_step;
@@ -1317,7 +1361,7 @@ static void draw_top(Top *t)
     double eff = t->alpha * t->opacity;      /* fade x _NET_WM_OPACITY */
     if (eff >= 0.999 && t->pop >= 0.999) {
         /* Rounded alpha coverage preserves smooth antialiased corners. */
-        XRenderComposite(dpy, PictOpOver, t->pic, rounded_mask, destination,
+        XRenderComposite(dpy, PictOpOver, source, rounded_mask, destination,
                          0, 0, 0, 0, x, y, w, h);
     } else if (eff > 0.01) {
         /* fading in (or still popping in): draw through the alpha-mask
@@ -1360,16 +1404,16 @@ static void draw_top(Top *t)
                 XTransform pop_scale = identity;
                 pop_scale.matrix[0][0] = XDoubleToFixed((double)w / dw);
                 pop_scale.matrix[1][1] = XDoubleToFixed((double)h / dh);
-                XRenderSetPictureFilter(dpy, t->pic, FilterBest, nullptr, 0);
-                XRenderSetPictureTransform(dpy, t->pic, &pop_scale);
-                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                XRenderSetPictureFilter(dpy, source, FilterBest, nullptr, 0);
+                XRenderSetPictureTransform(dpy, source, &pop_scale);
+                XRenderComposite(dpy, PictOpOver, source, t->fade_pic,
                                  destination, 0, 0, 0, 0, dx, dy,
                                  (unsigned)dw, (unsigned)dh);
-                XRenderSetPictureTransform(dpy, t->pic, &identity);
-                XRenderSetPictureFilter(dpy, t->pic, FilterNearest,
+                XRenderSetPictureTransform(dpy, source, &identity);
+                XRenderSetPictureFilter(dpy, source, FilterNearest,
                                         nullptr, 0);
             } else {
-                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                XRenderComposite(dpy, PictOpOver, source, t->fade_pic,
                                  destination, 0, 0, 0, 0, x, y,
                                  (unsigned)w, (unsigned)h);
             }
