@@ -22,6 +22,7 @@
  *   galaxy-test --click-at X Y       click whichever small shell window
  *                                    contains the screen point (e.g. a
  *                                    tray icon), smallest window wins
+ *   galaxy-test --resize-active DX DY drag the active frame's lower-right edge
  *   galaxy-test --state         print _NET client list / desktop state
  */
 #define _POSIX_C_SOURCE 200809L
@@ -270,6 +271,86 @@ int main(int argc, char **argv)
         Window child;
         XTranslateCoordinates(d, frame, root, 0, 0, &rx, &ry, &child);
         printf("%d %d %d %d\n", rx, ry, wa.width, wa.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --resize-active DX DY — press the lower-right resize border on
+     * the active frame, drag by (DX, DY), and release.  This verifies
+     * the real border hit area rather than Super+drag convenience.
+     */
+    if (argc >= 4 && strcmp(argv[1], "--resize-active") == 0) {
+        int dx = atoi(argv[2]), dy = atoi(argv[3]);
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            fprintf(stderr, "galaxy-test: no active window\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        Window root_ret, parent = None, *kids = nullptr;
+        unsigned nkids = 0;
+        if (!XQueryTree(d, client, &root_ret, &parent, &kids, &nkids) ||
+                !parent || parent == root_ret) {
+            if (kids)
+                XFree(kids);
+            fprintf(stderr, "galaxy-test: active client has no frame\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        if (kids)
+            XFree(kids);
+
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, parent, &wa)) {
+            fprintf(stderr, "galaxy-test: active frame vanished\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        int fx = 0, fy = 0;
+        Window child;
+        XTranslateCoordinates(d, parent, root, 0, 0, &fx, &fy, &child);
+        int lx = wa.width - 4, ly = wa.height - 4;
+
+        XButtonEvent press = {
+            .type = ButtonPress, .display = d, .window = parent,
+            .root = root, .subwindow = None, .time = CurrentTime,
+            .x = lx, .y = ly, .x_root = fx + lx, .y_root = fy + ly,
+            .same_screen = True, .button = Button1
+        };
+        XSendEvent(d, parent, False, ButtonPressMask, (XEvent *)&press);
+        XSync(d, False);
+        usleep(50000);
+
+        XMotionEvent motion = {
+            .type = MotionNotify, .display = d, .window = root,
+            .root = root, .subwindow = parent, .time = CurrentTime,
+            .x = fx + lx + dx, .y = fy + ly + dy,
+            .x_root = fx + lx + dx, .y_root = fy + ly + dy,
+            .same_screen = True, .state = Button1Mask, .is_hint = NotifyNormal
+        };
+        XSendEvent(d, root, False, PointerMotionMask, (XEvent *)&motion);
+        XSync(d, False);
+        usleep(50000);
+
+        XButtonEvent release = press;
+        release.type = ButtonRelease;
+        release.window = root;
+        release.x = motion.x;
+        release.y = motion.y;
+        release.x_root = motion.x_root;
+        release.y_root = motion.y_root;
+        release.state = Button1Mask;
+        XSendEvent(d, root, False, ButtonReleaseMask, (XEvent *)&release);
+        XSync(d, False);
         XCloseDisplay(d);
         return 0;
     }

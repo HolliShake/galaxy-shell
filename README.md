@@ -51,6 +51,11 @@ make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy
 make install    # optional: /usr/local layout with xsessions + applications entries
 ```
 
+`make install` also installs the bundled Gruvbox cursor themes. GalaxyShell
+selects **Gruvbox-Charcoal** for the session and passes that choice on to
+applications launched from it. After cloning, initialize the cursor
+submodule with `git submodule update --init`.
+
 ## Run
 
 ```sh

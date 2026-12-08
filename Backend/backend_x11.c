@@ -32,15 +32,55 @@
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
 
+#ifndef GALAXY_DATA_DIR
+#define GALAXY_DATA_DIR "/usr/local/share"
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Connection                                                          */
 /* ------------------------------------------------------------------ */
+
+static struct {
+    void *lib;
+    Cursor (*load_cursor)(Display *, const char *);
+} xcursor;
+
+static void x11_cursor_theme_init(void)
+{
+    /* GalaxyShell owns the session, so applications launched from it
+     * should inherit the same cursor selection. */
+    setenv("XCURSOR_THEME", "Gruvbox-Charcoal", 1);
+    if (!getenv("XCURSOR_PATH")) {
+        const char *path = GALAXY_DATA_DIR
+                           "/icons:/usr/share/icons:"
+                           "/usr/local/share/icons:/usr/X11R6/lib/X11/icons";
+        setenv("XCURSOR_PATH", path, 0);
+    }
+}
+
+Cursor galaxy_cursor(const char *name, unsigned fallback_shape)
+{
+    if (!xcursor.lib) {
+        xcursor.lib = dlopen("libXcursor.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (xcursor.lib)
+            xcursor.load_cursor =
+                (Cursor (*)(Display *, const char *))
+                dlsym(xcursor.lib, "XcursorLibraryLoadCursor");
+    }
+    Cursor cursor = xcursor.load_cursor
+        ? xcursor.load_cursor(dpy, name)
+        : None;
+    return cursor != None
+        ? cursor
+        : XCreateFontCursor(dpy, fallback_shape);
+}
 
 static bool x11_connect(void)
 {
     dpy = XOpenDisplay(nullptr);
     if (!dpy)
         return false;
+    x11_cursor_theme_init();
     nscreen = DefaultScreen(dpy);
     root = RootWindow(dpy, nscreen);
     sw = DisplayWidth(dpy, nscreen);
@@ -61,6 +101,11 @@ static void x11_disconnect(void)
     if (dpy)
         XCloseDisplay(dpy);
     dpy = nullptr;
+    if (xcursor.lib) {
+        dlclose(xcursor.lib);
+        xcursor.lib = nullptr;
+        xcursor.load_cursor = nullptr;
+    }
 }
 
 static int x11_fd(void)

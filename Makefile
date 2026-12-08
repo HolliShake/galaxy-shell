@@ -10,6 +10,8 @@ CC        ?= gcc                 # any C23-capable compiler works
 
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
+PREFIX    ?= /usr/local
+DATADIR   ?= $(PREFIX)/share
 
 # xrandr and dbus-1 come from pkg-config when the -dev packages are
 # installed; otherwise the Makefile falls back to the self-contained
@@ -24,7 +26,8 @@ else
 INCLUDES  := $(shell pkg-config --cflags $(BASE_PKGS)) -Ivendor
 LIBS      := $(shell pkg-config --libs $(BASE_PKGS)) -Lvendor/lib -lXrandr -ldbus-1 -lfontconfig -lm -ldl
 endif
-CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES)
+CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES) \
+             -DGALAXY_DATA_DIR='"$(DATADIR)"'
 
 # One source file per shell module; Applets/ holds the individual panel
 # applets that Applets/applets.c registers for Panel/panel.c to lay out.
@@ -155,13 +158,11 @@ test: galaxy tools
 	dbus-run-session -- ./tests/smoke.sh
 
 # --- Install (freedesktop.org layout) -----------------------------------
-# PREFIX default /usr/local; DESTDIR is honored for packaging.
+# DESTDIR is honored for packaging.
 # Installs the shell binary, the tools, the X session entry, the
 # Settings launcher entry (freedesktop.org Desktop Entry Specification)
 # and the annotated example config into the XDG locations.
-PREFIX  ?= /usr/local
 DESTDIR ?=
-DATADIR ?= $(PREFIX)/share
 CONFDIR ?= /etc/xdg
 
 install: all
@@ -177,6 +178,11 @@ install: all
 	install -m 644 data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
 	install -d $(DESTDIR)$(CONFDIR)/galaxyshell
 	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
+	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
+		{ echo "cursor submodule missing; run: git submodule update --init" >&2; exit 1; }
+	install -d $(DESTDIR)$(DATADIR)/icons
+	cp -a Icons/gruvbox-cursors/Gruvbox-Charcoal \
+		Icons/gruvbox-cursors/Gruvbox-Cream $(DESTDIR)$(DATADIR)/icons/
 
 # Remove build outputs and test artifacts.
 clean:

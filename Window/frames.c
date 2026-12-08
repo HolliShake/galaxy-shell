@@ -38,6 +38,41 @@ static struct {
     int     ox, oy, ow, oh;     /* geometry at grab start                */
 } drag;
 
+static Cursor cursor_shape(int shape)
+{
+    enum {
+        CURSOR_LEFT_PTR, CURSOR_FLEUR, CURSOR_TOP_LEFT, CURSOR_TOP_RIGHT,
+        CURSOR_BOTTOM_LEFT, CURSOR_BOTTOM_RIGHT, CURSOR_TOP, CURSOR_BOTTOM,
+        CURSOR_LEFT, CURSOR_RIGHT, CURSOR_COUNT
+    };
+    static const int shapes[CURSOR_COUNT] = {
+        XC_left_ptr, XC_fleur, XC_top_left_corner, XC_top_right_corner,
+        XC_bottom_left_corner, XC_bottom_right_corner, XC_top_side,
+        XC_bottom_side, XC_left_side, XC_right_side
+    };
+    static const char *names[CURSOR_COUNT] = {
+        "left_ptr", "fleur", "top_left_corner", "top_right_corner",
+        "bottom_left_corner", "bottom_right_corner", "top_side",
+        "bottom_side", "left_side", "right_side"
+    };
+    static Cursor cursors[CURSOR_COUNT];
+
+    int index = -1;
+    for (int i = 0; i < CURSOR_COUNT; i++) {
+        if (shapes[i] == shape) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0)
+        return None;
+    if (cursors[index] == None)
+        cursors[index] = galaxy_cursor(names[index], (unsigned)shape);
+    return cursors[index];
+}
+
+static Cursor cursor_for(int edge);
+
 /*
  * frame_dragging() — is a pointer drag in progress?  The WM suppresses
  * focus-follows-pointer and forces continuous repaints while true.
@@ -201,8 +236,9 @@ void frame_create(Client *c, XWindowAttributes *wa)
 
     XSetWindowAttributes attrs;
     attrs.override_redirect = False;          /* a normal toplevel      */
-    attrs.event_mask = ExposureMask | ButtonPressMask | StructureNotifyMask |
-                       EnterWindowMask | LeaveWindowMask | PointerMotionMask;
+    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
+                       StructureNotifyMask | EnterWindowMask |
+                       LeaveWindowMask | PointerMotionMask;
     attrs.background_pixmap = None;      /* we paint every pixel ourselves */
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
@@ -304,13 +340,17 @@ void frame_sync_client(Client *c)
  * keeps callers free to call it defensively.  The client window is
  * re-synced into the resized frame.
  */
-void frame_set_geometry(Client *c, int x, int y, int w, int h)
+static void frame_constrain_size(Client *c, int *width, int *height)
 {
     /* honor ICCCM size hints */
+    int w = *width;
+    int h = *height;
     w = (w < c->min_w + c->decw) ? c->min_w + c->decw : w;
     h = (h < c->min_h + c->dech) ? c->min_h + c->dech : h;
-    if (c->max_w) w = (w > c->max_w + c->decw) ? c->max_w + c->decw : w;
-    if (c->max_h) h = (h > c->max_h + c->dech) ? c->max_h + c->dech : h;
+    if (c->max_w && w > c->max_w + c->decw)
+        w = c->max_w + c->decw;
+    if (c->max_h && h > c->max_h + c->dech)
+        h = c->max_h + c->dech;
     if ((c->hint_flags & PResizeInc) && (c->inc_w > 1 || c->inc_h > 1)) {
         /* snap the interior to base + n*increment */
         if (c->inc_w > 1) {
@@ -324,6 +364,13 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
             h = c->dech + c->base_h + (interior / c->inc_h) * c->inc_h;
         }
     }
+    *width = w;
+    *height = h;
+}
+
+void frame_set_geometry(Client *c, int x, int y, int w, int h)
+{
+    frame_constrain_size(c, &w, &h);
     if (!c->fullscreen) {                     /* fullscreen: no clamps */
         if (y < 0) y = 0;
         if (y < panel_height() && h < sh - panel_height()) y = panel_height();
@@ -487,8 +534,22 @@ void frame_draw(Client *c)
  */
 void frame_pointer_hover(Client *c, int x, int y)
 {
-    if (!c || c->fullscreen || c->dock)
+    if (!c)
         return;
+    if (c->fullscreen || c->maximized || c->dock) {
+        XDefineCursor(dpy, c->frame, cursor_shape(XC_left_ptr));
+        return;
+    }
+
+    int edge = 0;
+    if (x >= 0 && y >= 0) {
+        if (x < GALAXY_RESIZE_EDGE)          edge |= EDGE_L;
+        else if (x >= c->w - GALAXY_RESIZE_EDGE) edge |= EDGE_R;
+        if (y >= c->h - GALAXY_RESIZE_EDGE) edge |= EDGE_B;
+        else if (y < GALAXY_RESIZE_EDGE && edge) edge |= EDGE_T;
+    }
+    XDefineCursor(dpy, c->frame, cursor_for(edge));
+
     int hovered = -1;
     int cy = GALAXY_TITLE_H / 2;
     const int centers[] = {
@@ -528,7 +589,8 @@ static Cursor cursor_for(int edge)
     else if (edge == EDGE_B)                 shape = XC_bottom_side;
     else if (edge == EDGE_L)                 shape = XC_left_side;
     else if (edge == EDGE_R)                 shape = XC_right_side;
-    return XCreateFontCursor(dpy, shape);
+    else if (edge == 0)                      shape = XC_left_ptr;
+    return cursor_shape(shape);
 }
 
 /*
@@ -543,7 +605,7 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
                               ButtonPressMask | ButtonReleaseMask |
                               PointerMotionMask,
                               GrabModeAsync, GrabModeAsync, None,
-                              mode == DRAG_MOVE ? XCreateFontCursor(dpy, XC_fleur)
+                              mode == DRAG_MOVE ? cursor_shape(XC_fleur)
                                                 : cursor_for(edge),
                               CurrentTime);
     if (status != GrabSuccess) {
@@ -655,7 +717,7 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root)
 {
     wm_focus(c);
-    if (c->fullscreen)
+    if (c->fullscreen || c->maximized)
         return;                                /* pinned: no drags */
     if (ws_tiling[c->ws] && !c->floating && !c->transient && !c->dock) {
         c->floating = true;
@@ -701,11 +763,12 @@ void frame_pointer_motion(XMotionEvent *m)
     if (drag.edge & EDGE_R) { nw = drag.ow + dx; }
     if (drag.edge & EDGE_T) { ny = drag.oy + dy; nh = drag.oh - dy; }
     if (drag.edge & EDGE_B) { nh = drag.oh + dy; }
-    if (nw < c->min_w + c->decw) nw = c->min_w + c->decw;   /* size floor */
-    if (nh < c->min_h + c->dech) nh = c->min_h + c->dech;
-    c->x = nx; c->y = ny; c->w = nw; c->h = nh;
-    XMoveResizeWindow(dpy, c->frame, nx, ny, (unsigned)nw, (unsigned)nh);
-    frame_sync_client(c);
+    frame_constrain_size(c, &nw, &nh);
+    if (drag.edge & EDGE_L)
+        nx = drag.ox + drag.ow - nw;       /* keep the opposite edge fixed */
+    if (drag.edge & EDGE_T)
+        ny = drag.oy + drag.oh - nh;
+    frame_set_geometry(c, nx, ny, nw, nh);
 }
 
 /*

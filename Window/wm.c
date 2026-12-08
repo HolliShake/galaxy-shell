@@ -408,6 +408,12 @@ void wm_init(void)
     }
     s_wm_taken = 1;
 
+    /* A bare X session inherits no useful root cursor from a display
+     * manager.  Install one explicitly before any shell surfaces map. */
+    Cursor pointer = galaxy_cursor("left_ptr", XC_left_ptr);
+    if (pointer != None)
+        XDefineCursor(dpy, root, pointer);
+
     /* keyboard shortcuts: the [keys] table (config overrides on the
      * built-in defaults), grabbed through the backend's lock-tolerant
      * grab — a passive grab matches the modifier mask exactly, so a

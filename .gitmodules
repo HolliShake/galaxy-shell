@@ -1,0 +1,3 @@
+[submodule "Icons/gruvbox-cursors"]
+	path = Icons/gruvbox-cursors
+	url = https://github.com/HolliShake/gruvbox-cursors.git

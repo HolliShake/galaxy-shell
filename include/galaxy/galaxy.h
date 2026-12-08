@@ -77,7 +77,7 @@ typedef struct _cairo_surface cairo_surface_t;
 /* The panel's height is configured ([panel] height, 28..56) and read
  * through panel_height() (Common/theme.c) — no fixed constant. */
 #define GALAXY_TITLE_H    30        /* frame title-bar height                 */
-#define GALAXY_BORDER     1         /* frame side/bottom border width          */
+#define GALAXY_BORDER     8         /* frame resize hit area / border width     */
 #define GALAXY_GAP        8         /* tiling gap                             */
 #define GALAXY_RESIZE_EDGE 8        /* pointer proximity for resize grabbing  */
 
@@ -407,6 +407,10 @@ void wm_restack_panel(void);
  * handler and unmanaged here, outside the error dispatch. */
 void wm_report_dead_window(Window w);   /* error handler -> queue */
 void wm_flush_dead_windows(void);       /* main loop -> unmanage */
+
+/* Load an Xcursor theme cursor, falling back to the core font cursor
+ * when the runtime libXcursor is unavailable. */
+Cursor galaxy_cursor(const char *name, unsigned fallback_shape);
 
 /* Frame decoration and pointer operations (frames.c)                    */
 void frame_create(Client *c, XWindowAttributes *wa);

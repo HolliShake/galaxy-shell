@@ -484,6 +484,21 @@ if [ -n "$GEO" ]; then
     else
         fail "snap quarter:    FAILED (${QUARTER}, expected ~632x346)"
     fi
+
+    # The frame's visible lower-right border is itself a real resize hit
+    # target.  Dragging it must grow the frame without needing Super.
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --resize-active 64 24
+    sleep 0.4
+    RESIZED=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" \
+        --active-geometry)
+    RW=$(echo "$RESIZED" | cut -d' ' -f3)
+    RH=$(echo "$RESIZED" | cut -d' ' -f4)
+    if [ "$RW" -ge $((QW + 55)) ] && [ "$RW" -le $((QW + 73)) ] \
+            && [ "$RH" -ge $((QH + 15)) ] && [ "$RH" -le $((QH + 33)) ]; then
+        echo "edge resize:      OK (${RESIZED})"
+    else
+        fail "edge resize:      FAILED (${RESIZED}, before ${QUARTER})"
+    fi
 else
     fail "snap left half:  FAILED (no active window geometry)"
 fi
