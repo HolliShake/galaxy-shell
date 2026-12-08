@@ -619,6 +619,20 @@ static bool try_file(const char *base, const char *dir, const char *name,
     char b[1024], n[128];                     /* bound the components */
     snprintf(b, sizeof b, "%s", base);
     snprintf(n, sizeof n, "%s", name);
+    /* Desktop Entry Icon values may include the extension. */
+    const char *suffix = strrchr(n, '.');
+    if (suffix && suffix > n &&
+            (!strcmp(suffix, ".png") || !strcmp(suffix, ".xpm") ||
+             !strcmp(suffix, ".svg"))) {
+        char path[1400];
+        snprintf(path, sizeof path, "%s/%s/%s", b, dir, n);
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+            snprintf(out, outsz, "%s", path);
+            return true;
+        }
+        return false;
+    }
     for (int i = 0; exts[i]; i++) {
         if (strcmp(exts[i], ".svg") == 0 && !svg_ok)
             continue;                       /* svg last resort */
@@ -753,6 +767,19 @@ static const char *icon_find(const char *name, int size)
     /* 3: unthemed <path>/<name>.<ext> in every search dir */
     for (int si = 0; si < n_search_paths; si++) {
         if (try_file(search_paths[si], ".", name, true, found, sizeof found))
+            return found;
+    }
+    const char *data_dirs = getenv("XDG_DATA_DIRS");
+    if (!data_dirs || !*data_dirs)
+        data_dirs = "/usr/local/share:/usr/share";
+    char dirs[1024];
+    snprintf(dirs, sizeof dirs, "%s", data_dirs);
+    char *save = nullptr;
+    for (char *dir = strtok_r(dirs, ":", &save);
+         dir; dir = strtok_r(nullptr, ":", &save)) {
+        char pixmaps[1152];
+        snprintf(pixmaps, sizeof pixmaps, "%s/pixmaps", dir);
+        if (try_file(pixmaps, ".", name, true, found, sizeof found))
             return found;
     }
     return nullptr;

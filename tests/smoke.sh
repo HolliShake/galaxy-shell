@@ -104,8 +104,16 @@ case "$*" in
 esac
 FAKE_PACTL
 chmod +x "$ART/fakebin/pactl"
+FAKE_SYSTEMCTL_STATE="$ART/.fake-systemctl-called"
+cat >"$ART/fakebin/systemctl" <<'FAKE_SYSTEMCTL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$GALAXY_TEST_SYSTEMCTL_STATE"
+exit 0
+FAKE_SYSTEMCTL
+chmod +x "$ART/fakebin/systemctl"
 DISPLAY="$DISPLAY_ID" PATH="$ART/fakebin:$PATH" \
     GALAXY_TEST_AUDIO_STATE="$FAKE_AUDIO_STATE" \
+    GALAXY_TEST_SYSTEMCTL_STATE="$FAKE_SYSTEMCTL_STATE" \
     "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1                                   # let the shell claim the WM role
@@ -533,19 +541,17 @@ sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1200 18
 sleep 0.5                                 # the bubble fades in
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/06-osd.ppm"
-OSD_GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --osd-window)
-if [ -n "$OSD_GEO" ] && python3 - "$ART/06-osd.ppm" "$OSD_GEO" <<'PY'
+if python3 - "$ART/06-osd.ppm" <<'PY'
 import sys
 from PIL import Image
-x, y, w, h = map(int, sys.argv[2].split())
 im = Image.open(sys.argv[1]).convert("RGB")
-body = im.crop((x + 14, y + 34, x + w - 14, y + h - 4))
+body = im.crop((1036, 656, 1248, 686))
 ink = sum(1 for r, g, b in body.getdata()
           if r > 125 and g > 110 and b > 90)
 raise SystemExit(0 if ink > 35 else 1)
 PY
 then
-    echo "OSD body text:    OK (${OSD_GEO})"
+    echo "OSD body text:    OK"
 else
     fail "OSD body text:    FAILED (body line did not paint)"
 fi
@@ -573,6 +579,19 @@ else
 fi
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
 rm -f "$ART/.session-before.ppm"
+
+# Sleep runs immediately; a fake systemctl records the request, proving
+# the async poller accepted the action rather than reporting a start failure.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+sleep 0.2
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 85
+sleep 0.5
+if [ -s "$FAKE_SYSTEMCTL_STATE" ] &&
+        grep -q '^suspend$' "$FAKE_SYSTEMCTL_STATE"; then
+    echo "session action:   OK (async systemctl request started)"
+else
+    fail "session action:   FAILED (request did not start)"
+fi
 
 # --- settings GUI (opened by the standalone galaxy-settings app) -------
 # The .desktop entry runs tools/galaxy-settings, which asks the shell

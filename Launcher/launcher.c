@@ -203,8 +203,25 @@ static void parse_desktop_file(const char *path)
             a.n_actions = i + 1;
 
     /* keep only usable, visible applications */
-    if (a.name[0] && a.exec[0] && !no_display && is_app)
-        apps[n_apps++] = a;
+    int existing = -1;
+    for (int i = 0; i < n_apps; i++) {
+        if (strcmp(apps[i].id, a.id) == 0) {
+            existing = i;
+            break;
+        }
+    }
+    if (a.name[0] && a.exec[0] && !no_display && is_app) {
+        if (existing >= 0)
+            apps[existing] = a;           /* later XDG directory wins */
+        else
+            apps[n_apps++] = a;
+    } else if (existing >= 0) {
+        /* A higher-priority Hidden=true / NoDisplay=true entry masks the
+         * lower-priority desktop file with the same id. */
+        memmove(&apps[existing], &apps[existing + 1],
+                (size_t)(n_apps - existing - 1) * sizeof apps[0]);
+        n_apps--;
+    }
 }
 
 /*
@@ -1088,7 +1105,26 @@ void launcher_paint(void)
 void launcher_init(void)
 {
     frec_load();                    /* the launch-count ranking (Sec 8) */
-    scan_dir("/usr/share/applications");
+    const char *data_dirs = getenv("XDG_DATA_DIRS");
+    if (!data_dirs || !*data_dirs)
+        data_dirs = "/usr/local/share:/usr/share";
+    char dirs[1024];
+    snprintf(dirs, sizeof dirs, "%s", data_dirs);
+    char paths[16][1024];
+    int path_n = 0;
+    char *save = nullptr;
+    for (char *dir = strtok_r(dirs, ":", &save);
+         dir && path_n < 16;
+         dir = strtok_r(nullptr, ":", &save)) {
+        snprintf(paths[path_n++], sizeof paths[0], "%s", dir);
+    }
+    /* System directories have ascending XDG priority, so scan them in
+     * reverse: /usr/share entries are replaced by /usr/local/share. */
+    for (int i = path_n - 1; i >= 0; i--) {
+        char path[1152];
+        snprintf(path, sizeof path, "%s/applications", paths[i]);
+        scan_dir(path);
+    }
     const char *data_home = getenv("XDG_DATA_HOME");
     if (data_home && *data_home == '/') {
         char path[1024];

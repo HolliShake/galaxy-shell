@@ -472,7 +472,7 @@ int main(int argc, char **argv)
                     continue;
                 if (wa.override_redirect && wa.class == InputOutput &&
                         wa.map_state == IsViewable &&
-                        wa.width < sw / 2 && wa.height >= 44 &&
+                        wa.width < sw / 2 && wa.height >= 80 &&
                         wa.x + wa.width > sw - 60 &&
                         wa.y + wa.height < sh - 10) {
                     if (wa.height > bh) {
