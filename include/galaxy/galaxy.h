@@ -431,6 +431,8 @@ void frame_cancel_drag(Client *c);
 void frame_pointer_release(void);
 bool frame_dragging(void);
 void frame_reconfigure_all(void);
+void frame_begin_external_drag(Client *c, int direction,
+                               int root_x, int root_y);
 
 /* EWMH/ICCCM (ewmh.c)                                                   */
 void ewmh_init(void);
@@ -445,6 +447,7 @@ bool ewmh_is_dock(Window w);
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
+extern Atom a_net_wm_moveresize;
 extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
 
 /* ------------------------------------------------------------------ */

@@ -32,6 +32,7 @@ Atom a_net_wm_window_type_dock, a_net_wm_window_type_dialog;
 Atom a_net_wm_window_type_utility, a_net_wm_window_type_splash;
 Atom a_net_wm_window_type_toolbar, a_net_wm_window_type_menu;
 Atom a_net_wm_window_type_tooltip;
+Atom a_net_wm_moveresize;
 Atom a_net_wm_allowed_actions, a_net_wm_action_move, a_net_wm_action_resize;
 Atom a_net_wm_action_close, a_net_wm_action_fullscreen, a_net_wm_action_maximize;
 Atom a_net_wm_icon;
@@ -75,7 +76,7 @@ static void set_atoms(void)
         "_NET_WM_ACTION_RESIZE", "_NET_WM_ACTION_CLOSE",
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
         "_NET_WORKAREA", "_NET_WM_ICON", "_NET_WM_WINDOW_OPACITY",
-        "_NET_SUPPORTING_WM_CHECK",
+        "_NET_SUPPORTING_WM_CHECK", "_NET_WM_MOVERESIZE",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
     };
     enum { N = sizeof names / sizeof names[0] };
@@ -125,6 +126,7 @@ static void set_atoms(void)
     a_net_wm_icon         = atoms[i++];
     a_net_wm_window_opacity = atoms[i++];
     a_net_supporting_wm_check = atoms[i++];
+    a_net_wm_moveresize = atoms[i++];
 
     /* private control atom — deliberately NOT in _NET_SUPPORTED,
      * it is not part of the EWMH spec */
@@ -158,6 +160,7 @@ void ewmh_init(void)
     supported[n++] = a_net_wm_allowed_actions;
     supported[n++] = a_net_workarea;
     supported[n++] = a_net_wm_icon;          /* we read taskbar icons */
+    supported[n++] = a_net_wm_moveresize;
     XChangeProperty(dpy, root, a_net_supported, XA_ATOM, 32, PropModeReplace,
                      (unsigned char *)supported, (int)n);
 
@@ -390,6 +393,9 @@ void ewmh_client_message(XClientMessageEvent *e)
         int target = (int)e->data.l[0];
         if (target >= 0 && target < ws_count)
             wm_send_to_ws(c, target);
+    } else if (e->message_type == a_net_wm_moveresize) {
+        frame_begin_external_drag(c, (int)e->data.l[2],
+                                  (int)e->data.l[0], (int)e->data.l[1]);
     } else if (e->message_type == a_net_wm_state) {
         /* data.l[0]: _NET_WM_STATE_REMOVE 0 / ADD 1 / TOGGLE 2 */
         long action = e->data.l[0];

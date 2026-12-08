@@ -436,6 +436,67 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (argc >= 4 && strcmp(argv[1], "--ewmh-move-active") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom moveresize = XInternAtom(d, "_NET_WM_MOVERESIZE", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, client, &wa)) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        int px = 0, py = 0;
+        Window child;
+        if (!XTranslateCoordinates(d, client, root, 0, 0, &px, &py, &child)) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        (void)wa;
+        XClientMessageEvent request = {
+            .type = ClientMessage, .display = d, .window = client,
+            .message_type = moveresize, .format = 32,
+            .data.l[0] = px, .data.l[1] = py,
+            .data.l[2] = 8, .data.l[3] = Button1, .data.l[4] = 1
+        };
+        XSendEvent(d, root, False,
+                   SubstructureRedirectMask | SubstructureNotifyMask,
+                   (XEvent *)&request);
+        XSync(d, False);
+        usleep(50000);
+        XMotionEvent motion = {
+            .type = MotionNotify, .display = d, .window = root,
+            .root = root, .time = CurrentTime,
+            .x = px + atoi(argv[2]), .y = py + atoi(argv[3]),
+            .x_root = px + atoi(argv[2]), .y_root = py + atoi(argv[3]),
+            .same_screen = True, .state = Button1Mask,
+            .is_hint = NotifyNormal
+        };
+        XSendEvent(d, root, False, PointerMotionMask, (XEvent *)&motion);
+        XSync(d, False);
+        XButtonEvent release = {
+            .type = ButtonRelease, .display = d, .window = root,
+            .root = root, .time = CurrentTime,
+            .x = motion.x, .y = motion.y,
+            .x_root = motion.x_root, .y_root = motion.y_root,
+            .same_screen = True, .button = Button1, .state = Button1Mask
+        };
+        XSendEvent(d, root, False, ButtonReleaseMask, (XEvent *)&release);
+        XSync(d, False);
+        XCloseDisplay(d);
+        return 0;
+    }
+
     if (argc >= 2 && strcmp(argv[1], "--taskbar-geometry") == 0) {
         int H = DisplayHeight(d, DefaultScreen(d));
         XWarpPointer(d, None, root, 0, 0, 0, 0,

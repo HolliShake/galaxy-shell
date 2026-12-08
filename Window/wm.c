@@ -1354,10 +1354,6 @@ void wm_dispatch(XEvent *e)
              * their size, but an X/Y request belongs to the frame, not to
              * the child client and must never shift content inside it. */
             frame_set_geometry(c, c->x, c->y, nw, nh);
-        } else {
-            /* A denied request still needs an acknowledgement for the
-             * client to return to the exact managed interior geometry. */
-            frame_sync_client(c);
         }
         break;
     }

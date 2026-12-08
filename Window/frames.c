@@ -731,7 +731,8 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
     drag.ly = py;
     drag.ox = c->x; drag.oy = c->y;
     drag.ow = c->w; drag.oh = c->h;
-    compositor_begin_move_snapshot(c->frame);
+    if (mode == DRAG_MOVE)
+        compositor_begin_move_snapshot(c->frame);
 }
 
 /*
@@ -838,6 +839,46 @@ void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root)
 }
 
 /*
+ * frame_begin_external_drag() — begin an EWMH move/resize requested by
+ * a client-side decorated application (notably GTK CSD).  The app owns
+ * the initiating button press; the WM owns the pointer grab and geometry
+ * from this point on, preventing the client from independently moving or
+ * repainting its content while the frame follows the pointer.
+ */
+void frame_begin_external_drag(Client *c, int direction, int root_x,
+                               int root_y)
+{
+    if (!c || c->fullscreen || c->maximized)
+        return;
+    int mode, edge = 0;
+    switch (direction) {
+    case 8:
+        mode = DRAG_MOVE;
+        break;
+    case 0: mode = DRAG_RESIZE; edge = EDGE_T | EDGE_L; break;
+    case 1: mode = DRAG_RESIZE; edge = EDGE_T; break;
+    case 2: mode = DRAG_RESIZE; edge = EDGE_T | EDGE_R; break;
+    case 3: mode = DRAG_RESIZE; edge = EDGE_R; break;
+    case 4: mode = DRAG_RESIZE; edge = EDGE_B | EDGE_R; break;
+    case 5: mode = DRAG_RESIZE; edge = EDGE_B; break;
+    case 6: mode = DRAG_RESIZE; edge = EDGE_B | EDGE_L; break;
+    case 7: mode = DRAG_RESIZE; edge = EDGE_L; break;
+    case 9:
+        return;                         /* keyboard resize not implemented */
+    case 10:
+        mode = DRAG_MOVE;
+        break;
+    case 11:
+        frame_cancel_drag(c);
+        return;
+    default:
+        return;
+    }
+    wm_focus(c);
+    drag_begin(c, mode, edge, root_x, root_y);
+}
+
+/*
  * frame_pointer_motion() — apply the active drag to the client.
  * MOVE: shift the frame by the pointer delta.  RESIZE: only the edges
  * in drag.edge move; the opposite sides stay put, so the window
@@ -886,7 +927,8 @@ void frame_cancel_drag(Client *c)
 {
     if (!drag.c || (c && drag.c != c))
         return;
-    compositor_end_move_snapshot(drag.c->frame);
+    if (drag.mode == DRAG_MOVE)
+        compositor_end_move_snapshot(drag.c->frame);
     XUngrabPointer(dpy, CurrentTime);
     drag.c = nullptr;
     drag.mode = DRAG_NONE;
