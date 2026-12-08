@@ -416,13 +416,13 @@ static void x11_ungrab_pointer(void)
 }
 
 /*
- * x11_grab_button() — the Super+drag gesture: grab <button> with
- * <mods> on the root so the WM sees the press even inside client
- * windows (mods are GMOD_*, translated 1:1 on X11).
+ * x11_grab_button() — grab <button> with <mods> so frame decoration
+ * receives the optional Super gesture before the client. The root event
+ * is discarded when its subwindow is application content.
  */
 static bool x11_grab_button(unsigned button, unsigned mods)
 {
-    XGrabButton(dpy, button, mods, root, False,
+    XGrabButton(dpy, button, mods, root, True,
                 ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
                 GrabModeAsync, GrabModeAsync, None, None);
     return true;

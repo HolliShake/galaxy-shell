@@ -416,6 +416,26 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (argc >= 4 && strcmp(argv[1], "--move-active-client") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        XMoveWindow(d, client, atoi(argv[2]), atoi(argv[3]));
+        XFlush(d);
+        XCloseDisplay(d);
+        return 0;
+    }
+
     if (argc >= 2 && strcmp(argv[1], "--taskbar-geometry") == 0) {
         int H = DisplayHeight(d, DefaultScreen(d));
         XWarpPointer(d, None, root, 0, 0, 0, 0,

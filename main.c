@@ -190,9 +190,14 @@ static void dispatch(XEvent *e)
         }
         break;
     case ConfigureNotify:
-        compositor_track_configure(e->xconfigure.window,
-                e->xconfigure.x, e->xconfigure.y,
-                e->xconfigure.width, e->xconfigure.height);
+        /* During a pointer drag the frame path has already installed the
+         * latest geometry.  ConfigureNotify events from earlier motion
+         * samples can still be queued behind it and must not rewind the
+         * compositor to an older position for a frame. */
+        if (!frame_dragging() || !wm_find_frame(e->xconfigure.window))
+            compositor_track_configure(e->xconfigure.window,
+                    e->xconfigure.x, e->xconfigure.y,
+                    e->xconfigure.width, e->xconfigure.height);
         break;
     case MapNotify:
         if (!wm_find_client(e->xmap.window))
@@ -424,7 +429,8 @@ int main(void)
         unsigned long long frame_now_us = now_us();
         unsigned long long frame_interval = compositor_frame_interval_us();
         if (g_composite &&
-                (!last_paint_us || frame_now_us - last_paint_us >= frame_interval)) {
+                (frame_dragging() || !last_paint_us ||
+                 frame_now_us - last_paint_us >= frame_interval)) {
             compositor_paint((double)frame_now_us / 1000000.0);
             last_paint_us = frame_now_us;
         }

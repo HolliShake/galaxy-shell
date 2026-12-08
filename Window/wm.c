@@ -421,7 +421,7 @@ void wm_init(void)
      * on; the backend grabs each binding for all 8 lock states. */
     wm_keybinds_init();
 
-    /* Super+drag anywhere in a window: move / resize */
+    /* Super+drag decoration: clients keep all input over their content. */
     for (int button = 1; button <= 3; button++) {
         if (button != 1 && button != 3)      /* only buttons 1 and 3 */
             continue;
@@ -1350,11 +1350,14 @@ void wm_dispatch(XEvent *e)
         bool fixed = c->fullscreen || c->maximized || c->dock ||
                      (ws_tiling[c->ws] && !c->floating && !c->transient);
         if (!fixed) {
-            int nx = c->x, ny = c->y;
-            if ((ev->value_mask & (CWX | CWY)) == (CWX | CWY)) {
-                nx = ev->x; ny = ev->y;       /* honor position requests */
-            }
-            frame_set_geometry(c, nx, ny, nw, nh);
+            /* The WM owns top-level placement. Applications may request
+             * their size, but an X/Y request belongs to the frame, not to
+             * the child client and must never shift content inside it. */
+            frame_set_geometry(c, c->x, c->y, nw, nh);
+        } else {
+            /* A denied request still needs an acknowledgement for the
+             * client to return to the exact managed interior geometry. */
+            frame_sync_client(c);
         }
         break;
     }
@@ -1407,11 +1410,11 @@ void wm_dispatch(XEvent *e)
          * in main.c before wm_dispatch() runs; what arrives here is
          * window management: Super+drag, frames, clients. */
         if (ev->window == root) {
-            /* Super+drag anywhere inside a window */
+            /* A Super+drag on decoration still follows the normal
+             * frame rules.  Application content remains wholly owned
+             * by the client, so selecting/dragging text cannot move it. */
             if (ev->state & Mod4Mask) {
-                Client *c = wm_find_client(ev->subwindow);
-                if (!c)                       /* the press was on a frame */
-                    c = wm_find_frame(ev->subwindow);
+                Client *c = wm_find_frame(ev->subwindow);
                 if (c)
                     frame_begin_super_drag(c, ev->button, ev->x_root, ev->y_root);
             }
@@ -1520,6 +1523,18 @@ void wm_dispatch(XEvent *e)
                 frame_draw(fc);               /* resize changed the chrome */
             compositor_track_geometry(fc->frame, e->xconfigure.width,
                                       e->xconfigure.height);
+            break;
+        }
+        Client *c = wm_find_client(e->xconfigure.window);
+        if (c) {
+            int x = c->fullscreen ? 0 : c->offx;
+            int y = c->fullscreen ? 0 : c->offy;
+            int width = c->w - (c->fullscreen ? 0 : c->decw);
+            int height = c->h - (c->fullscreen ? 0 : c->dech);
+            if (e->xconfigure.x != x || e->xconfigure.y != y ||
+                    e->xconfigure.width != width ||
+                    e->xconfigure.height != height)
+                frame_sync_client(c);
         }
         break;
     }

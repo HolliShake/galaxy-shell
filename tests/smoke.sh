@@ -716,6 +716,21 @@ else
     fail "left titlebar:    FAILED (client inset $LEFT_OFFSET)"
 fi
 
+# A client configuration request must not move the child inside its
+# frame. Issue one through the test helper and verify the inset remains
+# exactly the configured left-titlebar offset.
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --move-active-client 73 91
+sleep 0.3
+ANCHOR_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" \
+    --active-client-offset)
+ANCHOR_X=$(echo "$ANCHOR_OFFSET" | cut -d' ' -f1)
+ANCHOR_Y=$(echo "$ANCHOR_OFFSET" | cut -d' ' -f2)
+if [ "$ANCHOR_X" = "30" ] && [ "$ANCHOR_Y" = "8" ]; then
+    echo "client anchor:    OK (move request denied)"
+else
+    fail "client anchor:    FAILED (client inset $ANCHOR_OFFSET)"
+fi
+
 CHEVX=$(python3 - "$ART/11-narrow-bar.ppm" <<'PY'
 import sys
 from PIL import Image

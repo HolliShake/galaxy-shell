@@ -397,6 +397,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     }
     if (c->x == x && c->y == y && c->w == w && c->h == h) {
         frame_apply_shape(c);
+        frame_sync_client(c);           /* offsets may have changed live */
         return;                                /* no change, no round trip */
     }
     c->x = x; c->y = y; c->w = w; c->h = h;
@@ -705,6 +706,10 @@ static Cursor cursor_for(int edge)
  */
 static void drag_begin(Client *c, int mode, int edge, int px, int py)
 {
+    if (ws_tiling[c->ws] && !c->floating && !c->transient && !c->dock) {
+        c->floating = true;
+        wm_arrange();
+    }
     int status = XGrabPointer(dpy, root, False,
                               ButtonPressMask | ButtonReleaseMask |
                               PointerMotionMask,
@@ -787,12 +792,6 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
     if (c->fullscreen || c->maximized)
         return;                                /* no drags while pinned */
 
-    /* dragging a tiled window pops it out of the layout */
-    if (ws_tiling[c->ws] && !c->floating && !c->transient && !c->dock) {
-        c->floating = true;
-        wm_arrange();
-    }
-
     if (ev->button == 3) {
         /* resize from the nearest corner */
         int edge = 0;
@@ -827,10 +826,6 @@ void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root)
     wm_focus(c);
     if (c->fullscreen || c->maximized)
         return;                                /* pinned: no drags */
-    if (ws_tiling[c->ws] && !c->floating && !c->transient && !c->dock) {
-        c->floating = true;
-        wm_arrange();
-    }
     if (button == 3) {
         int edge = 0;
         if (x_root < c->x + c->w / 2) edge |= EDGE_L; else edge |= EDGE_R;
