@@ -12,7 +12,7 @@ static const IconStrokeSegment s_logout_strokes[] = {
     { 10.0, 11.0, 13.0,  8.0 }
 };
 
-void icon_logout_draw(Window w, int x, int y, int size, XRenderColor color)
+void icon_logout_draw(Window w, int x, int y, int size, GalaxyColor color)
 {
     icon_strokes_draw(w, x, y, size, color, 1.8,
                       s_logout_strokes,

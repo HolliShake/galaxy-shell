@@ -1,10 +1,11 @@
 /*
  * compositor.c — GalaxyShell's compositor (Compositor/).
  *
- * Loads libXcomposite and libXfixes at runtime (no dev headers needed),
+ * Loads libXcomposite at runtime (no dev headers needed),
  * redirects all root subwindows to MANUAL mode and repaints the whole
  * scene itself: animated galaxy wallpaper (wallpaper.c), soft shadows,
- * alpha fade-ins and the cursor.  When the COMPOSITE extension is
+ * and alpha fade-ins. The X server continues to draw its hardware cursor.
+ * When the COMPOSITE extension is
  * missing (or GALAXY_NO_COMPOSITE=1) the shell falls back to classic
  * server-side rendering.
  *
@@ -27,28 +28,10 @@
 typedef void   (*FN_RedirectSubwindows)(Display *, Window, int);
 typedef void   (*FN_UnredirectSubwindows)(Display *, Window);
 typedef Pixmap (*FN_NameWindowPixmap)(Display *, Window);
-typedef void   (*FN_SelectCursorInput)(Display *, Window, unsigned long);
 
 static FN_RedirectSubwindows   f_redirect_subwindows;
 static FN_UnredirectSubwindows f_unredirect_subwindows;
 static FN_NameWindowPixmap     f_name_window_pixmap;
-static FN_SelectCursorInput    f_select_cursor_input;
-
-typedef struct {
-    short x, y;
-    unsigned short width, height, xhot, yhot;
-    unsigned long cursor_serial;
-    unsigned long *pixels;
-} CursorImage;
-typedef CursorImage *(*FN_GetCursorImage)(Display *);
-static FN_GetCursorImage f_get_cursor_image;
-static Picture cursor_pic = None;
-static unsigned long cursor_serial;
-static bool cursor_serial_valid;
-static int cursor_event_base = -1;
-static int cursor_x, cursor_y;
-static unsigned short cursor_width, cursor_height, cursor_xhot, cursor_yhot;
-static bool cursor_position_valid;
 
 /* ------------------------------------------------------------------ */
 /* Toplevel bookkeeping (direct children of the root window)            */
@@ -65,6 +48,9 @@ typedef struct Top {
     Window   w;
     Pixmap   pm;            /* named window pixmap (aliases live buffer) */
     Picture  pic;           /* picture wrapping pm                        */
+    Pixmap   move_pm;       /* stable snapshot while a frame is moved     */
+    Picture  move_pic;
+    int      move_w, move_h;
     Picture  clip_pic;      /* scene destination with this window's clip  */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
@@ -80,6 +66,7 @@ typedef struct Top {
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
     double   alpha, target; /* fade animation: current and goal opacity   */
+    double   opacity;       /* _NET_WM_WINDOW_OPACITY, a constant factor  */
     double   pop;           /* map "pop-in" scale (1.0 = settled)         */
     int      gx, gy;        /* ghost snapshot position (screen coords)    */
     bool     ghost;         /* unmapped, fading out from a snapshot       */
@@ -98,8 +85,6 @@ static unsigned long long frame_interval_us = 16667;
 static bool refresh_rate_detected;
 static bool clip_picture_warned;
 static bool rounded_mask_warned;
-
-static void cursor_refresh_image(void);
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -125,6 +110,7 @@ static Top *top_get(Window w)
     memset(t, 0, sizeof *t);
     t->w = w;
     t->alpha = t->target = 1.0;
+    t->opacity = 1.0;
     t->pop = 1.0;
     t->next = tops;                    /* push at the list head */
     tops = t;
@@ -138,6 +124,10 @@ static Top *top_get(Window w)
  */
 static void top_release_buffers(Top *t)
 {
+    if (t->move_pic)
+        XRenderFreePicture(dpy, t->move_pic);
+    if (t->move_pm)
+        XFreePixmap(dpy, t->move_pm);
     if (t->pic)
         XRenderFreePicture(dpy, t->pic);
     if (t->clip_pic)
@@ -158,6 +148,9 @@ static void top_release_buffers(Top *t)
         XFreePixmap(dpy, t->shadow_pm);
     t->pic = t->clip_pic = t->fade_pic = t->rounded_mask_pic = None;
     t->pm = t->fade_pm = None;
+    t->move_pic = None;
+    t->move_pm = None;
+    t->move_w = t->move_h = 0;
     t->rounded_mask_pm = None;
     t->rounded_mask_w = t->rounded_mask_h = t->rounded_mask_radius = 0;
     t->shadow_pic = None;
@@ -495,15 +488,6 @@ int compositor_refresh_rate_hz(void)
 
 void compositor_handle_event(XEvent *e)
 {
-    if (e->type == MotionNotify) {
-        cursor_x = e->xmotion.x_root;
-        cursor_y = e->xmotion.y_root;
-        cursor_position_valid = true;
-    }
-    if (cursor_event_base >= 0 && e->type == cursor_event_base + 1) {
-        cursor_refresh_image();
-        return;
-    }
     if (!randr_available)
         return;
     if (e->type == randr_event_base + RRScreenChangeNotify) {
@@ -598,25 +582,6 @@ void compositor_init(bool force_off)
                         XRenderChangePicture(dpy, screen_pic, CPSubwindowMode, &pa);
                         g_composite = true;
                         pre_scan_existing();
-                        void *fixes = dlopen("libXfixes.so.3",
-                                             RTLD_LAZY | RTLD_GLOBAL);
-                        if (fixes && XQueryExtension(dpy, "XFIXES",
-                                                     &op, &evb, &errb)) {
-                            f_get_cursor_image =
-                                (FN_GetCursorImage)dlsym(fixes, "XFixesGetCursorImage");
-                            f_select_cursor_input =
-                                (FN_SelectCursorInput)dlsym(fixes,
-                                        "XFixesSelectCursorInput");
-                            if (f_get_cursor_image && f_select_cursor_input) {
-                                cursor_event_base = evb;
-                                f_select_cursor_input(dpy, root, 1UL);
-                                cursor_refresh_image();
-                            }
-                        }
-                        if (!f_get_cursor_image || !f_select_cursor_input)
-                            fprintf(stderr, GALAXY_NAME
-                                    ": XFixes cursor image unavailable; "
-                                      "software cursors may be hidden\n");
                     } else {
                         fprintf(stderr, GALAXY_NAME ": scene picture failed, "
                                         "falling back to server rendering\n");
@@ -657,8 +622,6 @@ void compositor_shutdown(void)
         return;
     if (root_pic)
         XRenderFreePicture(dpy, root_pic);
-    if (cursor_pic)
-        XRenderFreePicture(dpy, cursor_pic);
     if (screen_pic)
         XRenderFreePicture(dpy, screen_pic);
     if (scene_pm)
@@ -671,9 +634,7 @@ void compositor_shutdown(void)
         top_release_buffers(t);
         free(t);
     }
-    root_pic = screen_pic = cursor_pic = None;
-    cursor_event_base = -1;
-    cursor_position_valid = false;
+    root_pic = screen_pic = None;
     scene_pm = None;
     g_composite = false;
 }
@@ -794,8 +755,18 @@ void compositor_track_geometry(Window w, int width, int height)
     bool resized = t->wd != width || t->ht != height;
     t->wd = width;
     t->ht = height;
-    if (resized)
+    if (resized) {
+        Pixmap move_pm = t->move_pm;
+        Picture move_pic = t->move_pic;
+        int move_w = t->move_w, move_h = t->move_h;
+        t->move_pm = None;
+        t->move_pic = None;
         top_release_buffers(t);
+        t->move_pm = move_pm;
+        t->move_pic = move_pic;
+        t->move_w = move_w;
+        t->move_h = move_h;
+    }
 }
 
 void compositor_track_configure(Window w, int x, int y, int width, int height)
@@ -806,6 +777,44 @@ void compositor_track_configure(Window w, int x, int y, int width, int height)
     t->x = x;
     t->y = y;
     compositor_track_geometry(w, width, height);
+}
+
+void compositor_begin_move_snapshot(Window w)
+{
+    Top *t = top_find(w);
+    if (!t || !t->pic || t->move_pic || t->wd < 1 || t->ht < 1)
+        return;
+    XRenderPictFormat *fmt =
+        XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    if (!fmt)
+        return;
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)t->wd, (unsigned)t->ht, 32);
+    Picture pic = pm ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
+    if (!pic) {
+        if (pm)
+            XFreePixmap(dpy, pm);
+        return;
+    }
+    XRenderComposite(dpy, PictOpSrc, t->pic, None, pic, 0, 0, 0, 0,
+                     0, 0, (unsigned)t->wd, (unsigned)t->ht);
+    t->move_pm = pm;
+    t->move_pic = pic;
+    t->move_w = t->wd;
+    t->move_h = t->ht;
+}
+
+void compositor_end_move_snapshot(Window w)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    if (t->move_pic)
+        XRenderFreePicture(dpy, t->move_pic);
+    if (t->move_pm)
+        XFreePixmap(dpy, t->move_pm);
+    t->move_pic = None;
+    t->move_pm = None;
+    t->move_w = t->move_h = 0;
 }
 
 /*
@@ -821,6 +830,25 @@ void compositor_set_alpha(Window w, double target, bool animate)
     t->target = target;
     if (!animate)
         t->alpha = target;
+}
+
+/*
+ * compositor_set_opacity() — the _NET_WM_WINDOW_OPACITY factor of a
+ * toplevel (0.0..1.0): a constant that multiplies the fade animation
+ * at paint time, so windows keep fading through their set opacity.
+ * Windows not tracked (or before their first paint) simply ignore it;
+ * the next paint after the property changes picks the new value up.
+ */
+void compositor_set_opacity(Window w, double opacity)
+{
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    if (opacity < 0.0)
+        opacity = 0.0;
+    if (opacity > 1.0)
+        opacity = 1.0;
+    t->opacity = opacity;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1048,6 +1076,9 @@ static void warp_advance(double t)
                 Window frame = w->frame;   /* remember before the free */
                 *pp = w->next;
                 free(w);
+                Top *top = top_find(frame);
+                if (top)
+                    top->mapped = false;
                 wm_on_warp_done(frame);    /* the real hide happens now */
                 continue;
             }
@@ -1132,6 +1163,8 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;                     /* [compositor] shadows off */
     if (t->ghost)
         return false;                     /* a dying snapshot has none */
+    if (t->move_pic)
+        return false;                     /* drag snapshot already has edges */
     if (t->alpha < 0.4)
         return false;
     if (t->w == tray_window())
@@ -1265,6 +1298,22 @@ static void draw_top(Top *t)
             return;
         }
     }
+    Picture source = t->move_pic ? t->move_pic : t->pic;
+    XTransform source_transform = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    bool transformed_source = t->move_pic &&
+        (t->move_w != w || t->move_h != h);
+    if (transformed_source) {
+        source_transform.matrix[0][0] =
+            XDoubleToFixed((double)t->move_w / w);
+        source_transform.matrix[1][1] =
+            XDoubleToFixed((double)t->move_h / h);
+        XRenderSetPictureFilter(dpy, source, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, source, &source_transform);
+    }
 
     /* advance the fade curve and the pop-in scale together */
     t->alpha += (t->target - t->alpha) * fade_step;
@@ -1307,7 +1356,8 @@ static void draw_top(Top *t)
 
     XRectangle clip_rects[49];
     Client *framed_client = wm_find_frame(t->w);
-    int clip_count = framed_client && !framed_client->fullscreen &&
+    int clip_count = !t->move_pic && framed_client &&
+                     !framed_client->fullscreen &&
                      !framed_client->dock
         ? frame_shape_rectangles(w, h, clip_rects, 49) : 0;
     Picture destination = root_pic;
@@ -1341,11 +1391,12 @@ static void draw_top(Top *t)
         }
     }
 
-    if (t->alpha >= 0.999 && t->pop >= 0.999) {
+    double eff = t->alpha * t->opacity;      /* fade x _NET_WM_OPACITY */
+    if (eff >= 0.999 && t->pop >= 0.999) {
         /* Rounded alpha coverage preserves smooth antialiased corners. */
-        XRenderComposite(dpy, PictOpOver, t->pic, rounded_mask, destination,
+        XRenderComposite(dpy, PictOpOver, source, rounded_mask, destination,
                          0, 0, 0, 0, x, y, w, h);
-    } else if (t->alpha > 0.01) {
+    } else if (eff > 0.01) {
         /* fading in (or still popping in): draw through the alpha-mask
          * scratch buffer, optionally scaled around the window center by
          * the pop-in curve — the picture transform maps the source 1:1
@@ -1361,7 +1412,7 @@ static void draw_top(Top *t)
             t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt, 0, nullptr);
         }
         if (t->fade_pic) {
-            unsigned short a = (unsigned short)(t->alpha * 65535.0);
+            unsigned short a = (unsigned short)(eff * 65535.0);
             XRenderColor m = { 0, 0, 0, a };      /* solid alpha mask */
             XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
                                  0, 0, (unsigned)w, (unsigned)h);
@@ -1386,114 +1437,30 @@ static void draw_top(Top *t)
                 XTransform pop_scale = identity;
                 pop_scale.matrix[0][0] = XDoubleToFixed((double)w / dw);
                 pop_scale.matrix[1][1] = XDoubleToFixed((double)h / dh);
-                XRenderSetPictureFilter(dpy, t->pic, FilterBest, nullptr, 0);
-                XRenderSetPictureTransform(dpy, t->pic, &pop_scale);
-                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                XRenderSetPictureFilter(dpy, source, FilterBest, nullptr, 0);
+                XRenderSetPictureTransform(dpy, source, &pop_scale);
+                XRenderComposite(dpy, PictOpOver, source, t->fade_pic,
                                  destination, 0, 0, 0, 0, dx, dy,
                                  (unsigned)dw, (unsigned)dh);
-                XRenderSetPictureTransform(dpy, t->pic, &identity);
-                XRenderSetPictureFilter(dpy, t->pic, FilterNearest,
+                XRenderSetPictureTransform(dpy, source, &identity);
+                XRenderSetPictureFilter(dpy, source, FilterNearest,
                                         nullptr, 0);
             } else {
-                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                XRenderComposite(dpy, PictOpOver, source, t->fade_pic,
                                  destination, 0, 0, 0, 0, x, y,
                                  (unsigned)w, (unsigned)h);
             }
         }
-    }
-}
-
-/*
- * cursor_picture_create() — upload an XFixes cursor image as an ARGB
- * picture so it can be drawn above the completed scene.
- */
-static Picture cursor_picture_create(const CursorImage *image)
-{
-    if (!g_argb_visual || !image->pixels || !image->width || !image->height)
-        return None;
-    size_t count = (size_t)image->width * image->height;
-    if (count > SIZE_MAX / sizeof(uint32_t))
-        return None;
-
-    uint32_t *pixels = xmalloc(count * sizeof *pixels);
-    for (size_t i = 0; i < count; i++)
-        pixels[i] = (uint32_t)image->pixels[i];
-
-    XImage *ximage = XCreateImage(dpy, g_argb_visual, 32, ZPixmap, 0,
-                                  (char *)pixels, image->width, image->height,
-                                  32, 0);
-    if (!ximage) {
-        free(pixels);
-        fprintf(stderr, GALAXY_NAME ": could not create cursor image\n");
-        return None;
-    }
-
-    Pixmap pm = XCreatePixmap(dpy, root, image->width, image->height, 32);
-    if (!pm) {
-        XDestroyImage(ximage);
-        fprintf(stderr, GALAXY_NAME ": could not allocate cursor pixmap\n");
-        return None;
-    }
-    GC gc = XCreateGC(dpy, pm, 0, nullptr);
-    if (!gc) {
-        XFreePixmap(dpy, pm);
-        XDestroyImage(ximage);
-        fprintf(stderr, GALAXY_NAME ": could not create cursor graphics context\n");
-        return None;
-    }
-    XPutImage(dpy, pm, gc, ximage, 0, 0, 0, 0,
-              image->width, image->height);
-    XFreeGC(dpy, gc);
-    XDestroyImage(ximage);
-
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    Picture pic = fmt ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
-    XFreePixmap(dpy, pm);
-    return pic;
-}
-
-static void cursor_refresh_image(void)
-{
-    if (!f_get_cursor_image)
-        return;
-    CursorImage *image = f_get_cursor_image(dpy);
-    if (!image)
-        return;
-
-    if (!cursor_serial_valid || cursor_serial != image->cursor_serial) {
-        Picture next = cursor_picture_create(image);
-        if (next) {
-            if (cursor_pic)
-                XRenderFreePicture(dpy, cursor_pic);
-            cursor_pic = next;
-            cursor_serial = image->cursor_serial;
-            cursor_serial_valid = true;
+        if (transformed_source) {
+            XTransform identity = {{
+                { XDoubleToFixed(1), 0, 0 },
+                { 0, XDoubleToFixed(1), 0 },
+                { 0, 0, XDoubleToFixed(1) },
+            }};
+            XRenderSetPictureTransform(dpy, source, &identity);
+            XRenderSetPictureFilter(dpy, source, FilterNearest, nullptr, 0);
         }
     }
-    cursor_x = image->x;
-    cursor_y = image->y;
-    cursor_width = image->width;
-    cursor_height = image->height;
-    cursor_xhot = image->xhot;
-    cursor_yhot = image->yhot;
-    cursor_position_valid = true;
-    XFree(image);
-}
-
-/*
- * draw_cursor() — paint the current pointer image over the scene. The
- * cached XFixes image is refreshed when the cursor shape changes;
- * MotionNotify events keep its position current without a per-frame
- * server round trip.
- */
-static void draw_cursor(void)
-{
-    if (!cursor_pic || !cursor_position_valid ||
-            !cursor_width || !cursor_height)
-        return;
-    XRenderComposite(dpy, PictOpOver, cursor_pic, None, root_pic,
-                     0, 0, 0, 0, cursor_x - cursor_xhot,
-                     cursor_y - cursor_yhot, cursor_width, cursor_height);
 }
 
 /*
@@ -1540,7 +1507,6 @@ void compositor_paint(double t)
     }
     XFree(children);
 
-    draw_cursor();
     XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
                      0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
 

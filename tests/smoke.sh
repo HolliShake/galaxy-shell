@@ -35,6 +35,13 @@ DISPLAY_ID=":95"                         # private Xvfb display
 mkdir -p "$ART"
 rm -f "$ART"/*.ppm                       # start from a clean slate
 
+# Section 0 of Settings/TODO.md: panel surfaces draw through Cairo only.
+if grep -rn --include='*.c' --include='*.h' -e 'Xft' -e 'XRender' \
+        "$HERE/../Panel" "$HERE/../Applets" "$HERE/../Icons"; then
+    echo "check-cairo: FAIL (panel-surface code references Xft/XRender)" >&2
+    FAILURES=$((FAILURES+1))
+fi
+
 # start_xvfb — launch Xvfb (1280x800, 24-bit, no TCP) and wait until the
 # display answers; xshot doubles as the probe so xdpyinfo is not needed.
 start_xvfb() {
@@ -97,8 +104,16 @@ case "$*" in
 esac
 FAKE_PACTL
 chmod +x "$ART/fakebin/pactl"
+FAKE_SYSTEMCTL_STATE="$ART/.fake-systemctl-called"
+cat >"$ART/fakebin/systemctl" <<'FAKE_SYSTEMCTL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$GALAXY_TEST_SYSTEMCTL_STATE"
+exit 0
+FAKE_SYSTEMCTL
+chmod +x "$ART/fakebin/systemctl"
 DISPLAY="$DISPLAY_ID" PATH="$ART/fakebin:$PATH" \
     GALAXY_TEST_AUDIO_STATE="$FAKE_AUDIO_STATE" \
+    GALAXY_TEST_SYSTEMCTL_STATE="$FAKE_SYSTEMCTL_STATE" \
     "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1                                   # let the shell claim the WM role
@@ -112,6 +127,8 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         org.freedesktop.Notifications.Notify \
         string:"Smoke Test" uint32:0 string:'' string:"GTK notification" \
         string:"Notification body" array:string:'' dict:string:variant:'' int32:4000)
+    GTK_NOTIFY_ID=$(printf '%s\n' "$NOTIFY_REPLY" |
+        sed -n "s/^   uint32 \\([0-9][0-9]*\\)$/\\1/p")
     if printf '%s\n' "$NOTIFY_REPLY" | grep -q 'uint32'; then
         sleep 0.2
         DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-after.ppm"
@@ -137,10 +154,179 @@ PY
     rm -f "$ART/.notify-before.ppm" "$ART/.notify-after.ppm"
 fi
 
+# --- notification features: actions, urgency, markup, icons, -------
+# --- replace-id and the spec's close reasons                        -
+# A critical notification carrying markup, an icon (image-path hint,
+# a real PNG from the icon theme) and a Reply action must paint and
+# report ActionInvoked + NotificationClosed(2) when its button is
+# clicked; Notify with replaces_id must keep the id; CloseNotification
+# must end it with reason 3.
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
+    dbus-monitor --session \
+        "type='signal',interface='org.freedesktop.Notifications'" \
+        >"$ART/.notify-monitor.log" 2>&1 &
+    NOTIFY_MONPID=$!
+
+    # capabilities must advertise exactly what the server implements
+    CAPS=$(DISPLAY="$DISPLAY_ID" dbus-send --session --print-reply=literal \
+        --dest=org.freedesktop.Notifications \
+        /org/freedesktop/Notifications \
+        org.freedesktop.Notifications.GetCapabilities)
+    for cap in actions body-markup icon-static; do
+        if printf '%s' "$CAPS" | grep -qw "$cap"; then
+            echo "notification caps: OK (reports $cap)"
+        else
+            fail "notification caps: FAILED (missing '$cap' in: $CAPS)"
+        fi
+    done
+
+    NOTIFY_ID=$(gdbus call --session \
+        --dest=org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        "Feature Test" 0 '' 'Notification features' \
+        '<b>bold</b> <i>italic</i> <u>underline</u> <a>link</a>' \
+        "['reply', 'Reply']" \
+        "{'urgency': <2>, 'image-path': <'/usr/share/icons/Adwaita/16x16/places/user-trash.png'>}" \
+        60000 | sed -n "s/^(uint32 \\([0-9][0-9]*\\),)/\\1/p")
+    sleep 0.7                            # bubble paints + fades in
+
+    # Locate the featured bubble through the window tree (its action
+    # row grows it to ~98 px); --osd-window prints "x y w h".
+    BUBBLE=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --osd-window)
+    if [ -n "$BUBBLE" ]; then
+        echo "featured bubble:  OK (critical bubble with icon + buttons painted)"
+    else
+        fail "featured bubble:  FAILED (no bubble for the critical notification)"
+    fi
+
+    # Click the rightmost action button: its right edge sits 14 px
+    # inside the bubble's right edge, its center 18 px above the bottom
+    # (draw_osd records the rects; the click must land inside one).
+    if [ -n "$BUBBLE" ]; then
+        BTN_X=$(echo "$BUBBLE" | cut -d' ' -f1)
+        BTN_Y=$(echo "$BUBBLE" | cut -d' ' -f2)
+        BTN_W=$(echo "$BUBBLE" | cut -d' ' -f3)
+        BTN_H=$(echo "$BUBBLE" | cut -d' ' -f4)
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+            $((BTN_X + BTN_W - 20)) $((BTN_Y + BTN_H - 18))
+        sleep 0.5
+        if grep -q "ActionInvoked" "$ART/.notify-monitor.log" &&
+                grep -q "reply" "$ART/.notify-monitor.log"; then
+            echo "action invoked:  OK (Reply button reached the client)"
+        else
+            fail "action invoked:  FAILED (no ActionInvoked signal)"
+        fi
+        if grep -q "NotificationClosed" "$ART/.notify-monitor.log"; then
+            echo "closed signal:   OK (NotificationClosed emitted)"
+        else
+            fail "closed signal:   FAILED (no NotificationClosed signal)"
+        fi
+    else
+        fail "action invoked:  FAILED (bubble not found for the click)"
+    fi
+
+    # a second, plain notification carries the replace-id and
+    # CloseNotification checks (the action click ended the critical one)
+    PLAIN_ID=$(gdbus call --session \
+        --dest=org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        "Feature Test" 0 '' 'Replace test' 'second body' \
+        "[]" "{}" 60000 | sed -n "s/^(uint32 \\([0-9][0-9]*\\),)/\\1/p")
+
+    # replace-id: re-notifying with the returned id must keep it
+    REPLACED_ID=$(gdbus call --session \
+        --dest=org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        "Feature Test" "uint32 $PLAIN_ID" '' 'Replaced title' 'new body' \
+        "[]" "{}" 60000 | sed -n "s/^(uint32 \\([0-9][0-9]*\\),)/\\1/p")
+    if [ -n "$PLAIN_ID" ] && [ "$REPLACED_ID" = "$PLAIN_ID" ]; then
+        echo "replace id:       OK ($PLAIN_ID kept)"
+    else
+        fail "replace id:       FAILED ($PLAIN_ID -> $REPLACED_ID)"
+    fi
+
+    # CloseNotification ends it with reason 3
+    gdbus call --session --dest=org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.CloseNotification \
+        "uint32 $PLAIN_ID" >/dev/null
+    sleep 0.4
+    if grep -A2 "NotificationClosed" "$ART/.notify-monitor.log" |
+            grep -q "uint32 3"; then
+        echo "close by call:   OK (reason 3)"
+    else
+        fail "close by call:   FAILED (no reason-3 close signal)"
+    fi
+
+    # close the initial GTK notification too: its 4 s bubble would
+    # otherwise still occupy the corner slot where the audio test's
+    # toast paints (identical glass rect -> no pixel diff for it)
+    if [ -n "${GTK_NOTIFY_ID:-}" ]; then
+        gdbus call --session --dest=org.freedesktop.Notifications \
+            --object-path /org/freedesktop/Notifications \
+            --method org.freedesktop.Notifications.CloseNotification \
+            "uint32 $GTK_NOTIFY_ID" >/dev/null
+    fi
+    sleep 0.9                       # let the fade-outs finish (700 ms)
+
+    kill "$NOTIFY_MONPID" 2>/dev/null; wait "$NOTIFY_MONPID" 2>/dev/null
+    rm -f "$ART/.notify-monitor.log"
+fi
+
 # Exercise the speaker applet with an isolated fake PulseAudio backend.
 # The toast must paint after the command succeeds and its state is read back.
+# The speaker chip is located by its accent stripe (a 2 px wide solid
+# aqua bar at the chip's left edge, unique on the bar), so the click does
+# not depend on font metrics or the layout of the other applets.
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.audio-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 895 18
+AUDIO_CLICK_X=$(python3 - "$ART/.audio-before.ppm" <<'PY' || true
+import sys
+from PIL import Image
+
+# The audio module's accent bar: solid, 2 px wide, >= 11 px tall, the
+# aqua of the dark theme (140, 192, 124).
+im = Image.open(sys.argv[1]).convert("RGB")
+W, H = im.size
+strip = min(H, 40)
+px = im.load()
+targets = [(x, y) for y in range(strip) for x in range(W)
+           if abs(px[x, y][0] - 140) < 30 and abs(px[x, y][1] - 192) < 30
+           and abs(px[x, y][2] - 124) < 30]
+seen, clusters = set(), []
+for start in targets:
+    if start in seen:
+        continue
+    stack, blob = [start], []
+    seen.add(start)
+    while stack:
+        x, y = stack.pop()
+        blob.append((x, y))
+        for dx, dy in ((1,0),(-1,0),(0,1),(0,-1)):
+            n = (x + dx, y + dy)
+            if n in targets and n not in seen:
+                seen.add(n)
+                stack.append(n)
+    if len(blob) >= 20:
+        clusters.append(blob)
+for blob in clusters:
+    xs = [p[0] for p in blob]
+    ys = [p[1] for p in blob]
+    w = max(xs) - min(xs) + 1
+    h = max(ys) - min(ys) + 1
+    # the accent bar: a narrow, tall, SOLID stripe — text glyphs are
+    # neither this tall nor this solid at panel sizes
+    if h >= 9 and w <= 3 and len(blob) >= 18 and len(blob) >= w * h - 2:
+        print((min(xs) + max(xs)) // 2 + 25)   # middle of the audio chip
+        break
+PY
+)
+if [ -z "$AUDIO_CLICK_X" ]; then
+    fail "audio mute:       FAILED (audio chip not found on the bar)"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
 sleep 0.3
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.audio-after.ppm"
 if python3 - "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" <<'PY'
@@ -159,7 +345,7 @@ else
     fail "audio mute toast: FAILED (no state notification was painted)"
 fi
 if [ -f "$FAKE_AUDIO_STATE" ]; then
-    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 895 18
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
     sleep 0.3
     if [ ! -f "$FAKE_AUDIO_STATE" ]; then
         echo "audio unmute:     OK (state changed back)"
@@ -171,6 +357,52 @@ else
 fi
 rm -f "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" \
     "$FAKE_AUDIO_STATE"
+
+# --- StatusNotifierItem tray ----------------------------------------
+# Spawn a real SNI client (the protocol modern apps use — Electron,
+# Qt6): it must register with the shell's watcher, its green IconPixmap
+# must paint in the tray module, and clicking the icon must reach the
+# client's Activate method (the client prints ACTIVATED).
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    "$HERE/../tools/sni-test" 12 >"$ART/sni-test.log" 2>&1 &
+    SNI_TEST_PID=$!
+    sleep 1.5                                # register + property round trip
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.sni-bar.ppm"
+    SNI_CLICK_X=$(python3 - "$ART/.sni-bar.ppm" <<'PY' || true
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+hits = []
+for y in range(min(H, 40)):
+    for x in range(W):
+        r, g, b = px[x, y]
+        if abs(r - 40) < 25 and abs(g - 230) < 25 and abs(b - 120) < 25:
+            hits.append(x)
+if hits:
+    print((min(hits) + max(hits)) // 2)
+PY
+)
+    if [ -n "$SNI_CLICK_X" ]; then
+        echo "SNI icon:         OK (green tray icon painted at x=$SNI_CLICK_X)"
+    else
+        fail "SNI icon:         FAILED (no SNI tray icon on the bar)"
+    fi
+    if [ -n "$SNI_CLICK_X" ]; then
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+            "$SNI_CLICK_X" 18
+        sleep 0.5
+        if grep -q ACTIVATED "$ART/sni-test.log"; then
+            echo "SNI click:        OK (Activate reached the client)"
+        else
+            fail "SNI click:        FAILED (Activate never arrived)"
+        fi
+    fi
+    kill "$SNI_TEST_PID" 2>/dev/null
+    wait "$SNI_TEST_PID" 2>/dev/null
+    rm -f "$ART/.sni-bar.ppm"
+fi
 
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
 TEST_PID=$!
@@ -229,12 +461,100 @@ else
     fail "real-app close:  FAILED (expected 3 clients, got '$CLIENTS')"
 fi
 
+# --- window snapping (section 7) ------------------------------------
+# Super+Left must snap the focused window to the left half of the work
+# area (x=8, y=panel+8, width ~= half) — asserted through the active
+# client's frame geometry.  Super+shift+left then snaps the
+# bottom-left quarter; Super+Alt+Left nudge stays fine-grained.
+GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+left \
+    && sleep 0.4 \
+    && DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --active-geometry)
+if [ -n "$GEO" ]; then
+    SGX=$(echo "$GEO" | cut -d' ' -f1)
+    SGY=$(echo "$GEO" | cut -d' ' -f2)
+    SGW=$(echo "$GEO" | cut -d' ' -f3)
+    if [ "$SGX" -le 16 ] && [ "$SGW" -ge 600 ] && [ "$SGW" -le 680 ]; then
+        echo "snap left half:  OK (frame at ${GEO})"
+    else
+        fail "snap left half:  FAILED (frame at ${GEO}, expected x<=16 w~632)"
+    fi
+
+    QUARTER=$(DISPLAY="$DISPLAY_ID" \
+        "$HERE/../tools/galaxy-test" --key super+shift+left \
+        && sleep 0.4 \
+        && DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" \
+            --active-geometry)
+    QW=$(echo "$QUARTER" | cut -d' ' -f3)
+    QH=$(echo "$QUARTER" | cut -d' ' -f4)
+    if [ "$QW" -ge 600 ] && [ "$QW" -le 680 ] && [ "$QH" -ge 300 ] \
+            && [ "$QH" -le 380 ]; then
+        echo "snap quarter:    OK (${QUARTER})"
+    else
+        fail "snap quarter:    FAILED (${QUARTER}, expected ~632x346)"
+    fi
+
+    # The frame's visible lower-right border is itself a real resize hit
+    # target.  Dragging it must grow the frame without needing Super.
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --resize-active 64 24
+    sleep 0.4
+    RESIZED=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" \
+        --active-geometry)
+    RW=$(echo "$RESIZED" | cut -d' ' -f3)
+    RH=$(echo "$RESIZED" | cut -d' ' -f4)
+    if [ "$RW" -ge $((QW + 55)) ] && [ "$RW" -le $((QW + 73)) ] \
+            && [ "$RH" -ge $((QH + 15)) ] && [ "$RH" -le $((QH + 33)) ]; then
+        echo "edge resize:      OK (${RESIZED})"
+    else
+        fail "edge resize:      FAILED (${RESIZED}, before ${QUARTER})"
+    fi
+else
+    fail "snap left half:  FAILED (no active window geometry)"
+fi
+
+# --- per-window opacity (section 7) ---------------------------------
+# A transset-style 30% _NET_WM_WINDOW_OPACITY on the active client
+# must visibly dim its tile in the next frame.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.op-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --opacity 30
+sleep 0.5
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.op-after.ppm"
+if python3 - "$ART/.op-before.ppm" "$ART/.op-after.ppm" <<'PY'
+import sys
+from PIL import Image
+before = Image.open(sys.argv[1]).convert("RGB").crop((10, 50, 620, 420))
+after = Image.open(sys.argv[2]).convert("RGB").crop((10, 50, 620, 420))
+darkened = sum(1 for pb, pa in zip(before.getdata(), after.getdata())
+               if sum(pa) < sum(pb) - 45)
+raise SystemExit(0 if darkened > 3000 else 1)
+PY
+then
+    echo "window opacity:  OK (30% dimmed the client tile)"
+else
+    fail "window opacity:  FAILED (no visible dimming)"
+fi
+rm -f "$ART/.op-before.ppm" "$ART/.op-after.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --opacity 100
+
 # back to workspace 1 and an OSD bubble via the panel clock click
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --ws 0
 sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1200 18
 sleep 0.5                                 # the bubble fades in
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/06-osd.ppm"
+if python3 - "$ART/06-osd.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+body = im.crop((1036, 656, 1248, 686))
+ink = sum(1 for r, g, b in body.getdata()
+          if r > 125 and g > 110 and b > 90)
+raise SystemExit(0 if ink > 35 else 1)
+PY
+then
+    echo "OSD body text:    OK"
+else
+    fail "OSD body text:    FAILED (body line did not paint)"
+fi
 
 # The pinned rightmost session applet opens its native dropdown; assert
 # that the menu actually paints, then toggle it closed again.
@@ -259,6 +579,19 @@ else
 fi
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
 rm -f "$ART/.session-before.ppm"
+
+# Sleep runs immediately; a fake systemctl records the request, proving
+# the async poller accepted the action rather than reporting a start failure.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+sleep 0.2
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 85
+sleep 0.5
+if [ -s "$FAKE_SYSTEMCTL_STATE" ] &&
+        grep -q '^suspend$' "$FAKE_SYSTEMCTL_STATE"; then
+    echo "session action:   OK (async systemctl request started)"
+else
+    fail "session action:   FAILED (request did not start)"
+fi
 
 # --- settings GUI (opened by the standalone galaxy-settings app) -------
 # The .desktop entry runs tools/galaxy-settings, which asks the shell
@@ -339,11 +672,21 @@ wait "$GALAXY_PID" 2>/dev/null
 # --- narrow screen: 3-segment layout + overflow popover ---------------
 # A 640 px bar cannot fit both side segments, so the layout engine
 # sheds the innermost right-segment applet (sysmon) into the popover
-# and shows a chevron.  Asserted: the chevron chip is really painted
-# (a PRIMARY_CONTAINER-colored chip left of the status group), the
-# popover opens on click (pixel diff below the bar), and the chevron
-# toggles it closed again.
+# and shows a chevron.  To keep the assertion deterministic across
+# text engines (Xft and Pango measure slightly differently), the run
+# gets its own XDG_CONFIG_HOME with a deliberately wide clock, so the
+# right segment provably cannot fit.  Asserted: the chevron chip is
+# really painted, the popover opens on click (pixel diff below the
+# bar), and the chevron toggles it closed again.
 NARROW_ID=":94"
+mkdir -p "$ART/xdg/galaxyshell"
+cat >"$ART/xdg/galaxyshell/galaxy.conf" <<'NARROW_CONF'
+[clock]
+date_format = %A %d %B
+time_format = %H:%M:%S
+[windows]
+titlebar_position = left
+NARROW_CONF
 Xvfb "$NARROW_ID" -screen 0 640x480x24 -nolisten tcp \
     >"$ART/xvfb-narrow.log" 2>&1 &
 XVFB_PID=$!
@@ -355,13 +698,38 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.1
 done
-DISPLAY="$NARROW_ID" "$HERE/../galaxy" >"$ART/galaxy-narrow.log" 2>&1 &
+XDG_CONFIG_HOME="$ART/xdg" DISPLAY="$NARROW_ID" "$HERE/../galaxy" \
+    >"$ART/galaxy-narrow.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1
 DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2
 DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/11-narrow-bar.ppm"
+LEFT_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" \
+    --active-client-offset)
+LEFT_X=$(echo "$LEFT_OFFSET" | cut -d' ' -f1)
+LEFT_Y=$(echo "$LEFT_OFFSET" | cut -d' ' -f2)
+if [ "$LEFT_X" = "30" ] && [ "$LEFT_Y" = "8" ]; then
+    echo "left titlebar:    OK (client inset $LEFT_OFFSET)"
+else
+    fail "left titlebar:    FAILED (client inset $LEFT_OFFSET)"
+fi
+
+# A client configuration request must not move the child inside its
+# frame. Issue one through the test helper and verify the inset remains
+# exactly the configured left-titlebar offset.
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --move-active-client 73 91
+sleep 0.3
+ANCHOR_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" \
+    --active-client-offset)
+ANCHOR_X=$(echo "$ANCHOR_OFFSET" | cut -d' ' -f1)
+ANCHOR_Y=$(echo "$ANCHOR_OFFSET" | cut -d' ' -f2)
+if [ "$ANCHOR_X" = "30" ] && [ "$ANCHOR_Y" = "8" ]; then
+    echo "client anchor:    OK (move request denied)"
+else
+    fail "client anchor:    FAILED (client inset $ANCHOR_OFFSET)"
+fi
 
 CHEVX=$(python3 - "$ART/11-narrow-bar.ppm" <<'PY'
 import sys

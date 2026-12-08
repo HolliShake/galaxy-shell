@@ -1,0 +1,6 @@
+[submodule "Icons/gruvbox-cursors"]
+	path = Icons/gruvbox-cursors
+	url = https://github.com/HolliShake/gruvbox-cursors.git
+[submodule "Themes/Gruvbox-GTK-Theme"]
+	path = Themes/Gruvbox-GTK-Theme
+	url = https://github.com/HolliShake/Gruvbox-GTK-Theme.git

@@ -3,22 +3,22 @@
  */
 #include "icons.h"
 
-void icon_strokes_draw(Window w, int x, int y, int size, XRenderColor color,
+void icon_strokes_draw(Window w, int x, int y, int size, GalaxyColor color,
                        double stroke_width,
                        const IconStrokeSegment *segments, int count)
 {
-    if (size < 1 || stroke_width <= 0.0 || !segments ||
-            count < 1)
+    if (size < 1 || stroke_width <= 0.0 || !segments || count < 1)
         return;
 
-    GalaxyCairo canvas;
-    if (!galaxy_cairo_begin(&canvas, w))
+    cairo_t *context = gdraw_context(w);
+    if (!context)
         return;
 
+    /* the design grid is 16 units: cairo_scale makes every stroke
+     * resolution independent at the requested size */
     double scale = (double)size / 16.0;
-    cairo_t *context = canvas.context;
-    cairo_set_source_rgba(context, 0, 0, 0, 0);
-
+    cairo_save(context);
+    cairo_new_path(context);
     for (int i = 0; i < count; i++) {
         if (segments[i].x1 == segments[i].x2 &&
                 segments[i].y1 == segments[i].y2)
@@ -28,8 +28,8 @@ void icon_strokes_draw(Window w, int x, int y, int size, XRenderColor color,
         cairo_line_to(context, x + segments[i].x2 * scale,
                       y + segments[i].y2 * scale);
     }
-    galaxy_cairo_source(context, color);
+    gdraw_source(context, color);
     cairo_set_line_width(context, stroke_width * scale);
     cairo_stroke(context);
-    galaxy_cairo_end(&canvas);
+    cairo_restore(context);
 }

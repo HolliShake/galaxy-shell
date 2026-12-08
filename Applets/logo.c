@@ -8,10 +8,6 @@
 #include "applets.h"
 #include "../Icons/internal/icons.h"
 
-/* Hit rectangle in window-local coordinates; refreshed by every draw
- * so clicks always match what is on screen. */
-static int s_hit_x, s_hit_w;
-
 int applet_logo_width(void)
 {
     return 28;                                /* the icon square          */
@@ -19,7 +15,7 @@ int applet_logo_width(void)
 
 /*
  * applet_logo_draw() — paint the shared grid icon at the incoming
- * cursor and reserve its hit target around it.
+ * cursor and register its hit target around it.
  */
 int applet_logo_draw(Window w, int x)
 {
@@ -28,18 +24,8 @@ int applet_logo_draw(Window w, int x)
     int y = (H - size) / 2;
     icon_launcher_draw(w, x, y, size, size / 4);
 
-    s_hit_x = x - 4;                          /* a little slop either side */
-    s_hit_w = size + 8;
+    panel_region_add(x, size, 0);
     return x + size;
-}
-
-/*
- * applet_logo_hit() — did a click land on the launcher button?
- * px is the window-local x coordinate of the press.
- */
-bool applet_logo_hit(int px)
-{
-    return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 /*

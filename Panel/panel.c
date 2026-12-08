@@ -25,9 +25,18 @@
  *
  * Content lives in Applets/ and is composed through the
  * g_panel_applets registry in Applets/applets.c.
+ *
+ * Drawing goes through the Cairo canvas (Common/draw.c): every pixel
+ * is painted into the bar's off-screen double buffer and blitted once
+ * per frame; hover glow and press feedback repaint only the dirty
+ * rectangles of the applets they belong to.  Input routes through the
+ * shared hit-region table (panel_region_begin/add, polybar-style
+ * action blocks): the applets' draw hooks register clickable
+ * rectangles, and ButtonPress, ButtonRelease, wheel and MotionNotify
+ * all look the region under the pointer up in that one list.
  */
 #include "galaxy/galaxy.h"
-#include "galaxy/cairo_draw.h"
+#include "galaxy/draw.h"
 
 /* Layout constants — the geometry contract of the bar. */
 #define PANEL_EDGE  14     /* outer margin from the screen edges       */
@@ -41,18 +50,160 @@
 static bool  s_over[MAX_APPLETS];      /* lives in the popover?        */
 static int   s_target[MAX_APPLETS];    /* layout-assigned panel x      */
 static double s_cur[MAX_APPLETS];      /* animated x (exp-approach)    */
-static bool  s_laid_out;               /* first layout done?           */
+static bool  s_laid_out;               /* first layout done?          */
 
 /* The center segment's box (the title applet centers inside it). */
 static int s_center_x, s_center_w;
 
-/* Overflow chevron per side segment: x position, -1 when absent.
- * Hit rectangles are refreshed by every paint. */
-static int s_chev_x[2];                /* [0] = left, [1] = right      */
-static int s_chev_hit_x[2], s_chev_hit_w[2];
+/* Overflow chevron per side segment: x position, -1 when absent. */
+static int s_chev_x[2];
 
-/* Animation clock for the glide. */
+/* ------------------------------------------------------------------ */
+/* Hit regions — the one click-routing table                           */
+/* ------------------------------------------------------------------ */
+
+/* A registered clickable rectangle.  Registered during paint by the
+ * applets' draw hooks (and by the chevrons) and looked up by
+ * ButtonPress / wheel / MotionNotify.  applet < 0 marks a chevron:
+ * action is then the PanelSegment it opens the popover for. */
+typedef struct {
+    Window window;                     /* bar or popover               */
+    int x, y, w, h;                   /* window-local rect             */
+    int applet;                        /* registry index, or -1 chevron */
+    int action;                        /* applet-specific action id     */
+    unsigned button;                   /* which button triggers it      */
+} HitRegion;
+
+#define MAX_REGIONS 48                 /* pills + applets + chevrons   */
+
+static HitRegion s_regions[MAX_REGIONS];
+static int       s_region_count;
+static int       s_last_action;        /* action of the routed region  */
+
+/* The current registration context: which window is being painted and
+ * which applet's draw hook is running.  paint() and popover_paint()
+ * set these around every applet draw call. */
+static Window g_region_window;
+static int    s_region_applet;
+
+/* Animation clock for the glide and the hover easing. */
 static unsigned long s_last_tick;
+
+/* Per-applet interactive state (hover glow / press feedback), eased by
+ * panel_tick and repainted only over the applet's dirty rectangle. */
+static double s_hover[MAX_APPLETS];    /* eased glow intensity 0..1     */
+static double s_hover_target[MAX_APPLETS];
+static bool   s_pressed[MAX_APPLETS];
+
+/* The on-bar bounding rectangle of each applet's regions — where its
+ * hover glow paints.  Refreshed by every region registration. */
+static int s_rect_x0[MAX_APPLETS], s_rect_x1[MAX_APPLETS];
+
+/*
+ * panel_region_begin() — start a paint on window <w>: forget the
+ * regions that window's previous paint registered and make it the
+ * registration target.  Applet hover rectangles reset with them.
+ */
+void panel_region_begin(Window w)
+{
+    int kept = 0;
+    for (int i = 0; i < s_region_count; i++)
+        if (s_regions[i].window != w)
+            s_regions[kept++] = s_regions[i];
+    s_region_count = kept;
+    g_region_window = w;
+    if (w == g_panel_win)
+        for (int i = 0; i < g_panel_applet_count; i++)
+            s_rect_x0[i] = s_rect_x1[i] = 0;
+}
+
+/*
+ * panel_region_add() — register a clickable rectangle at the current
+ * context (window + applet).  x .. x+wd, full strip height; <action>
+ * is the id click() reads back through panel_hit_action().  The first
+ * region for an applet also (re)seeds its hover rectangle.
+ */
+void panel_region_add(int x, int wd, int action)
+{
+    int applet = s_region_applet;
+    if (wd < 1)
+        return;
+    int idx = -1;
+    for (int i = 0; i < s_region_count; i++)
+        if (s_regions[i].window == g_region_window &&
+                s_regions[i].applet == applet && s_regions[i].action == action)
+            idx = i;                    /* same part repainted: reuse   */
+    if (idx < 0) {
+        if (s_region_count >= MAX_REGIONS)
+            return;                     /* table full: not clickable    */
+        idx = s_region_count++;
+        s_regions[idx] = (HitRegion){ .window = g_region_window,
+                                      .applet = applet, .action = action,
+                                      .button = Button1 };
+    }
+    int H = panel_height();
+    s_regions[idx].x = x - 3;                  /* fit inside 6+ px gaps */
+    s_regions[idx].y = 0;
+    s_regions[idx].w = wd + 6;
+    s_regions[idx].h = H;
+
+    if (applet >= 0 && applet < MAX_APPLETS) {
+        if (s_rect_x0[applet] >= s_rect_x1[applet] ||
+                x - 2 < s_rect_x0[applet])
+            s_rect_x0[applet] = x - 2;
+        if (x + wd + 2 > s_rect_x1[applet])
+            s_rect_x1[applet] = x + wd + 2;
+    }
+}
+
+/* Set which applet's draw hook is running (registration context). */
+void panel_region_applet(int index)
+{
+    s_region_applet = index;
+}
+
+/*
+ * region_find() — the region under (x, y) on window <w>, or null.
+ */
+static const HitRegion *region_find(Window w, int x, int y)
+{
+    for (int i = 0; i < s_region_count; i++) {
+        const HitRegion *r = &s_regions[i];
+        if (r->window != w)
+            continue;
+        if (x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h)
+            return r;
+    }
+    return nullptr;
+}
+
+int panel_hit_action(void)
+{
+    return s_last_action;
+}
+
+/*
+ * panel_region_lookup() — which applet's rectangle on window <w>
+ * contains (x, y)?  Shared by the bar's own routing and by the
+ * overflow popover (the applets register regions for both windows
+ * through the same table).  Returns false when nothing matches;
+ * on a match *applet is the registry index (>= 0) and *action the
+ * region's action id.
+ */
+bool panel_region_lookup(Window w, int x, int y, int *applet, int *action)
+{
+    const HitRegion *r = region_find(w, x, y);
+    if (!r)
+        return false;
+    /* the matched action becomes readable to click() through
+     * panel_hit_action() — the routing contract of the table */
+    s_last_action = r->action;
+    if (applet)
+        *applet = r->applet;
+    if (action)
+        *action = r->action;
+    return true;
+}
 
 /* ------------------------------------------------------------------ */
 /* Layout                                                              */
@@ -220,6 +371,8 @@ static void layout(void)
     /* Commit: remember which applets overflow and seed animation. */
     for (int i = 0; i < n && i < MAX_APPLETS; i++) {
         s_over[i] = over[i];
+        s_rect_x0[i] = 0;                   /* reseeded by regions     */
+        s_rect_x1[i] = 0;
         if (!s_laid_out)
             s_cur[i] = s_target[i];         /* first layout: no glide */
     }
@@ -241,25 +394,27 @@ static void draw_chevron(Window w, int x, bool point_left)
 {
     int H = panel_height();
     int ph = 22, py = (H - ph) / 2;
-    XftFont *f = font_get(FONT_PANEL_BOLD);
+    GFont *f = gfont_get(FONT_PANEL_BOLD);
     const char *g = point_left ? "\u00ab" : "\u00bb";
 
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PRIMARY),
-                                  x, py, CHEVRON_W, ph, ph / 2);
-        galaxy_cairo_end(&canvas);
-    }
-    draw_text(w, f, x + CHEVRON_W / 2 - text_width(f, g) / 2,
-              py + ph / 2 + 4, g, pal(PAL_BG));
+    gdraw_round_rect(w, theme_color(PAL_PRIMARY), (GalaxyColor){0},
+                     x, py, CHEVRON_W, ph, ph / 2);
+    if (f)
+        gdraw_text(w, f, x + CHEVRON_W / 2 - gfont_text_width(f, g) / 2,
+                   py + ph / 2 + 4, g, theme_color(PAL_BG));
+
+    /* the chevron registers its own region: action = the segment */
+    s_region_applet = -1;
+    panel_region_add(x - 2, CHEVRON_W + 4,
+                     point_left ? SEG_LEFT : SEG_RIGHT);
 }
 
 /*
- * paint() — repaint the whole panel at the CURRENT (animated)
- * positions: opaque background, every visible applet at its cursor,
- * and the chevrons for segments with overflow.  Hit rectangles are
- * refreshed by the applets' draw hooks, so clicks always match what
- * is on screen, even mid-glide.
+ * paint() — repaint the bar at the CURRENT (animated) positions into
+ * its Cairo double buffer and blit once: opaque background, every
+ * visible applet at its cursor, hover glow / press feedback, and the
+ * overflow chevrons.  Callers may gdraw_clip_push() a dirty rectangle
+ * first — everything outside it keeps the previous frame's pixels.
  */
 static void paint(void)
 {
@@ -269,31 +424,73 @@ static void paint(void)
     int H = panel_height();
 
     /* solid surface prevents content behind the panel showing through */
-    win_fill(w, pal(PAL_PANEL), 0, 0, sw, H);
+    gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, sw, H);
 
-    /* applets at their animated positions */
+    /* applets at their animated positions; each draw hook registers
+     * its clickable rectangles into the shared hit-region table */
+    panel_region_begin(w);
     for (int i = 0; i < g_panel_applet_count; i++) {
         if (s_over[i])
             continue;                       /* lives in the popover   */
         int x = (int)(s_cur[i] + 0.5);
+        panel_region_applet(i);
         g_panel_applets[i].draw(w, x);
     }
 
-    /* the overflow chevrons */
-    if (s_chev_x[0] >= 0) {
-        draw_chevron(w, s_chev_x[0], false);        /* left: points right */
-        s_chev_hit_x[0] = s_chev_x[0] - 4;
-        s_chev_hit_w[0] = CHEVRON_W + 8;
-    } else {
-        s_chev_hit_w[0] = 0;
+    /* hover glow and press feedback over the applets' rectangles */
+    for (int i = 0; i < g_panel_applet_count; i++) {
+        double glow = s_hover[i];
+        if (s_pressed[i])
+            glow = 1.0;                     /* full while pressed       */
+        if (glow <= 0.02 || s_rect_x1[i] <= s_rect_x0[i])
+            continue;
+        GalaxyColor tint = s_pressed[i]
+            ? gcolor(0, 0, 0, (int)(0x50 * glow))
+            : gcolor(255, 255, 255, (int)(0x20 * glow));
+        gdraw_round_rect(w, tint, (GalaxyColor){0},
+                         s_rect_x0[i], 2, s_rect_x1[i] - s_rect_x0[i],
+                         H - 4, 6);
     }
-    if (s_chev_x[1] >= 0) {
-        draw_chevron(w, s_chev_x[1], true);         /* right: points left */
-        s_chev_hit_x[1] = s_chev_x[1] - 4;
-        s_chev_hit_w[1] = CHEVRON_W + 8;
-    } else {
-        s_chev_hit_w[1] = 0;
+
+    /* the overflow chevrons (regions carry their segment as action) */
+    panel_region_applet(-1);
+    if (s_chev_x[0] >= 0)
+        draw_chevron(w, s_chev_x[0], false);       /* left: points right */
+    if (s_chev_x[1] >= 0)
+        draw_chevron(w, s_chev_x[1], true);        /* right: points left */
+
+    gdraw_flush(w);
+}
+
+/*
+ * paint_dirty() — repaint only the union of the given applets' (and
+ * optionally the pointer's) rectangles: clip the canvas, run the
+ * normal paint (the persistent buffer keeps every other pixel), blit.
+ * This is what hover transitions and press feedback use so the rest
+ * of the bar is never repainted.
+ */
+static void paint_dirty(int a, int b)
+{
+    if (!g_panel_win)
+        return;
+    int x0 = sw, x1 = 0;
+    int idx[2] = { a, b };
+    for (int k = 0; k < 2; k++) {
+        int i = idx[k];
+        if (i < 0 || i >= g_panel_applet_count || s_over[i])
+            continue;
+        if (s_rect_x1[i] <= s_rect_x0[i])
+            continue;
+        if (s_rect_x0[i] < x0)
+            x0 = s_rect_x0[i];
+        if (s_rect_x1[i] > x1)
+            x1 = s_rect_x1[i];
     }
+    if (x1 <= x0)
+        return;
+    gdraw_clip_push(g_panel_win, x0, 0, x1 - x0, panel_height());
+    paint();
+    gdraw_clip_pop(g_panel_win);
 }
 
 /* ------------------------------------------------------------------ */
@@ -303,49 +500,36 @@ static void paint(void)
 /*
  * panel_init() — create and map the panel window.
  *
- * The window is override-redirect (no WM manages it — we position and
- * restack it ourselves) and painted entirely by us (background_pixmap
- * None).  When the compositor runs and a 32-bit visual exists it is an
- * ARGB window in composited mode; the panel surface itself stays opaque.
- * Otherwise it inherits the parent visual and also renders opaque.
+ * The surface is created through the backend interface: an
+ * override-redirect (unmanaged — we position and restack it
+ * ourselves) glass surface we paint every pixel of.  When the
+ * compositor runs and a 32-bit visual exists it is an ARGB window;
+ * the panel surface itself stays opaque.  Otherwise it inherits the
+ * parent visual and also renders opaque.
  */
 void panel_init(void)
 {
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = True;          /* unmanaged strip           */
-    attrs.event_mask = ExposureMask | ButtonPressMask;   /* redraw + clicks */
-    attrs.background_pixmap = None;          /* we paint every pixel ourselves */
-    attrs.colormap = g_argb_cmap;
-    attrs.border_pixel = 0;
-
-    if (g_composite && g_have_argb) {
-        /* composited path: ARGB visual, painted with an opaque surface */
-        g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, panel_height(), 0,
-                                    32, InputOutput, g_argb_visual,
-                                    CWEventMask | CWBackPixmap | CWOverrideRedirect |
-                                    CWColormap | CWBorderPixel, &attrs);
-    } else {
-        /* software path: inherit the screen visual */
-        g_panel_win = XCreateWindow(dpy, root, 0, 0, (unsigned)sw, panel_height(), 0,
-                                    CopyFromParent, InputOutput, CopyFromParent,
-                                    CWEventMask | CWBackPixmap | CWOverrideRedirect,
-                                    &attrs);
-    }
-    XMapWindow(dpy, g_panel_win);
+    GalaxySurfaceDesc desc = surface_desc(
+        0, 0, sw, panel_height(),
+        GEM_EXPOSE | GEM_PRESS | GEM_RELEASE | GEM_MOTION | GEM_LEAVE,
+        true, true);
+    g_panel_win = backend_surface_create(&desc);
+    backend_surface_map(g_panel_win);
     panel_update();                          /* first layout + paint */
 }
 
 /*
  * panel_resize() — apply a new [panel] height live: move/resize the
- * strip to the new extent, re-align the tray host and relayout.
+ * strip to the new extent, resize the Cairo double buffer, re-align
+ * the tray host and relayout.
  */
 void panel_resize(void)
 {
     if (!g_panel_win)
         return;
-    XMoveResizeWindow(dpy, g_panel_win, 0, 0, (unsigned)sw,
+    backend_surface_configure(g_panel_win, 0, 0, (unsigned)sw,
                       (unsigned)panel_height());
-    galaxy_cairo_resize(g_panel_win, sw, panel_height());
+    gdraw_resize(g_panel_win, sw, panel_height());
     tray_panel_update();                 /* the tray host follows suit */
     panel_update();
 }
@@ -367,10 +551,26 @@ void panel_update(void)
 }
 
 /*
+ * panel_expose() — repaint a freshly exposed piece of the bar.  The
+ * strip is one row tall, so the exposed region grows to the full
+ * width and the paint is clipped to it; the rest of the buffer is
+ * still valid.
+ */
+void panel_expose(int x, int y, int w, int h)
+{
+    if (!g_panel_win || w < 1 || h < 1)
+        return;
+    gdraw_clip_push(g_panel_win, x, y, w, h);
+    paint();
+    gdraw_clip_pop(g_panel_win);
+}
+
+/*
  * panel_tick() — the animation driver, called every main-loop pass:
  * glides every applet toward its layout target with the shared
  * exponential-approach easing (frame-rate independent), repainting
- * whenever something moved, and advances the popover slide.
+ * whenever something moved, advances the hover glow easing with a
+ * dirty-rectangle repaint per applet, and slides the popover.
  */
 void panel_tick(void)
 {
@@ -396,8 +596,28 @@ void panel_tick(void)
                                      (double)elapsed);
         moved = true;
     }
-    if (moved)
+    if (moved) {
         paint();
+        popover_tick();
+        return;                             /* full paint covers hover */
+    }
+
+    /* hover glow easing — repaint only the applets whose glow moved */
+    bool glowed = false;
+    for (int i = 0; i < g_panel_applet_count; i++) {
+        if (fabs(s_hover[i] - s_hover_target[i]) < 0.01) {
+            s_hover[i] = s_hover_target[i];
+            continue;
+        }
+        s_hover[i] = anim_exp_approach(s_hover[i], s_hover_target[i],
+                                       120.0, (double)elapsed);
+        glowed = true;
+    }
+    if (glowed) {
+        for (int i = 0; i < g_panel_applet_count; i++)
+            if (s_hover[i] > 0.01 || s_hover_target[i] > 0.01)
+                paint_dirty(i, -1);
+    }
 
     popover_tick();
 }
@@ -430,51 +650,99 @@ int panel_overflow_anchor(void)
 }
 
 /*
- * panel_click() — route a button press on the panel.
- *
- * Only the left button is interactive (plus the wheel: buttons 4/5 go
- * to the hovered applet's wheel hook).  The chevrons are checked
- * first, then the applet registry: the first applet whose hit()
- * claims the x coordinate gets its click() run.  Applets that
- * overflowed are skipped — they are not on the bar.
+ * panel_click() — route a button press on the bar through the
+ * hit-region table: the chevrons open the popover, applet regions run
+ * their click() (with the matched action id readable via
+ * panel_hit_action()), and wheel scrolls go to the hovered applet's
+ * wheel hook.  Pressing an applet also engages its press feedback.
  */
-void panel_click(XButtonEvent *ev)
+void panel_click(const GalaxyPointerEvent *ev)
 {
     int x = ev->x;                           /* panel-local x coordinate  */
-    (void)ev->y;                             /* y is irrelevant on a strip */
+    int y = ev->y;
 
     /* wheel scrolls: routed to the hovered applet's wheel hook */
-    if (ev->button == 4 || ev->button == 5) {
-        for (int i = 0; i < g_panel_applet_count; i++) {
-            const PanelApplet *a = &g_panel_applets[i];
-            if (s_over[i] || !a->hit || !a->wheel)
-                continue;
-            if (a->hit(x)) {
-                a->wheel(ev->button == 4 ? 1 : -1);
-                return;
-            }
+    if (ev->button == GBUTTON_WHEEL_UP || ev->button == GBUTTON_WHEEL_DN) {
+        const HitRegion *r = region_find(g_panel_win, x, y);
+        if (r && r->applet >= 0 &&
+                g_panel_applets[r->applet].wheel) {
+            g_panel_applets[r->applet].wheel(
+                ev->button == GBUTTON_WHEEL_UP ? 1 : -1);
         }
         return;
     }
     if (ev->button != 1)                     /* only the left button acts */
         return;
 
-    /* the overflow chevrons open the popover */
-    for (int side = 0; side < 2; side++) {
-        if (s_chev_hit_w[side] &&
-                x >= s_chev_hit_x[side] && x < s_chev_hit_x[side] + s_chev_hit_w[side]) {
-            popover_toggle(side == 0 ? SEG_LEFT : SEG_RIGHT);
-            return;
-        }
+    const HitRegion *r = region_find(g_panel_win, x, y);
+    if (!r)
+        return;
+    if (r->applet < 0) {
+        /* the overflow chevrons open the popover (action = segment) */
+        popover_toggle(r->action == SEG_LEFT ? SEG_LEFT : SEG_RIGHT);
+        return;
     }
+    s_last_action = r->action;
+    s_pressed[r->applet] = true;              /* press feedback          */
+    paint_dirty(r->applet, -1);
+    g_panel_applets[r->applet].click();
+}
 
+/*
+ * panel_motion() — pointer moved over the bar: retarget the hover
+ * glow (eased by panel_tick) and repaint just the old and new
+ * applets' rectangles.
+ */
+void panel_motion(const GalaxyPointerEvent *ev)
+{
+    if (ev->window != g_panel_win)
+        return;
+    const HitRegion *r = region_find(g_panel_win, ev->x, ev->y);
+    int target = (r && r->applet >= 0) ? r->applet : -1;
+    if (target >= 0 && strcmp(g_panel_applets[target].name, "pills") == 0)
+        target = -1;
+
+    int previous = -1;
     for (int i = 0; i < g_panel_applet_count; i++) {
-        const PanelApplet *a = &g_panel_applets[i];
-        if (s_over[i] || !a->hit)
-            continue;
-        if (a->hit(x)) {
-            a->click();                      /* run the applet's action */
-            return;
+        if (s_hover_target[i] > 0.0)
+            previous = i;
+        s_hover_target[i] = (i == target) ? 1.0 : 0.0;
+    }
+    if (target != previous) {
+        /* seed the new glow instantly visible at ~0.15 so the user
+         * sees the hover before the easing warms up */
+        if (target >= 0 && s_hover[target] < 0.15)
+            s_hover[target] = 0.15;
+        if (previous >= 0 && target != previous)
+            paint_dirty(previous, target);
+        else if (target >= 0)
+            paint_dirty(target, -1);
+    }
+}
+
+/*
+ * panel_leave() — pointer left the bar: fade every hover glow out.
+ */
+void panel_leave(void)
+{
+    for (int i = 0; i < g_panel_applet_count; i++) {
+        s_hover_target[i] = 0.0;
+        s_pressed[i] = false;
+    }
+}
+
+/*
+ * panel_release() — the button came up on the bar: end the pressed
+ * applet's press feedback.
+ */
+void panel_release(const GalaxyPointerEvent *ev)
+{
+    if (ev->window != g_panel_win)
+        return;
+    for (int i = 0; i < g_panel_applet_count; i++) {
+        if (s_pressed[i]) {
+            s_pressed[i] = false;
+            paint_dirty(i, -1);
         }
     }
 }

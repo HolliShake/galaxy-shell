@@ -12,6 +12,9 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
 #include "../Icons/internal/icons.h"
+#include <ctype.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 /* Dock geometry constants (px). */
 #define TB_PAD           8
@@ -25,7 +28,8 @@
 #define TB_BOTTOM_GAP   12
 #define TB_CORNER_RADIUS 18
 #define TB_MAX_CLIENTS 128
-#define TB_MAX_BUTTONS (TB_MAX_CLIENTS + 1)
+#define TB_MAX_PINS 32
+#define TB_MAX_BUTTONS (TB_MAX_CLIENTS + TB_MAX_PINS + 1)
 
 /*
  * btn — the hit rectangles of dock items currently on screen, in dock
@@ -34,6 +38,8 @@
 static struct {
     Client *c;
     bool    launcher;
+    bool    pinned;
+    char    app_id[96];
     int     x, w;
     double  scale, target_scale;
 } s_btn[TB_MAX_BUTTONS];
@@ -47,6 +53,94 @@ static int tb_gap = TB_GAP;
 static double tb_slide;
 static unsigned long tb_last_tick, tb_force_visible_until;
 static bool tb_hidden;
+static char s_pins[TB_MAX_PINS][96];
+static int s_pin_n;
+
+static bool taskbar_pin_path(char *out, int size)
+{
+    const char *home = getenv("XDG_CONFIG_HOME");
+    if (home && *home == '/')
+        return snprintf(out, (size_t)size,
+                        "%s/galaxyshell/pinned-apps", home) < size;
+    home = getenv("HOME");
+    if (!home || !*home)
+        return false;
+    return snprintf(out, (size_t)size,
+                    "%s/.config/galaxyshell/pinned-apps", home) < size;
+}
+
+static void taskbar_load_pins(void)
+{
+    char path[1024];
+    if (!taskbar_pin_path(path, sizeof path))
+        return;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char line[128];
+    while (s_pin_n < TB_MAX_PINS && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!*line || !launcher_app_info(line, nullptr, 0))
+            continue;
+        bool duplicate = false;
+        for (int i = 0; i < s_pin_n; i++)
+            if (strcmp(s_pins[i], line) == 0)
+                duplicate = true;
+        if (!duplicate)
+            snprintf(s_pins[s_pin_n++], sizeof s_pins[0], "%.95s", line);
+    }
+    fclose(f);
+}
+
+static bool taskbar_save_pins(void)
+{
+    char path[1024];
+    if (!taskbar_pin_path(path, sizeof path))
+        return false;
+    char *slash = strrchr(path, '/');
+    if (!slash)
+        return false;
+    *slash = '\0';
+    if (mkdir(path, 0755) < 0 && errno != EEXIST)
+        return false;
+    *slash = '/';
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return false;
+    for (int i = 0; i < s_pin_n; i++)
+        fprintf(f, "%s\n", s_pins[i]);
+    return fclose(f) == 0;
+}
+
+static void taskbar_toggle_pin(const char *id)
+{
+    if (!id || !*id || !launcher_app_info(id, nullptr, 0))
+        return;
+    for (int i = 0; i < s_pin_n; i++) {
+        if (strcmp(s_pins[i], id) != 0)
+            continue;
+        memmove(&s_pins[i], &s_pins[i + 1],
+                (size_t)(s_pin_n - i - 1) * sizeof s_pins[0]);
+        s_pin_n--;
+        if (!taskbar_save_pins())
+            osd_message("Dock", "Could not save the pinned apps");
+        taskbar_update();
+        return;
+    }
+    if (s_pin_n >= TB_MAX_PINS) {
+        osd_message("Dock", "The pinned app limit was reached");
+        return;
+    }
+    snprintf(s_pins[s_pin_n++], sizeof s_pins[0], "%s", id);
+    if (!taskbar_save_pins())
+        osd_message("Dock", "Could not save the pinned apps");
+    else {
+        char name[96];
+        if (launcher_app_info(id, name, sizeof name))
+            osd_message("Dock", name);
+    }
+    taskbar_update();
+}
 
 static int taskbar_icon_size(void)
 {
@@ -89,15 +183,20 @@ static void taskbar_update_targets(void)
 }
 
 static void taskbar_set_button(int index, Client *c, bool launcher,
-                               int x, int w)
+                               const char *app_id, bool pinned, int x, int w)
 {
     if (s_btn[index].c != c || s_btn[index].launcher != launcher ||
+            s_btn[index].pinned != pinned ||
+            strcmp(s_btn[index].app_id, app_id ? app_id : "") != 0 ||
             s_btn[index].scale <= 0.0) {
         s_btn[index].scale = 1.0;
         s_btn[index].target_scale = 1.0;
     }
     s_btn[index].c = c;
     s_btn[index].launcher = launcher;
+    s_btn[index].pinned = pinned;
+    snprintf(s_btn[index].app_id, sizeof s_btn[index].app_id,
+             "%s", app_id ? app_id : "");
     s_btn[index].x = x;
     s_btn[index].w = w;
 }
@@ -150,6 +249,7 @@ bool taskbar_geometry(int *x, int *y, int *w, int *h)
  */
 void taskbar_init(void)
 {
+    taskbar_load_pins();
     int H = taskbar_height() - TB_BOTTOM_GAP;
     XSetWindowAttributes attrs;
     attrs.override_redirect = True;
@@ -327,18 +427,52 @@ static void draw_button(Window w, Client *c, bool launcher,
         galaxy_cairo_stroke_rounded(canvas.context,
                                     pal_alpha(PAL_FRAME, 0x60),
                                     ix, iy, icon_size, icon_size, radius, 1);
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_TEXT_DIM),
-                                  center_x - TB_ICON_DOT / 2,
-                                  max_icon_y + max_icon_size +
-                                      TB_ICON_DOT_GAP,
-                                  TB_ICON_DOT, TB_ICON_DOT,
-                                  TB_ICON_DOT / 2);
+        if (c)
+            galaxy_cairo_fill_rounded(canvas.context, pal(PAL_TEXT_DIM),
+                                      center_x - TB_ICON_DOT / 2,
+                                      max_icon_y + max_icon_size +
+                                          TB_ICON_DOT_GAP,
+                                      TB_ICON_DOT, TB_ICON_DOT,
+                                      TB_ICON_DOT / 2);
         galaxy_cairo_end(&canvas);
     }
 
-    if (!taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size)) {
-        icon_fallback_draw(w, ix + inset, iy + inset, inner_size,
-                           (unsigned)index, c->name);
+    bool drawn = false;
+    if (s_btn[index].app_id[0])
+        drawn = launcher_draw_app_icon(w, s_btn[index].app_id,
+                                       ix + inset, iy + inset, inner_size);
+    if (!drawn && c)
+        drawn = taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size);
+    if (!drawn) {
+        GalaxyCairo icon_canvas;
+        if (galaxy_cairo_begin(&icon_canvas, w)) {
+            galaxy_cairo_fill_rounded(
+                icon_canvas.context, pal_icon_fallback((unsigned)index),
+                ix + inset, iy + inset, inner_size, inner_size,
+                inner_size / 4);
+            galaxy_cairo_stroke_rounded(
+                icon_canvas.context, rc8(0, 0, 0, 0x30),
+                ix + inset, iy + inset, inner_size, inner_size,
+                inner_size / 4, 1);
+            galaxy_cairo_end(&icon_canvas);
+        }
+        char app_name[96] = "";
+        if (!c)
+            launcher_app_info(s_btn[index].app_id, app_name, sizeof app_name);
+        const char *name = c ? c->name : app_name;
+        while (*name == ' ')
+            name++;
+        char initial[] = {
+            (char)toupper((unsigned char)(*name ? *name : '?')), '\0'
+        };
+        XftFont *font = font_get(FONT_LAUNCH_BOLD);
+        if (font) {
+            int tx = ix + inset +
+                     (inner_size - text_width(font, initial)) / 2;
+            int ty = iy + inset +
+                     (inner_size - font->height) / 2 + font->ascent;
+            draw_text(w, font, tx, ty, initial, pal(PAL_BG));
+        }
     }
 
 }
@@ -354,13 +488,36 @@ void taskbar_update(void)
     Window w = tb_win;
     int dock_h = taskbar_height() - TB_BOTTOM_GAP;
 
+    Client *pinned_clients[TB_MAX_PINS] = { 0 };
     Client *list[TB_MAX_CLIENTS];
-    int n_clients = 0;
+    int n_clients = 0, n_pins = 0;
+    for (int i = 0; i < s_pin_n; i++) {
+        for (Client *c = g_clients; c; c = c->next) {
+            if (c->ws != ws_current || c->dock || c->hidden)
+                continue;
+            char id[96];
+            if (launcher_app_id_for_client(c, id, sizeof id) &&
+                    strcmp(id, s_pins[i]) == 0) {
+                pinned_clients[i] = c;
+                break;
+            }
+        }
+        if (launcher_app_info(s_pins[i], nullptr, 0))
+            n_pins++;
+    }
     for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next)
-        if (c->ws == ws_current && !c->dock)
-            list[n_clients++] = c;
+        if (c->ws == ws_current && !c->dock) {
+            bool represented = false;
+            for (int i = 0; i < s_pin_n; i++)
+                if (pinned_clients[i] == c) {
+                    represented = true;
+                    break;
+                }
+            if (!represented)
+                list[n_clients++] = c;
+        }
 
-    int item_count = n_clients + 1;          /* launcher stays available */
+    int item_count = n_clients + n_pins + 1;
     int max_width = sw - 24;
     if (max_width < 1)
         max_width = sw;
@@ -395,28 +552,43 @@ void taskbar_update(void)
     tb_home_y = sh - taskbar_height();
     tb_y = tb_home_y + (int)(tb_slide + 0.5);
     XMoveResizeWindow(dpy, w, tb_x, tb_y, (unsigned)tb_w, (unsigned)tb_h);
+    gdraw_resize(w, tb_w, tb_h);
     galaxy_cairo_resize(w, tb_w, tb_h);
 
-    win_fill(w, rc8(0, 0, 0, 0), 0, 0, tb_w, tb_h);
+    gdraw_fill(w, gcolor(0, 0, 0, 0), 0, 0, tb_w, tb_h);
     if (g_composite && g_have_argb) {
-        win_rounded(w, pal_alpha(PAL_PANEL, 0xe0), pal_alpha(PAL_FRAME, 0x90),
-                    0, 0, tb_w, tb_h, taskbar_corner_radius());
+        gdraw_round_rect(w, theme_color_alpha(PAL_PANEL, 0xe0),
+                         theme_color_alpha(PAL_FRAME, 0x90),
+                         0, 0, tb_w, tb_h, taskbar_corner_radius());
     } else {
-        win_fill(w, pal(PAL_PANEL), 0, 0, tb_w, tb_h);
+        gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, tb_w, tb_h);
     }
 
     s_btn_n = item_count;
     int x = content_x;
-    taskbar_set_button(0, nullptr, true, x, cell);
+    taskbar_set_button(0, nullptr, true, nullptr, false, x, cell);
     x += cell + tb_gap;
 
+    for (int i = 0; i < s_pin_n; i++) {
+        if (!launcher_app_info(s_pins[i], nullptr, 0))
+            continue;
+        int index = 1;
+        for (int prior = 0; prior < i; prior++)
+            if (launcher_app_info(s_pins[prior], nullptr, 0))
+                index++;
+        taskbar_set_button(index, pinned_clients[i], false,
+                           s_pins[i], true, x, cell);
+        x += cell + tb_gap;
+    }
     for (int i = 0; i < n_clients; i++) {
-        int index = i + 1;
-        taskbar_set_button(index, list[i], false, x, cell);
+        int index = i + 1 + n_pins;
+        taskbar_set_button(index, list[i], false, nullptr, false, x, cell);
         x += cell + tb_gap;
     }
     taskbar_update_targets();
-    for (int i = 0; i < s_btn_n; i++)
+    draw_button(w, nullptr, true, s_btn[0].x, s_btn[0].w, tb_h, 0);
+    gdraw_flush(w);
+    for (int i = 1; i < s_btn_n; i++)
         draw_button(w, s_btn[i].c, s_btn[i].launcher,
                     s_btn[i].x, s_btn[i].w, tb_h, i);
 }
@@ -429,18 +601,35 @@ void taskbar_update(void)
  */
 void taskbar_click(XButtonEvent *ev)
 {
-    if (ev->button != 1)
-        return;                              /* left button only */
+    if (ev->button != Button1 && ev->button != Button3)
+        return;
     int x = ev->x;
     for (int i = 0; i < s_btn_n; i++) {
         if (x >= s_btn[i].x && x < s_btn[i].x + s_btn[i].w) {
             if (s_btn[i].launcher) {
-                launcher_toggle();
+                if (ev->button == Button1)
+                    launcher_toggle();
+                return;
+            }
+            if (ev->button == Button3) {
+                char id[96] = "";
+                if (s_btn[i].pinned)
+                    snprintf(id, sizeof id, "%s", s_btn[i].app_id);
+                else if (!s_btn[i].c ||
+                         !launcher_app_id_for_client(s_btn[i].c,
+                                                     id, sizeof id)) {
+                    osd_message("Dock", "No desktop application to pin");
+                    return;
+                }
+                taskbar_toggle_pin(id);
                 return;
             }
             Client *c = s_btn[i].c;
-            if (!c)
+            if (!c) {
+                if (!launcher_launch_id(s_btn[i].app_id))
+                    osd_message("Dock", "Could not launch the pinned app");
                 return;
+            }
             if (c->minimized)
                 wm_restore(c);              /* pull it back out */
             else if (c == g_focused)
@@ -516,7 +705,9 @@ void taskbar_tick(void)
         }
     }
 
-    bool show = !overlaps || animating || reveal_edge || pointer_on_dock ||
+    bool shell_overlay = settings_is_open() || launcher_is_open();
+    bool show = (!overlaps && !shell_overlay) || animating ||
+                reveal_edge || pointer_on_dock ||
                 now < tb_force_visible_until;
     bool hidden = !show;
     if (hidden != tb_hidden) {

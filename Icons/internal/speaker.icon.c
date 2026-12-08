@@ -36,9 +36,10 @@ void icon_speaker_draw(Window w, int x, int y, bool muted)
     static const InternalIconBitmap mute = {
         16, 16, s_speaker_mute_rows
     };
-    XRenderColor body_color = muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT);
+    GalaxyColor body_color = muted ? theme_color(PAL_TEXT_DIM)
+                                   : theme_color(PAL_TEXT);
 
     icon_bitmap_draw(w, x, y, 14, &body, body_color);
     icon_bitmap_draw(w, x, y, 14, muted ? &mute : &waves,
-                     muted ? pal(PAL_DANGER) : body_color);
+                     muted ? theme_color(PAL_DANGER) : body_color);
 }

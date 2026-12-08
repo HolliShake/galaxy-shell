@@ -10,17 +10,16 @@ static const unsigned short s_grid_rows[10] = {
 
 /* Scale the mask as Cairo paths so arbitrary bitmap sizes get smooth edges. */
 void icon_bitmap_draw(Window w, int x, int y, int size,
-                      const InternalIconBitmap *bitmap, XRenderColor color)
+                      const InternalIconBitmap *bitmap, GalaxyColor color)
 {
     if (size < 1 || !bitmap || bitmap->width < 1 || bitmap->width > 16 ||
             bitmap->height < 1 || !bitmap->rows)
         return;
 
-    GalaxyCairo canvas;
-    if (!galaxy_cairo_begin(&canvas, w))
+    cairo_t *context = gdraw_context(w);
+    if (!context)
         return;
 
-    cairo_t *context = canvas.context;
     cairo_save(context);
     cairo_translate(context, x, y);
     cairo_scale(context, (double)size / bitmap->width,
@@ -39,13 +38,12 @@ void icon_bitmap_draw(Window w, int x, int y, int size,
                 cairo_rectangle(context, start, row, col - start, 1);
         }
     }
-    galaxy_cairo_source(context, color);
+    gdraw_source(context, color);
     cairo_fill(context);
     cairo_restore(context);
-    galaxy_cairo_end(&canvas);
 }
 
-void icon_grid_draw(Window w, int x, int y, int size, XRenderColor color)
+void icon_grid_draw(Window w, int x, int y, int size, GalaxyColor color)
 {
     static const InternalIconBitmap bitmap = { 10, 10, s_grid_rows };
     icon_bitmap_draw(w, x, y, size, &bitmap, color);
@@ -57,12 +55,8 @@ void icon_launcher_draw(Window w, int x, int y, int size, int radius)
     if (size < 1)
         return;
 
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PRIMARY_CONTAINER),
-                                  x, y, size, size, radius);
-        galaxy_cairo_end(&canvas);
-    }
+    gdraw_round_rect(w, theme_color(PAL_PRIMARY_CONTAINER), (GalaxyColor){0},
+                     x, y, size, size, radius);
 
     int dot = size / 10;
     if (dot < 1)
@@ -76,6 +70,6 @@ void icon_launcher_draw(Window w, int x, int y, int size, int radius)
     if (grid_size > 0) {
         int grid_x = x + (size - grid_size) / 2;
         int grid_y = y + (size - grid_size) / 2;
-        icon_grid_draw(w, grid_x, grid_y, grid_size, pal(PAL_PRIMARY));
+        icon_grid_draw(w, grid_x, grid_y, grid_size, theme_color(PAL_PRIMARY));
     }
 }

@@ -5,6 +5,7 @@
  * XEmbed icons into a compact, styled panel-side module.
  */
 #include "applets.h"
+#include "galaxy/cairo_draw.h"
 #include <ctype.h>
 #include <dirent.h>
 
@@ -39,6 +40,19 @@ static bool s_selection_owned;
  * applet's draw hook).  Kept so tray_layout() can re-position after
  * icon changes without waiting for the next layout pass. */
 static int s_pos_x;
+
+/* Window-local x where the SNI zone starts (after the XEmbed icons);
+ * pointer events at or right of it belong to the SNI items. */
+static int s_xembed_end;
+
+/* Size of the host window's Cairo canvas.  The X window is resized
+ * whenever the module width changes; the canvas must follow, or the
+ * newly added strip is never painted and shows up as black. */
+static int s_cv_w, s_cv_h;
+
+/* Forward declarations — the SNI merge and the relayout hook below. */
+static void tray_relayout(void);
+static int tray_module_width(void);
 
 static bool same_display(const char *a, const char *b)
 {
@@ -228,15 +242,59 @@ int applet_tray_width(void)
 {
     if (!s_traywin || !s_selection_owned)
         return 0;
-    return tray_visible_count();
+    return tray_module_width();
 }
 
+/*
+ * tray_module_width() — the merged tray width: the XEmbed zone (if
+ * any icons are docked) plus the StatusNotifierItem slots.  Modern
+ * SNI apps and legacy XEmbed apps share one module and one overflow
+ * rule (the 200 px cap below applies to the XEmbed zone only).
+ */
+static int tray_module_width(void)
+{
+    int width = tray_visible_count();
+    int sni_icons = sni_count();
+    if (sni_icons)
+        width += (width ? TRAY_ICON_GAP : TRAY_PAD_LEFT) +
+                 sni_icons * TRAY_ICON_SIZE + TRAY_PAD_RIGHT;
+    return width;
+}
+
+/*
+ * tray_notify_layout() — a StatusNotifierItem arrived or left: re-slot
+ * the module and let the panel layout follow (the right segment's
+ * width changed).  The public counterpart of the static
+ * tray_relayout() — the SNI host calls it after every item change.
+ */
+void tray_notify_layout(void)
+{
+    tray_relayout();
+}
+
+/*
+ * tray_layout() — slot the icons after a change and ask the panel for
+ * a fresh layout (the right segment's width changed, so the clock and
+ * friends must shift).  panel_update() calls back into
+ * applet_tray_draw()/tray_layout() — safe: tray_layout() never calls
+ * panel_update() itself, so there is no recursion.
+ */
 static void tray_layout(void)
 {
     if (!s_traywin || !s_selection_owned)
         return;
 
-    int width = tray_visible_count();
+    /* XEmbed slots, then StatusNotifierItem icons after them — the
+     * modern (SNI) and legacy (XEmbed) trays share one module. */
+    int xembed = tray_visible_count();       /* 0 = none; incl. padding */
+    int sni_icons = sni_count();
+    int width = 0;
+    if (xembed)
+        width += xembed;
+    if (sni_icons) {
+        width += xembed ? TRAY_ICON_GAP : TRAY_PAD_LEFT;
+        width += sni_icons * TRAY_ICON_SIZE + TRAY_PAD_RIGHT;
+    }
     if (!width) {
         XMoveResizeWindow(dpy, s_traywin, sw + 1, 0, 1,
                           (unsigned)panel_height());
@@ -248,14 +306,25 @@ static void tray_layout(void)
         x = sw - width;
     if (x < 0)
         x = 0;
-    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
-                      panel_height());
     int H = panel_height();
-    win_fill(s_traywin,
-             g_composite && g_have_argb
-                 ? rc8(0, 0, 0, 0) : pal(PAL_PANEL),
-             0, 0, width, H);
-    win_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
+    XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
+                      (unsigned)H);
+
+    /* Keep the Cairo canvas the same size as the window.  Without
+     * this the canvas stays at its old width when an icon docks, the
+     * new strip is never painted, and the ARGB window shows it black. */
+    if (width != s_cv_w || H != s_cv_h) {
+        gdraw_resize(s_traywin, width, H);
+        galaxy_cairo_resize(s_traywin, width, H);
+        s_cv_w = width;
+        s_cv_h = H;
+    }
+
+    gdraw_fill(s_traywin,
+               g_composite && g_have_argb
+                   ? gcolor(0, 0, 0, 0) : theme_color(PAL_PANEL),
+               0, 0, width, H);
+    gdraw_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
 
     int slot = 0;
     int max_fit = (TRAY_MAX_W - TRAY_PAD_LEFT - TRAY_PAD_RIGHT +
@@ -278,6 +347,17 @@ static void tray_layout(void)
         slot++;
         used++;
     }
+
+    /* where the SNI zone starts (window-local): right after the
+     * XEmbed icons' zone, minus its trailing padding */
+    s_xembed_end = xembed
+        ? xembed - TRAY_PAD_RIGHT + TRAY_ICON_GAP
+        : TRAY_PAD_LEFT;
+
+    gdraw_flush(s_traywin);
+    if (sni_icons)
+        sni_paint(s_traywin, s_xembed_end,
+                  (panel_height() - TRAY_ICON_SIZE) / 2);
 
     XMapWindow(dpy, s_traywin);
 }
@@ -387,7 +467,8 @@ void tray_init(void)
     XSetWindowAttributes attrs = {0};
     attrs.override_redirect = True;
     attrs.event_mask = SubstructureRedirectMask | SubstructureNotifyMask |
-                       StructureNotifyMask | PropertyChangeMask;
+                       StructureNotifyMask | PropertyChangeMask |
+                       ButtonPressMask | PointerMotionMask | LeaveWindowMask;
     attrs.background_pixmap = None;
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
@@ -400,9 +481,13 @@ void tray_init(void)
                                   CWOverrideRedirect | CWColormap |
                                   CWBorderPixel, &attrs);
     } else {
-        XRenderColor bg = pal(PAL_PANEL);
-        XColor color = { .red = bg.red, .green = bg.green, .blue = bg.blue,
-                         .flags = DoRed | DoGreen | DoBlue };
+        GalaxyColor bg = theme_color(PAL_PANEL);
+        XColor color = {
+            .red = (short)(bg.r * 65535.0 + 0.5),
+            .green = (short)(bg.g * 65535.0 + 0.5),
+            .blue = (short)(bg.b * 65535.0 + 0.5),
+            .flags = DoRed | DoGreen | DoBlue,
+        };
         if (!XAllocColor(dpy, DefaultColormap(dpy, nscreen), &color))
             color.pixel = BlackPixel(dpy, nscreen);
         attrs.background_pixel = color.pixel;
@@ -412,6 +497,7 @@ void tray_init(void)
                                   CWEventMask | CWBackPixel |
                                   CWOverrideRedirect, &attrs);
     }
+    s_cv_w = s_cv_h = 0;                      /* canvas not sized yet */
 
     XSetSelectionOwner(dpy, s_selection, s_traywin, CurrentTime);
     XSync(dpy, False);
@@ -525,6 +611,22 @@ void tray_dispatch(XEvent *e)
             tray_relayout();
         }
         break;
+
+    case ButtonPress:
+    case MotionNotify:
+    case LeaveNotify:
+        /* the SNI zone of the host window: clicks/wheel route to the
+         * item, motion drives its tooltip dwell timer.  XEmbed icons
+         * are child windows and get their own events. */
+        if (e->xany.window == s_traywin) {
+            if (e->type == LeaveNotify)
+                sni_leave();
+            else if (e->type == ButtonPress)
+                sni_button(e->xbutton.x, s_xembed_end, e->xbutton.button);
+            else
+                sni_motion(e->xmotion.x, s_xembed_end);
+        }
+        break;
     }
 }
 
@@ -543,10 +645,12 @@ void tray_shutdown(void)
     }
     if (XGetSelectionOwner(dpy, s_selection) == s_traywin)
         XSetSelectionOwner(dpy, s_selection, None, CurrentTime);
+    gdraw_forget(s_traywin);
     XDestroyWindow(dpy, s_traywin);
     s_traywin = None;
     s_icon_count = 0;
     s_selection_owned = false;
+    s_cv_w = s_cv_h = 0;
 }
 
 /*

@@ -19,6 +19,11 @@
  *   galaxy-test --minimize      send Super+I (minimize focused window)
  *   galaxy-test --click-panel X Y    click the panel at (X, Y)
  *   galaxy-test --click-taskbar X Y  click the taskbar at (X, Y)
+ *   galaxy-test --click-at X Y       click whichever small shell window
+ *                                    contains the screen point (e.g. a
+ *                                    tray icon), smallest window wins
+ *   galaxy-test --resize-active DX DY drag the active frame's lower-right edge
+ *   galaxy-test --active-client-offset print client x/y inside its frame
  *   galaxy-test --state         print _NET client list / desktop state
  */
 #define _POSIX_C_SOURCE 200809L
@@ -51,6 +56,34 @@ static int ignore_xerror(Display *d, XErrorEvent *e)
     return 0;
 }
 
+
+/* keysym_from_name() — XStringToKeysym with case tolerance: users
+ * write "left", the canonical keysym name is "Left".  Try the token
+ * as-is, then first-letter-capital, then upper, then lower. */
+static KeySym keysym_from_name(const char *name)
+{
+    KeySym sym = XStringToKeysym(name);
+    if (sym != NoSymbol)
+        return sym;
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", name);
+    if (buf[0]) {
+        buf[0] = (char)toupper((unsigned char)buf[0]);
+        sym = XStringToKeysym(buf);
+        if (sym != NoSymbol)
+            return sym;
+        for (char *p = buf; *p; p++)
+            *p = (char)toupper((unsigned char)*p);
+        sym = XStringToKeysym(buf);
+        if (sym != NoSymbol)
+            return sym;
+        for (char *p = buf; *p; p++)
+            *p = (char)tolower((unsigned char)*p);
+        sym = XStringToKeysym(buf);
+    }
+    return sym;
+}
+
 static void send_key(Display *d, Window root, KeySym sym, unsigned state)
 {
     XKeyEvent ev;
@@ -68,6 +101,42 @@ static void send_key(Display *d, Window root, KeySym sym, unsigned state)
     ev.state = state;
     XSendEvent(d, root, False, KeyPressMask, (XEvent *)&ev);
     XFlush(d);
+}
+
+static Window find_shell_strip(Display *d, Window root, bool at_top,
+                               int px, int py, int *strip_x, int *strip_y)
+{
+    int screen_h = DisplayHeight(d, DefaultScreen(d));
+    Window rret, pret, *children;
+    unsigned n;
+    Window strip = None;
+    if (!XQueryTree(d, root, &rret, &pret, &children, &n))
+        return None;
+    for (unsigned i = 0; i < n; i++) {
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, children[i], &wa))
+            continue;
+        if (!wa.override_redirect || wa.class != InputOutput ||
+                wa.map_state != IsViewable)
+            continue;
+        bool match = at_top &&
+            wa.width >= wa.screen->width - 2 && wa.y == 0;
+        if (!at_top)
+            match = px >= wa.x && px < wa.x + wa.width &&
+                    py >= wa.y && py < wa.y + wa.height &&
+                    wa.y > screen_h / 2;
+        if (match) {
+            strip = children[i];
+            if (strip_x)
+                *strip_x = wa.x;
+            if (strip_y)
+                *strip_y = wa.y;
+            if (at_top)
+                break;
+        }
+    }
+    XFree(children);
+    return strip;
 }
 
 /*
@@ -142,6 +211,428 @@ int main(int argc, char **argv)
     }
 
     /*
+     * --key COMBO — send one synthetic key press to the root with the
+     * combo's modifiers ("super+left", "super+shift+tab", "q", ...),
+     * exercising the keybinding table like a real keyboard.
+     */
+    if (argc >= 3 && strcmp(argv[1], "--key") == 0) {
+        unsigned mods = 0;
+        KeySym sym = NoSymbol;
+        char buf[96];
+        snprintf(buf, sizeof buf, "%s", argv[2]);
+        char *save = nullptr;
+        for (char *tok = strtok_r(buf, "+", &save); tok;
+                tok = strtok_r(nullptr, "+", &save)) {
+            if (strcasecmp(tok, "super") == 0)        mods |= Mod4Mask;
+            else if (strcasecmp(tok, "ctrl") == 0)    mods |= ControlMask;
+            else if (strcasecmp(tok, "control") == 0) mods |= ControlMask;
+            else if (strcasecmp(tok, "alt") == 0)     mods |= Mod1Mask;
+            else if (strcasecmp(tok, "shift") == 0)   mods |= ShiftMask;
+            else sym = keysym_from_name(tok);
+        }
+        if (sym == NoSymbol) {
+            fprintf(stderr, "galaxy-test: unknown key '%s'\n", argv[2]);
+            XCloseDisplay(d);
+            return 1;
+        }
+        send_key(d, root, sym, mods);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --opacity PCT — set _NET_WM_WINDOW_OPACITY on the active client
+     * (transset-style, exercising the Sec 7 per-window opacity path).
+     */
+    if (argc >= 3 && strcmp(argv[1], "--opacity") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom opaque = XInternAtom(d, "_NET_WM_WINDOW_OPACITY", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            fprintf(stderr, "galaxy-test: no active window\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window w = *(Window *)data;
+        XFree(data);
+        long pct = atol(argv[2]);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        unsigned long v = (unsigned long)((double)pct / 100.0 * 0xffffffff);
+        XChangeProperty(d, w, opaque, XA_CARDINAL, 32, PropModeReplace,
+                        (unsigned char *)&v, 1);
+        XFlush(d);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --active-geometry — print "x y w h" of the active client's
+     * frame (root coordinates), for snapping assertions.
+     */
+    if (argc >= 2 && strcmp(argv[1], "--active-geometry") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            fprintf(stderr, "galaxy-test: no active window\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        Window frame = client, root_ret, parent = None, *kids = nullptr;
+        unsigned nkids = 0;
+        if (XQueryTree(d, client, &root_ret, &parent, &kids, &nkids)) {
+            if (parent && parent != root_ret)
+                frame = parent;      /* the WM's reparenting frame */
+            if (kids)
+                XFree(kids);
+        }
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, frame, &wa)) {
+            fprintf(stderr, "galaxy-test: active frame vanished\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        int rx = 0, ry = 0;
+        Window child;
+        XTranslateCoordinates(d, frame, root, 0, 0, &rx, &ry, &child);
+        printf("%d %d %d %d\n", rx, ry, wa.width, wa.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --resize-active DX DY — press the lower-right resize border on
+     * the active frame, drag by (DX, DY), and release.  This verifies
+     * the real border hit area rather than Super+drag convenience.
+     */
+    if (argc >= 4 && strcmp(argv[1], "--resize-active") == 0) {
+        int dx = atoi(argv[2]), dy = atoi(argv[3]);
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            fprintf(stderr, "galaxy-test: no active window\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        Window root_ret, parent = None, *kids = nullptr;
+        unsigned nkids = 0;
+        if (!XQueryTree(d, client, &root_ret, &parent, &kids, &nkids) ||
+                !parent || parent == root_ret) {
+            if (kids)
+                XFree(kids);
+            fprintf(stderr, "galaxy-test: active client has no frame\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        if (kids)
+            XFree(kids);
+
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, parent, &wa)) {
+            fprintf(stderr, "galaxy-test: active frame vanished\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        int fx = 0, fy = 0;
+        Window child;
+        XTranslateCoordinates(d, parent, root, 0, 0, &fx, &fy, &child);
+        int lx = wa.width - 4, ly = wa.height - 4;
+
+        XButtonEvent press = {
+            .type = ButtonPress, .display = d, .window = parent,
+            .root = root, .subwindow = None, .time = CurrentTime,
+            .x = lx, .y = ly, .x_root = fx + lx, .y_root = fy + ly,
+            .same_screen = True, .button = Button1
+        };
+        XSendEvent(d, parent, False, ButtonPressMask, (XEvent *)&press);
+        XSync(d, False);
+        usleep(50000);
+
+        XMotionEvent motion = {
+            .type = MotionNotify, .display = d, .window = root,
+            .root = root, .subwindow = parent, .time = CurrentTime,
+            .x = fx + lx + dx, .y = fy + ly + dy,
+            .x_root = fx + lx + dx, .y_root = fy + ly + dy,
+            .same_screen = True, .state = Button1Mask, .is_hint = NotifyNormal
+        };
+        XSendEvent(d, root, False, PointerMotionMask, (XEvent *)&motion);
+        XSync(d, False);
+        usleep(50000);
+
+        XButtonEvent release = press;
+        release.type = ButtonRelease;
+        release.window = root;
+        release.x = motion.x;
+        release.y = motion.y;
+        release.x_root = motion.x_root;
+        release.y_root = motion.y_root;
+        release.state = Button1Mask;
+        XSendEvent(d, root, False, ButtonReleaseMask, (XEvent *)&release);
+        XSync(d, False);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--active-client-offset") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, client, &wa)) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        printf("%d %d %d %d\n", wa.x, wa.y, wa.width, wa.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    if (argc >= 4 && strcmp(argv[1], "--move-active-client") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        XMoveWindow(d, client, atoi(argv[2]), atoi(argv[3]));
+        XFlush(d);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    if (argc >= 4 && strcmp(argv[1], "--ewmh-move-active") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom moveresize = XInternAtom(d, "_NET_WM_MOVERESIZE", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, client, &wa)) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        int px = 0, py = 0;
+        Window child;
+        if (!XTranslateCoordinates(d, client, root, 0, 0, &px, &py, &child)) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        (void)wa;
+        XClientMessageEvent request = {
+            .type = ClientMessage, .display = d, .window = client,
+            .message_type = moveresize, .format = 32,
+            .data.l[0] = px, .data.l[1] = py,
+            .data.l[2] = 8, .data.l[3] = Button1, .data.l[4] = 1
+        };
+        XSendEvent(d, root, False,
+                   SubstructureRedirectMask | SubstructureNotifyMask,
+                   (XEvent *)&request);
+        XSync(d, False);
+        usleep(50000);
+        XMotionEvent motion = {
+            .type = MotionNotify, .display = d, .window = root,
+            .root = root, .time = CurrentTime,
+            .x = px + atoi(argv[2]), .y = py + atoi(argv[3]),
+            .x_root = px + atoi(argv[2]), .y_root = py + atoi(argv[3]),
+            .same_screen = True, .state = Button1Mask,
+            .is_hint = NotifyNormal
+        };
+        XSendEvent(d, root, False, PointerMotionMask, (XEvent *)&motion);
+        XSync(d, False);
+        XButtonEvent release = {
+            .type = ButtonRelease, .display = d, .window = root,
+            .root = root, .time = CurrentTime,
+            .x = motion.x, .y = motion.y,
+            .x_root = motion.x_root, .y_root = motion.y_root,
+            .same_screen = True, .button = Button1, .state = Button1Mask
+        };
+        XSendEvent(d, root, False, ButtonReleaseMask, (XEvent *)&release);
+        XSync(d, False);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--taskbar-geometry") == 0) {
+        int H = DisplayHeight(d, DefaultScreen(d));
+        XWarpPointer(d, None, root, 0, 0, 0, 0,
+                     DisplayWidth(d, DefaultScreen(d)) / 2, H - 1);
+        XFlush(d);
+        usleep(500000);
+        Window rret, pret, *children;
+        unsigned n;
+        Window best = None;
+        XWindowAttributes found;
+        memset(&found, 0, sizeof found);
+        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
+            for (unsigned i = 0; i < n; i++) {
+                XWindowAttributes wa;
+                if (!XGetWindowAttributes(d, children[i], &wa))
+                    continue;
+                if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
+                        wa.y > H / 2 && wa.width >= 100 &&
+                        (!best || wa.y > found.y)) {
+                    best = children[i];
+                    found = wa;
+                }
+            }
+            XFree(children);
+        }
+        if (!best) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        printf("%d %d %d %d\n", found.x, found.y, found.width, found.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --osd-window — print "x y w h" of the tallest small mapped
+     * override-redirect window in the bottom-right corner: with an
+     * action row, a notification bubble stands ~98 px tall, so the
+     * test can locate (and click) its buttons without hardcoding
+     * geometry.  Exits 1 when no candidate exists.
+     */
+    if (argc >= 2 && strcmp(argv[1], "--osd-window") == 0) {
+        int sw = DisplayWidth(d, DefaultScreen(d));
+        int sh = DisplayHeight(d, DefaultScreen(d));
+        Window rret, pret, *children;
+        unsigned n;
+        Window best = None;
+        int bw = 0, bh = 0, bx = 0, by = 0;
+        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
+            for (unsigned i = 0; i < n; i++) {
+                XWindowAttributes wa;
+                if (!XGetWindowAttributes(d, children[i], &wa))
+                    continue;
+                if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
+                        wa.width < sw / 2 && wa.height >= 80 &&
+                        wa.x + wa.width > sw - 60 &&
+                        wa.y + wa.height < sh - 10) {
+                    if (wa.height > bh) {
+                        best = children[i];
+                        bw = wa.width; bh = wa.height;
+                        bx = wa.x; by = wa.y;
+                    }
+                }
+            }
+            XFree(children);
+        }
+        if (!best) {
+            fprintf(stderr, "galaxy-test: no notification bubble found\n");
+            XCloseDisplay(d);
+            return 1;
+        }
+        printf("%d %d %d %d\n", bx, by, bw, bh);
+        XCloseDisplay(d);
+        return 0;
+    }
+
+    /*
+     * --click-at X Y — click whichever small shell window contains the
+     * screen point (X, Y): scans the root children for the smallest
+     * visible override-redirect InputOutput window whose geometry
+     * contains the point, so a tray icon click lands on the tray host
+     * rather than the full-width panel that also contains it.
+     */
+    if (argc >= 4 && strcmp(argv[1], "--click-at") == 0) {
+        int px = atoi(argv[2]), py = atoi(argv[3]);
+        Window rret, pret, *children;
+        unsigned n;
+        Window target = None;
+        long best_area = -1;
+        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
+            for (unsigned i = 0; i < n; i++) {
+                XWindowAttributes wa;
+                if (!XGetWindowAttributes(d, children[i], &wa))
+                    continue;
+                if (wa.override_redirect && wa.class == InputOutput &&
+                        wa.map_state == IsViewable &&
+                        px >= wa.x && px < wa.x + wa.width &&
+                        py >= wa.y && py < wa.y + wa.height) {
+                    long area = (long)wa.width * (long)wa.height;
+                    if (best_area < 0 || area < best_area) {
+                        best_area = area;
+                        target = children[i];
+                    }
+                }
+            }
+            XFree(children);
+        }
+        if (!target) {
+            fprintf(stderr, "galaxy-test: no shell window at %d,%d\n", px, py);
+            return 1;
+        }
+        XWindowAttributes wa;
+        XGetWindowAttributes(d, target, &wa);
+        XButtonEvent ev;
+        memset(&ev, 0, sizeof ev);
+        ev.type = ButtonPress;
+        ev.display = d;
+        ev.window = target;
+        ev.root = root;
+        ev.subwindow = None;
+        ev.time = CurrentTime;
+        ev.x = px - wa.x;
+        ev.y = py - wa.y;
+        ev.x_root = px;
+        ev.y_root = py;
+        ev.same_screen = True;
+        ev.button = Button1;
+        ev.state = 0;
+        XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
+        XFlush(d);
+        return 0;
+    }
+
+    /*
      * --click-panel X Y / --click-taskbar X Y — deliver a synthetic
      * left-button press at (px, py) on the override-redirect strip at
      * the top (panel) or bottom (taskbar) of the screen.
@@ -151,24 +642,15 @@ int main(int argc, char **argv)
         int px = atoi(argv[2]), py = atoi(argv[3]);
         bool at_top = strcmp(argv[1], "--click-panel") == 0;
         int H = DisplayHeight(d, DefaultScreen(d));
-        Window rret, pret, *children;
-        unsigned n;
-        Window strip = None;
-        if (XQueryTree(d, root, &rret, &pret, &children, &n)) {
-            for (unsigned i = 0; i < n; i++) {   /* scan toplevels */
-                XWindowAttributes wa;
-                if (!XGetWindowAttributes(d, children[i], &wa))
-                    continue;
-                if (wa.override_redirect && wa.class == InputOutput &&
-                        wa.map_state == IsViewable &&
-                        wa.width >= wa.screen->width - 2 &&
-                        ((at_top && wa.y == 0) ||
-                         (!at_top && wa.y > H / 2))) {
-                    strip = children[i];         /* the shell strip */
-                    break;
-                }
-            }
-            XFree(children);
+        int strip_x = 0, strip_y = 0;
+        Window strip = find_shell_strip(d, root, at_top, px, py,
+                                        &strip_x, &strip_y);
+        if (!strip && !at_top) {
+            XWarpPointer(d, None, root, 0, 0, 0, 0, px, H - 1);
+            XFlush(d);
+            usleep(500000);
+            strip = find_shell_strip(d, root, false, px, py,
+                                     &strip_x, &strip_y);
         }
         if (!strip) {
             fprintf(stderr, "galaxy-test: shell strip not found\n");
@@ -182,10 +664,11 @@ int main(int argc, char **argv)
         ev.root = root;
         ev.subwindow = None;
         ev.time = CurrentTime;
-        ev.x = px; ev.y = py;
+        ev.x = px - strip_x; ev.y = py - strip_y;
         ev.x_root = px; ev.y_root = py;
         ev.same_screen = True;
-        ev.button = 1;
+        ev.button = (!at_top && argc >= 5)
+            ? (unsigned)atoi(argv[4]) : Button1;
         ev.state = 0;
         XSendEvent(d, strip, False, ButtonPressMask, (XEvent *)&ev);
         XFlush(d);
@@ -262,6 +745,9 @@ int main(int argc, char **argv)
                                       (unsigned)specs[i].w, (unsigned)specs[i].h, 1,
                                       0x4d5ad8, (unsigned long)specs[i].fg);
         XStoreName(d, wins[i], specs[i].title);
+        XClassHint class_hint = { .res_name = (char *)"galaxy-test",
+                                  .res_class = (char *)"galaxy-test" };
+        XSetClassHint(d, wins[i], &class_hint);
         XSetWMProtocols(d, wins[i], &wm_delete, 1);
 
         /* a 32x32 ARGB icon: a two-tone disc in the client's accent

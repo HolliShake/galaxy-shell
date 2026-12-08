@@ -2,6 +2,7 @@
  * session_menu.c — the panel dropdown for sleep, logout and shutdown.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/draw.h"
 #include "../Icons/internal/icons.h"
 
 #define SESSION_MENU_W 228
@@ -30,7 +31,7 @@ static const char *action_label(SessionAction action)
 }
 
 static void draw_action_icon(Window w, SessionAction action, int x, int y,
-                             int size, XRenderColor color)
+                             int size, GalaxyColor color)
 {
     switch (action) {
     case SESSION_ACTION_SLEEP:
@@ -49,26 +50,22 @@ static void draw_action_icon(Window w, SessionAction action, int x, int y,
 
 static void draw_action_icon_badge(Window w, SessionAction action, int x, int y,
                                    int badge_size, int icon_size,
-                                   XRenderColor icon_color)
+                                   GalaxyColor icon_color)
 {
-    XRenderColor background = action == SESSION_ACTION_SHUTDOWN
-        ? pal_alpha(PAL_DANGER, 0x30)
-        : pal_alpha(PAL_PRIMARY, 0x28);
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        galaxy_cairo_fill_rounded(canvas.context, background, x, y,
-                                  badge_size, badge_size, badge_size / 4);
-        galaxy_cairo_end(&canvas);
-    }
+    GalaxyColor background = action == SESSION_ACTION_SHUTDOWN
+        ? theme_color_alpha(PAL_DANGER, 0x30)
+        : theme_color_alpha(PAL_PRIMARY, 0x28);
+    gdraw_round_rect(w, background, (GalaxyColor){0},
+                     x, y, badge_size, badge_size, badge_size / 4);
     int inset = (badge_size - icon_size) / 2;
     draw_action_icon(w, action, x + inset, y + inset, icon_size, icon_color);
 }
 
-static void draw_centered(Window w, XftFont *font, const char *text,
-                          int x, int y, int width, XRenderColor color)
+static void draw_centered(Window w, GFont *font, const char *text,
+                          int x, int y, int width, GalaxyColor color)
 {
-    int text_x = x + (width - text_width(font, text)) / 2;
-    draw_text(w, font, text_x, y, text, color);
+    int text_x = x + (width - gfont_text_width(font, text)) / 2;
+    gdraw_text(w, font, text_x, y, text, color);
 }
 
 static void session_menu_paint(void)
@@ -76,70 +73,61 @@ static void session_menu_paint(void)
     if (!s_mapped)
         return;
 
-    win_rounded(s_window, pal(PAL_FRAME_BG), pal(PAL_FRAME),
-                0, 0, SESSION_MENU_W, SESSION_MENU_H, 12);
-    XftFont *title_font = font_get(FONT_PANEL_BOLD);
-    XftFont *body_font = font_get(FONT_OSD_BODY);
+    gdraw_round_rect(s_window, theme_color(PAL_FRAME_BG),
+                     theme_color(PAL_FRAME),
+                     0, 0, SESSION_MENU_W, SESSION_MENU_H, 12);
+    GFont *title_font = gfont_get(FONT_PANEL_BOLD);
+    GFont *body_font = gfont_get(FONT_OSD_BODY);
 
     if (!s_confirm) {
-        draw_text(s_window, title_font, 16, 25, "Session", pal(PAL_TEXT));
+        gdraw_text(s_window, title_font, 16, 25, "Session",
+                   theme_color(PAL_TEXT));
         const SessionAction actions[] = {
             SESSION_ACTION_SLEEP, SESSION_ACTION_LOGOUT,
             SESSION_ACTION_SHUTDOWN
         };
         for (int i = 0; i < 3; i++) {
             int y = 37 + i * 36;
-            XRenderColor accent = actions[i] == SESSION_ACTION_SHUTDOWN
-                ? pal_alpha(PAL_DANGER, 0x20)
-                : pal_alpha(PAL_PRIMARY, 0x14);
-            GalaxyCairo canvas;
-            if (galaxy_cairo_begin(&canvas, s_window)) {
-                galaxy_cairo_fill_rounded(canvas.context, accent, 10, y,
-                                          SESSION_MENU_W - 20, 30, 9);
-                galaxy_cairo_end(&canvas);
-            }
-            XRenderColor icon_color = actions[i] == SESSION_ACTION_SHUTDOWN
-                ? pal(PAL_DANGER) : pal(PAL_TEXT);
+            GalaxyColor accent = actions[i] == SESSION_ACTION_SHUTDOWN
+                ? theme_color_alpha(PAL_DANGER, 0x20)
+                : theme_color_alpha(PAL_PRIMARY, 0x14);
+            gdraw_round_rect(s_window, accent, (GalaxyColor){0},
+                             10, y, SESSION_MENU_W - 20, 30, 9);
+            GalaxyColor icon_color = actions[i] == SESSION_ACTION_SHUTDOWN
+                ? theme_color(PAL_DANGER) : theme_color(PAL_TEXT);
             draw_action_icon_badge(s_window, actions[i], 15, y + 4,
                                    22, 16, icon_color);
-            draw_text(s_window, body_font, 46, y + 20,
-                      action_label(actions[i]), pal(PAL_TEXT));
+            gdraw_text(s_window, body_font, 46, y + 20,
+                       action_label(actions[i]), theme_color(PAL_TEXT));
         }
+        gdraw_flush(s_window);
         return;
     }
 
     SessionAction action = (SessionAction)s_confirm;
     char prompt[64];
     snprintf(prompt, sizeof prompt, "Confirm %s?", action_label(action));
-    XRenderColor icon_color = action == SESSION_ACTION_SHUTDOWN
-        ? pal(PAL_DANGER) : pal(PAL_TEXT);
+    GalaxyColor icon_color = action == SESSION_ACTION_SHUTDOWN
+        ? theme_color(PAL_DANGER) : theme_color(PAL_TEXT);
     draw_action_icon_badge(s_window, action, 14, 8, 26, 16, icon_color);
-    draw_text(s_window, title_font, 48, 28, prompt, pal(PAL_TEXT));
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, s_window)) {
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_PANEL),
-                                  10, 72, 96, 34, 9);
-        galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME),
-                                    10, 72, 96, 34, 9, 1);
-        galaxy_cairo_fill_rounded(canvas.context,
-                                  pal_alpha(PAL_DANGER, 0x35),
-                                  118, 72, 100, 34, 9);
-        galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_DANGER),
-                                    118, 72, 100, 34, 9, 1);
-        galaxy_cairo_end(&canvas);
-    }
+    gdraw_text(s_window, title_font, 48, 28, prompt, theme_color(PAL_TEXT));
+    gdraw_round_rect(s_window, theme_color(PAL_PANEL), theme_color(PAL_FRAME),
+                     10, 72, 96, 34, 9);
+    gdraw_round_rect(s_window, theme_color_alpha(PAL_DANGER, 0x35),
+                     theme_color(PAL_DANGER), 118, 72, 100, 34, 9);
     draw_centered(s_window, body_font, "Cancel", 10, 94, 96,
-                  pal(PAL_TEXT));
+                  theme_color(PAL_TEXT));
     draw_centered(s_window, body_font, action_label(action),
-                  118, 94, 100, pal(PAL_TEXT));
+                  118, 94, 100, theme_color(PAL_TEXT));
+    gdraw_flush(s_window);
 }
 
 static void session_menu_close(void)
 {
     if (!s_mapped)
         return;
-    XUngrabPointer(dpy, CurrentTime);
-    XUnmapWindow(dpy, s_window);
+    backend->ungrab_pointer();
+    backend_surface_unmap(s_window);
     s_mapped = false;
     s_confirm = SESSION_ACTION_NONE;
 }
@@ -223,24 +211,11 @@ void session_menu_toggle(int anchor_x, int anchor_w)
         return;
     }
     if (!s_window) {
-        XSetWindowAttributes attrs;
-        attrs.override_redirect = True;
-        attrs.event_mask = ExposureMask | ButtonPressMask;
-        attrs.background_pixmap = None;
-        attrs.colormap = g_argb_cmap;
-        attrs.border_pixel = 0;
-        if (g_composite && g_have_argb) {
-            s_window = XCreateWindow(dpy, root, 0, 0,
-                    SESSION_MENU_W, SESSION_MENU_H, 0, 32, InputOutput,
-                    g_argb_visual,
-                    CWEventMask | CWBackPixmap | CWOverrideRedirect |
-                    CWColormap | CWBorderPixel, &attrs);
-        } else {
-            s_window = XCreateWindow(dpy, root, 0, 0,
-                    SESSION_MENU_W, SESSION_MENU_H, 0, CopyFromParent,
-                    InputOutput, CopyFromParent,
-                    CWEventMask | CWBackPixmap | CWOverrideRedirect, &attrs);
-        }
+        GalaxySurfaceDesc desc = surface_desc(0, 0, SESSION_MENU_W,
+                                               SESSION_MENU_H,
+                                               GEM_EXPOSE | GEM_PRESS,
+                                               true, true);
+        s_window = backend_surface_create(&desc);
     }
 
     int x = anchor_x + anchor_w - SESSION_MENU_W;
@@ -253,16 +228,15 @@ void session_menu_toggle(int anchor_x, int anchor_w)
         y = sh - SESSION_MENU_H - 8;
     if (y < 8)
         y = 8;
-    XMoveWindow(dpy, s_window, x, y);
+    backend_surface_move(s_window, x, y);
     XMapRaised(dpy, s_window);
     s_mapped = true;
     s_confirm = SESSION_ACTION_NONE;
 
-    int grab = XGrabPointer(dpy, s_window, False,
-            ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-            GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
-    if (grab != GrabSuccess) {
-        XUnmapWindow(dpy, s_window);
+    bool grab = backend->grab_pointer(s_window,
+                                       GEM_PRESS | GEM_RELEASE | GEM_MOTION);
+    if (!grab) {
+        backend_surface_unmap(s_window);
         s_mapped = false;
         fprintf(stderr, GALAXY_NAME ": session menu pointer grab failed (%d)\n",
                 grab);
@@ -271,16 +245,16 @@ void session_menu_toggle(int anchor_x, int anchor_w)
     session_menu_paint();
 }
 
-bool session_menu_is_window(Window window)
+bool session_menu_is_window(GWindow window)
 {
     return s_window != None && window == s_window;
 }
 
-void session_menu_button(XButtonEvent *event)
+void session_menu_button(const GalaxyPointerEvent *event)
 {
-    if (!s_mapped || event->type != ButtonPress)
+    if (!s_mapped)
         return;
-    if (event->button != Button1) {
+    if (event->button != GBUTTON_LEFT) {
         if (event->x < 0 || event->x >= SESSION_MENU_W ||
                 event->y < 0 || event->y >= SESSION_MENU_H)
             session_menu_close();
@@ -321,7 +295,7 @@ void session_menu_button(XButtonEvent *event)
     }
 }
 
-void session_menu_expose(Window window)
+void session_menu_expose(GWindow window)
 {
     if (window == s_window)
         session_menu_paint();
@@ -332,10 +306,10 @@ void session_menu_shutdown(void)
     if (!s_window)
         return;
     if (s_mapped)
-        XUngrabPointer(dpy, CurrentTime);
-    XUnmapWindow(dpy, s_window);
-    galaxy_cairo_forget(s_window);
-    XDestroyWindow(dpy, s_window);
+        backend->ungrab_pointer();
+    backend_surface_unmap(s_window);
+    gdraw_forget(s_window);
+    backend_surface_destroy(s_window);
     s_window = None;
     s_mapped = false;
 }

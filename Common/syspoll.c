@@ -35,6 +35,16 @@ typedef struct {
 } Syspoll;
 
 static Syspoll s_polls[SYSPOLL_MAX];
+static bool s_polls_initialized;
+
+static void syspoll_init_slots(void)
+{
+    if (s_polls_initialized)
+        return;
+    for (int i = 0; i < SYSPOLL_MAX; i++)
+        s_polls[i].fd = -1;
+    s_polls_initialized = true;
+}
 
 /*
  * syspoll_start() — launch <cmd> via /bin/sh -c and call <cb> with its
@@ -49,6 +59,7 @@ bool syspoll_start(const char *cmd, SyspollDone cb, void *user)
 {
     if (!cmd || !*cmd)
         return false;
+    syspoll_init_slots();
 
     int slot = -1;
     for (int i = 0; i < SYSPOLL_MAX; i++)
@@ -99,6 +110,7 @@ bool syspoll_start(const char *cmd, SyspollDone cb, void *user)
  */
 int syspoll_fill_fds(fd_set *set)
 {
+    syspoll_init_slots();
     int max = -1;
     for (int i = 0; i < SYSPOLL_MAX; i++)
         if (s_polls[i].fd >= 0) {
@@ -158,6 +170,7 @@ void syspoll_dispatch(fd_set *set)
  */
 void syspoll_shutdown(void)
 {
+    syspoll_init_slots();
     for (int i = 0; i < SYSPOLL_MAX; i++)
         if (s_polls[i].fd >= 0) {
             close(s_polls[i].fd);

@@ -11,12 +11,10 @@
  */
 #include "applets.h"
 
-/* Hit rectangle in window-local x coordinates; refreshed by every draw. */
-static int s_hit_x, s_hit_w;
-
 /*
  * measure() — build both strings and compute the group width
- * (date + 10 px gap + clock).  Shared by the width hook and draw().
+ * (date + 10 px gap + clock).  Shared by the width hook and draw();
+ * measured through Pango so layout and painting agree.
  */
 static int measure(char *date, size_t date_n, char *clock_s, size_t clock_n)
 {
@@ -30,8 +28,8 @@ static int measure(char *date, size_t date_n, char *clock_s, size_t clock_n)
              cfg_str("clock.time_format", DEFAULT_CONFIG_CLOCK_TIME_FORMAT),
              &tmv);                              /* e.g. "20:15"       */
 
-    int dw = text_width(font_get(FONT_PANEL), date) + 10;
-    int cw = text_width(font_get(FONT_CLOCK), clock_s);
+    int dw = gfont_text_width(gfont_get(FONT_PANEL), date) + 10;
+    int cw = gfont_text_width(gfont_get(FONT_CLOCK), clock_s);
     return dw + cw + 20;
 }
 
@@ -44,7 +42,7 @@ int applet_clock_width(void)
 /*
  * applet_clock_draw() — render "<weekday> <day>" and "HH:MM" at the
  * incoming cursor: date first (dim), then the clock (bright).  The
- * hit rectangle covers both and is remembered for clicks.
+ * hit rectangle covers both and is registered for clicks.
  */
 int applet_clock_draw(Window w, int x)
 {
@@ -53,27 +51,17 @@ int applet_clock_draw(Window w, int x)
     char date[64], clock_s[64];
     (void)measure(date, sizeof date, clock_s, sizeof clock_s);
 
-    int dw = text_width(font_get(FONT_PANEL), date) + 10;
-    int width = dw + text_width(font_get(FONT_CLOCK), clock_s) + 20;
+    int dw = gfont_text_width(gfont_get(FONT_PANEL), date) + 10;
+    int width = dw + gfont_text_width(gfont_get(FONT_CLOCK), clock_s) + 20;
 
-    s_hit_x = x;
-    s_hit_w = width;
+    gdraw_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
+    gdraw_text(w, gfont_get(FONT_PANEL), x + 10, H / 2 + 4,
+               date, theme_color(PAL_TEXT_DIM));
+    gdraw_text(w, gfont_get(FONT_CLOCK), x + 10 + dw, H / 2 + 5,
+               clock_s, theme_color(PAL_PRIMARY));
 
-    win_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
-    draw_text(w, font_get(FONT_PANEL), x + 10, H / 2 + 4,
-              date, pal(PAL_TEXT_DIM));
-    draw_text(w, font_get(FONT_CLOCK), x + 10 + dw, H / 2 + 5,
-              clock_s, pal(PAL_PRIMARY));
+    panel_region_add(x, width, 0);
     return x + width;
-}
-
-/*
- * applet_clock_hit() — did the click land on the date/clock group?
- * px is the window-local x coordinate of the press.
- */
-bool applet_clock_hit(int px)
-{
-    return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 /*

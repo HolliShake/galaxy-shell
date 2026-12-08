@@ -23,6 +23,8 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/components.h"
 #include "galaxy/cairo_draw.h"
+#include <errno.h>
+#include <sys/stat.h>
 #include <ctype.h>
 
 #define SET_WIDTH   720                /* dialog width                */
@@ -55,18 +57,18 @@ typedef struct {
 } SettingRow;
 
 /* choice label/value tables */
-static const char *const c_theme_labels[] = { "Dark", "Light" };
-static const char *const c_theme_values[] = { "true", "false" };
 static const char *const c_wp_labels[]    = { "Nebula", "Gradient", "Solid" };
 static const char *const c_wp_values[]    = { "nebula", "gradient", "solid" };
 static const char *const c_clock_labels[] = { "24 h", "12 h" };
 static const char *const c_clock_values[] = { "%H:%M", "%l:%M %p" };
+static const char *const c_title_labels[] = { "Top", "Left" };
+static const char *const c_title_values[] = { "top", "left" };
 
 /* on-change hooks (defined below the table) */
-static void hook_theme(void);
 static void hook_wallpaper(void);
 static void hook_panel(void);
 static void hook_generic(void);
+static void hook_titlebar(void);
 
 /*
  * s_rows — the single source of truth.  Order == display order; the
@@ -74,9 +76,6 @@ static void hook_generic(void);
  */
 static const SettingRow s_rows[] = {
     /* Appearance */
-    { .kind = SET_CHOICE,  .label = "Theme",  .key = "theme.dark",
-      .labels = c_theme_labels, .values = c_theme_values,
-      .n_choices = 2, .on_change = hook_theme },
     { .kind = SET_STEPPER, .label = "Panel height", .key = "panel.height",
       .def = 36, .lo = 28, .hi = 56, .step = 4, .unit = "px",
       .on_change = hook_panel },
@@ -90,6 +89,10 @@ static const SettingRow s_rows[] = {
       .key = "material.corner_radius",
       .def = 16, .lo = 0, .hi = 24, .step = 1, .unit = "px",
       .on_change = hook_generic },
+    { .kind = SET_CHOICE,  .label = "Window titlebar",
+      .key = "windows.titlebar_position",
+      .labels = c_title_labels, .values = c_title_values,
+      .n_choices = 2, .on_change = hook_titlebar },
 
     /* Dock */
     { .kind = SET_STEPPER, .label = "Dock icon size", .key = "taskbar.icon_size",
@@ -125,6 +128,11 @@ static const SettingRow s_rows[] = {
       .on_change = hook_generic },
     { .kind = SET_TOGGLE,  .label = "Window shadows", .key = "compositor.shadows",
       .def_bool = true, .on_change = hook_generic },
+
+    /* Notifications */
+    { .kind = SET_TOGGLE,  .label = "Do not disturb",
+      .key = "notifications.dnd",
+      .def_bool = false, .on_change = hook_generic },
 
     /* Panel applets */
     { .kind = SET_TOGGLE,  .label = "System monitor", .key = "applets.sysmon",
@@ -175,7 +183,6 @@ static GalaxyToggle s_toggles[N_ROWS];
 static GalaxyStepper s_steppers[N_ROWS];
 static GalaxyChoiceGroup s_choices[N_ROWS];
 static GalaxyButton s_btn_save, s_btn_reset;
-static int s_ctl_x[N_ROWS], s_ctl_w[N_ROWS];
 
 /* ------------------------------------------------------------------ */
 /* Value access (all through the live config store)                     */
@@ -232,12 +239,10 @@ static void hook_generic(void)
     repaint_shell_surfaces();
 }
 
-static void hook_theme(void)
+static void hook_titlebar(void)
 {
-    theme_reapply();                    /* palette + fonts, live */
-    repaint_shell_surfaces();
-    if (set_open)
-        settings_paint();
+    cfg_touch();
+    frame_reconfigure_all();
 }
 
 static void hook_wallpaper(void)
@@ -311,6 +316,15 @@ bool settings_save(void)
 {
     char path[1152];
     user_conf_path(path, sizeof path);
+    char *slash = strrchr(path, '/');
+    if (!slash)
+        return false;
+    *slash = '\0';
+    if (mkdir(path, 0755) < 0 && errno != EEXIST) {
+        *slash = '/';
+        return false;
+    }
+    *slash = '/';
 
     /* read the existing file (missing is fine: empty list) */
     enum { MAX_LINES = 512 };
@@ -367,13 +381,18 @@ bool settings_save(void)
             char *eq = strchr(p, '=');
             if (!eq)
                 continue;
-            *eq = '\0';                            /* split key/value  */
-            char *kend = p + strlen(p) - 1;        /* rstrip the key */
-            while (kend >= p && (*kend == ' ' || *kend == '\t'))
-                *kend-- = '\0';
-            char flat[96];
-            snprintf(flat, sizeof flat, "%s.%s", running, p);
-            *eq = '=';                             /* restore         */
+            char parsed_key[96];
+            size_t parsed_length = (size_t)(eq - p);
+            if (parsed_length >= sizeof parsed_key)
+                parsed_length = sizeof parsed_key - 1;
+            memcpy(parsed_key, p, parsed_length);
+            parsed_key[parsed_length] = '\0';
+            while (parsed_length &&
+                    (parsed_key[parsed_length - 1] == ' ' ||
+                     parsed_key[parsed_length - 1] == '\t'))
+                parsed_key[--parsed_length] = '\0';
+            char flat[144];
+            snprintf(flat, sizeof flat, "%s.%s", running, parsed_key);
             if (strcmp(flat, r->key) == 0) {
                 char fresh[192];
                 snprintf(fresh, sizeof fresh, "%s = %s\n", keypart, val);
@@ -498,10 +517,12 @@ void settings_paint(void)
 
     /* two columns of rows, split at a group boundary near the middle */
     int col_w = set_w / 2;
-    int split = N_ROWS / 2;                        /* rows in column 1 */
+    int desired_split = N_ROWS / 2;
+    int split = 0;                                 /* rows in column 1 */
     /* nudge the split to the closest group start so headers stay whole */
     for (int h = 0; h < N_HEADS; h++)
-        if (s_heads[h].first_row <= split)
+        if (s_heads[h].first_row <= desired_split &&
+                s_heads[h].first_row > split)
             split = s_heads[h].first_row;
     if (split < 4)
         split = 4;
@@ -543,8 +564,6 @@ void settings_paint(void)
                     .active = row_get_bool(r),
                 };
                 galaxy_toggle_draw(w, &s_toggles[row_i]);
-                s_ctl_x[row_i] = right - 48;
-                s_ctl_w[row_i] = 48;
             } else if (r->kind == SET_STEPPER) {
                 char value[48];
                 if (r->unit && *r->unit)
@@ -560,8 +579,6 @@ void settings_paint(void)
                 } else {
                     galaxy_stepper_draw(w, &s_steppers[row_i]);
                 }
-                s_ctl_x[row_i] = right - 130;
-                s_ctl_w[row_i] = 130;
             } else {
                 if (!galaxy_choice_group_init(&s_choices[row_i], right, cy,
                                               BTN_H - 4, r->labels,
@@ -573,8 +590,6 @@ void settings_paint(void)
                 } else {
                     galaxy_choice_group_draw(w, &s_choices[row_i]);
                 }
-                s_ctl_x[row_i] = s_choices[row_i].x - 6;
-                s_ctl_w[row_i] = right - s_choices[row_i].x + 6;
             }
             y += s_row_h_used;
             row_i++;
@@ -619,54 +634,39 @@ void settings_toggle(void)
 {
     if (set_open) {
         set_open = false;
-        XUnmapWindow(dpy, set_win);
+        backend_surface_unmap(set_win);
         return;
     }
     compute_layout();
     if (!set_win) {
-        XSetWindowAttributes attrs;
-        attrs.override_redirect = True;
-        attrs.event_mask = ExposureMask | ButtonPressMask;
-        attrs.background_pixmap = None;
-        attrs.colormap = g_argb_cmap;
-        attrs.border_pixel = 0;
-        if (g_composite && g_have_argb)
-            set_win = XCreateWindow(dpy, root, (sw - set_w) / 2,
-                                    panel_height() + 40, (unsigned)set_w,
-                                    (unsigned)set_h, 0, 32, InputOutput,
-                                    g_argb_visual,
-                                    CWEventMask | CWBackPixmap |
-                                    CWOverrideRedirect | CWColormap |
-                                    CWBorderPixel, &attrs);
-        else
-            set_win = XCreateWindow(dpy, root, (sw - set_w) / 2,
-                                    panel_height() + 40, (unsigned)set_w,
-                                    (unsigned)set_h, 0, CopyFromParent,
-                                    InputOutput, CopyFromParent,
-                                    CWEventMask | CWBackPixmap |
-                                    CWOverrideRedirect, &attrs);
+        GalaxySurfaceDesc desc = surface_desc((sw - set_w) / 2,
+                                              panel_height() + 40,
+                                              set_w, set_h,
+                                              GEM_EXPOSE | GEM_PRESS,
+                                              true, true);
+        set_win = backend_surface_create(&desc);
     } else {
-        XMoveResizeWindow(dpy, set_win, (sw - set_w) / 2,
+        backend_surface_configure(set_win, (sw - set_w) / 2,
                           panel_height() + 40, (unsigned)set_w,
                           (unsigned)set_h);
         galaxy_cairo_resize(set_win, set_w, set_h);
     }
     set_open = true;
     settings_paint();
-    XMapWindow(dpy, set_win);
-    XRaiseWindow(dpy, set_win);
+    backend_surface_map(set_win);
+    backend_surface_raise(set_win);
 }
 
 bool settings_is_open(void)          { return set_open; }
-bool settings_is_window(Window w)    { return set_open && w == set_win; }
+bool settings_is_window(GWindow w)   { return set_open && w == set_win; }
 
 /*
  * settings_button() — the row table owns settings input policy; the
  * reusable components provide the shared control geometry and drawing.
  */
-void settings_button(XButtonEvent *ev)
+void settings_button(const GalaxyPointerEvent *ev)
 {
-    if (!set_open || ev->window != set_win || ev->button != 1)
+    if (!set_open || ev->window != set_win || ev->button != GBUTTON_LEFT)
         return;
     int x = ev->x, y = ev->y;
 
@@ -691,25 +691,27 @@ void settings_button(XButtonEvent *ev)
             continue;
         const SettingRow *r = &s_rows[i];
         if (r->kind == SET_TOGGLE) {
+            if (!galaxy_toggle_hit(&s_toggles[i], x, y))
+                continue;
             row_store(r, s_toggles[i].active ? "false" : "true");
         } else if (r->kind == SET_STEPPER) {
-            /* Keep the established row-wide hit zone and click split. */
-            int left = s_ctl_x[i], width = s_ctl_w[i];
-            if (width < 30)
-                width = 30;
+            int direction = galaxy_stepper_hit(&s_steppers[i], x, y);
+            if (direction == 0)
+                continue;
             int val = row_get_int(r);
-            if (x < left + width / 3)
-                val -= r->step;
-            else
-                val += r->step;
+            val += direction * r->step;
             if (val < r->lo) val = r->lo;
             if (val > r->hi) val = r->hi;
             char buf[32];
             snprintf(buf, sizeof buf, "%d", val);
             row_store(r, buf);
         } else {
-            int pick = (row_get_choice(r) + 1) % r->n_choices;
-            row_store(r, r->values[pick]);
+            size_t selected = 0;
+            if (!galaxy_choice_group_hit(&s_choices[i], x, y, &selected))
+                continue;
+            if (selected >= (size_t)r->n_choices)
+                continue;
+            row_store(r, r->values[selected]);
         }
         settings_paint();
         return;
@@ -721,14 +723,13 @@ void settings_button(XButtonEvent *ev)
  * no WM shortcut fires while the dialog is open.  Returns true when
  * the event was consumed.
  */
-bool settings_key(XKeyEvent *e)
+bool settings_key(const GalaxyKeyEvent *e)
 {
     if (!set_open)
         return false;
-    if (e->type == KeyPress &&
-            e->keycode == XKeysymToKeycode(dpy, XK_Escape)) {
+    if (e->keysym == GALAXY_KEY_Escape) {
         settings_toggle();
         return true;
     }
-    return e->type == KeyPress;      /* swallow plain keys while open */
+    return true;      /* swallow plain keys while open */
 }

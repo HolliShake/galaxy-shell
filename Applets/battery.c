@@ -25,9 +25,6 @@ typedef struct {
 } Battery;
 static Battery bat;
 
-/* Hit rectangle in panel-local x; refreshed by every draw. */
-static int s_hit_x, s_hit_w;
-
 /*
  * scan_battery() — find the first BAT* supply and parse its uevent.
  * Fields of interest: CAPACITY, STATUS, TIME_TO_EMPTY/_FULL (seconds;
@@ -101,7 +98,7 @@ static int measure(char *pct, size_t n)
         return 0;                             /* no battery at all */
 
     snprintf(pct, n, "%d%%", bat.capacity);
-    return 52 + text_width(font_get(FONT_CLOCK), pct);
+    return 52 + gfont_text_width(gfont_get(FONT_CLOCK), pct);
 }
 
 int applet_battery_width(void)
@@ -126,7 +123,6 @@ int applet_battery_draw(Window w, int x)
     if (width == 0)
         return x;                            /* no battery: draw nothing */
 
-    XftFont *f = font_get(FONT_CLOCK);
     int H = panel_height();
     int gh = 13;
     int x0 = x + 10;
@@ -135,19 +131,14 @@ int applet_battery_draw(Window w, int x)
                  : bat.capacity < 20 ? PAL_DANGER
                  : PAL_AQUA;
 
-    win_panel_module(w, x, (H - 24) / 2, width, 24, color);
+    gdraw_panel_module(w, x, (H - 24) / 2, width, 24, color);
     icon_battery_draw(w, x0, gy, 26, gh, bat.capacity,
-                      pal(PAL_FRAME), pal(color));
-    draw_text(w, f, x + 42, H / 2 + 4, pct, pal(PAL_TEXT));
+                      theme_color(PAL_FRAME), theme_color(color));
+    gdraw_text(w, gfont_get(FONT_CLOCK), x + 42, H / 2 + 4, pct,
+               theme_color(PAL_TEXT));
 
-    s_hit_x = x - 6;
-    s_hit_w = width + 12;
+    panel_region_add(x, width, 0);
     return x + width;
-}
-
-bool applet_battery_hit(int px)
-{
-    return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 /*

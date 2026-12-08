@@ -43,9 +43,6 @@ typedef struct {
 } Audio;
 static Audio audio;
 
-/* Hit rectangle in panel-local x; refreshed by every draw. */
-static int s_hit_x, s_hit_w;
-
 static void query(void);
 
 /*
@@ -234,7 +231,7 @@ static int measure(char *pct, size_t n)
         snprintf(pct, n, "muted");
     else
         snprintf(pct, n, "%d%%", audio.volume);
-    return 40 + text_width(font_get(FONT_CLOCK), pct);
+    return 40 + gfont_text_width(gfont_get(FONT_CLOCK), pct);
 }
 
 int applet_audio_width(void)
@@ -262,23 +259,17 @@ int applet_audio_draw(Window w, int x)
     char pct[24];
     int width = measure(pct, sizeof pct);
 
-    XftFont *f = font_get(FONT_CLOCK);
     int H = panel_height();
     int y = (H - 13) / 2;
-    win_panel_module(w, x, (H - 24) / 2, width, 24,
-                     audio.muted ? PAL_DANGER : PAL_AQUA);
+    gdraw_panel_module(w, x, (H - 24) / 2, width, 24,
+                       audio.muted ? PAL_DANGER : PAL_AQUA);
     icon_speaker_draw(w, x + 10, y, audio.muted);
-    draw_text(w, f, x + 30, H / 2 + 4, pct,
-              audio.muted ? pal(PAL_TEXT_DIM) : pal(PAL_TEXT));
+    gdraw_text(w, gfont_get(FONT_CLOCK), x + 30, H / 2 + 4, pct,
+               audio.muted ? theme_color(PAL_TEXT_DIM)
+                           : theme_color(PAL_TEXT));
 
-    s_hit_x = x - 6;
-    s_hit_w = width + 12;
+    panel_region_add(x, width, 0);
     return x + width;
-}
-
-bool applet_audio_hit(int px)
-{
-    return px >= s_hit_x && px <= s_hit_x + s_hit_w;
 }
 
 static void audio_mute_done(void *user, const char *out)
