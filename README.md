@@ -141,7 +141,9 @@ factory values.
   a slow helper can never stall a frame),
   **battery** (capacity capsule from sysfs, click for the estimate) —
   plus the XEmbed system tray (GalaxyShell starts NetworkManager's
-  `nm-applet` when installed, exposing its normal connection menu) and
+  `nm-applet` when installed, exposing its normal connection menu; when
+  another display already has an instance, it isolates the new instance's
+  session bus so it can dock here) and
   the clock/date popup (12/24 h).
 - **Settings GUI**: a table-driven window over the whole live config —
   toggles, steppers and choice chips, applied the instant they change,
