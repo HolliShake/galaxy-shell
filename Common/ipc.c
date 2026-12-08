@@ -45,6 +45,7 @@ static void ipc_reload_config(void)
     panel_resize();
     panel_update();
     taskbar_update();
+    frame_reconfigure_all();
     osd_message(GALAXY_NAME, "configuration reloaded");
 }
 

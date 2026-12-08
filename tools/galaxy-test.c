@@ -23,6 +23,7 @@
  *                                    contains the screen point (e.g. a
  *                                    tray icon), smallest window wins
  *   galaxy-test --resize-active DX DY drag the active frame's lower-right edge
+ *   galaxy-test --active-client-offset print client x/y inside its frame
  *   galaxy-test --state         print _NET client list / desktop state
  */
 #define _POSIX_C_SOURCE 200809L
@@ -355,6 +356,30 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (argc >= 2 && strcmp(argv[1], "--active-client-offset") == 0) {
+        Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
+        Atom type = None;
+        int fmt = 0;
+        unsigned long n = 0, rest = 0;
+        unsigned char *data = nullptr;
+        if (XGetWindowProperty(d, root, active, 0, 1, False, XA_WINDOW,
+                               &type, &fmt, &n, &rest,
+                               &data) != Success || !data || n < 1) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        Window client = *(Window *)data;
+        XFree(data);
+        XWindowAttributes wa;
+        if (!XGetWindowAttributes(d, client, &wa)) {
+            XCloseDisplay(d);
+            return 1;
+        }
+        printf("%d %d %d %d\n", wa.x, wa.y, wa.width, wa.height);
+        XCloseDisplay(d);
+        return 0;
+    }
+
     /*
      * --osd-window — print "x y w h" of the tallest small mapped
      * override-redirect window in the bottom-right corner: with an
@@ -448,7 +473,7 @@ int main(int argc, char **argv)
         ev.x_root = px;
         ev.y_root = py;
         ev.same_screen = True;
-        ev.button = 1;
+        ev.button = (argc >= 5) ? (unsigned)atoi(argv[4]) : Button1;
         ev.state = 0;
         XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
         XFlush(d);
@@ -576,6 +601,9 @@ int main(int argc, char **argv)
                                       (unsigned)specs[i].w, (unsigned)specs[i].h, 1,
                                       0x4d5ad8, (unsigned long)specs[i].fg);
         XStoreName(d, wins[i], specs[i].title);
+        XClassHint class_hint = { .res_name = (char *)"galaxy-test",
+                                  .res_class = (char *)"galaxy-test" };
+        XSetClassHint(d, wins[i], &class_hint);
         XSetWMProtocols(d, wins[i], &wm_delete, 1);
 
         /* a 32x32 ARGB icon: a two-tone disc in the client's accent

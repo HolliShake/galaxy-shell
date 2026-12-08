@@ -113,6 +113,9 @@ ms = 2000
 #tiling = 1,0,1,0,0,0
 
 [windows]
+# Window decoration placement: top (default) or left. Left mode stacks
+# close/minimize/maximize controls vertically and rotates the title.
+#titlebar_position = top
 # Edge tiling: releasing a window drag with the pointer near a screen
 # edge snaps the window to that half of the work area; near a corner,
 # to that quarter (the classic Aero Snap gesture).

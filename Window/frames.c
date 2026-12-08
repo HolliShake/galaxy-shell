@@ -107,6 +107,32 @@ int frame_corner_radius(void)
     return frame_radius();
 }
 
+static bool frame_title_left(void)
+{
+    const char *position = cfg_str("windows.titlebar_position", "top");
+    return position && strcasecmp(position, "left") == 0;
+}
+
+static void frame_set_decoration(Client *c)
+{
+    if (c->dock) {
+        c->decw = 0;
+        c->dech = 0;
+        c->offx = 0;
+        c->offy = 0;
+    } else if (frame_title_left()) {
+        c->decw = GALAXY_TITLE_H + GALAXY_BORDER;
+        c->dech = 2 * GALAXY_BORDER;
+        c->offx = GALAXY_TITLE_H;
+        c->offy = GALAXY_BORDER;
+    } else {
+        c->decw = 2 * GALAXY_BORDER;
+        c->dech = GALAXY_TITLE_H + GALAXY_BORDER;
+        c->offx = GALAXY_BORDER;
+        c->offy = GALAXY_TITLE_H;
+    }
+}
+
 static bool frame_shape_available(void)
 {
     static int available = -1;
@@ -204,15 +230,7 @@ static void frame_apply_shape(Client *c)
 void frame_create(Client *c, XWindowAttributes *wa)
 {
     /* All non-dock windows use shell-owned title bars and borders. */
-    if (c->dock) {
-        c->decw = 0;  c->dech = 0;
-        c->offx = 0;  c->offy = 0;
-    } else {
-        c->decw = 2 * GALAXY_BORDER;
-        c->dech = GALAXY_TITLE_H + GALAXY_BORDER;
-        c->offx = GALAXY_BORDER;
-        c->offy = GALAXY_TITLE_H;
-    }
+    frame_set_decoration(c);
     c->hovered_control = -1;
 
     c->w = wa->width  + c->decw;              /* frame = client + decor */
@@ -387,6 +405,30 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     frame_sync_client(c);
 }
 
+void frame_reconfigure_all(void)
+{
+    for (Client *c = g_clients; c; c = c->next) {
+        if (c->dock)
+            continue;
+        int client_w = c->w - c->decw;
+        int client_h = c->h - c->dech;
+        int old_decw = c->decw;
+        int old_dech = c->dech;
+        frame_set_decoration(c);
+        if (c->fullscreen || c->maximized) {
+            c->save_w += c->decw - old_decw;
+            c->save_h += c->dech - old_dech;
+        }
+        if (c->fullscreen || c->maximized)
+            frame_set_geometry(c, c->x, c->y, c->w, c->h);
+        else
+            frame_set_geometry(c, c->x, c->y,
+                               client_w + c->decw, client_h + c->dech);
+        frame_draw(c);
+    }
+    wm_arrange();
+}
+
 /* ------------------------------------------------------------------ */
 /* Decoration                                                           */
 /* ------------------------------------------------------------------ */
@@ -441,32 +483,44 @@ void frame_draw(Client *c)
         return;                          /* client covers everything */
     }
 
-    int T = GALAXY_TITLE_H;                    /* title strip height */
+    int T = GALAXY_TITLE_H;                    /* title strip thickness */
 
     /* A matching edge keeps the entire decoration one solid surface color. */
     XRenderColor surface = pal(PAL_PANEL);
     win_rounded(f, surface, surface, 0, 0, W, H, R);
 
-    /* Mac-style close, minimize and maximize controls on the left. */
-    int cy = T / 2 - CONTROL_RADIUS;
+    bool left = frame_title_left();
+    /* Mac-style close, minimize and maximize controls. */
     GalaxyCairo canvas;
     if (galaxy_cairo_begin(&canvas, f)) {
+        int center_x[3] = { CONTROL_CLOSE_X, CONTROL_MINIMIZE_X,
+                            CONTROL_MAXIMIZE_X };
+        int center_y[3] = { T / 2, T / 2, T / 2 };
+        if (left) {
+            for (int i = 0; i < 3; i++) {
+                center_x[i] = T / 2;
+                center_y[i] = CONTROL_CLOSE_X + i * 22;
+            }
+        }
         galaxy_cairo_fill_rounded(canvas.context, rc8(255, 95, 86, 255),
-                                  CONTROL_CLOSE_X - CONTROL_RADIUS, cy,
+                                  center_x[0] - CONTROL_RADIUS,
+                                  center_y[0] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
         galaxy_cairo_fill_rounded(canvas.context, rc8(255, 189, 46, 255),
-                                  CONTROL_MINIMIZE_X - CONTROL_RADIUS, cy,
+                                  center_x[1] - CONTROL_RADIUS,
+                                  center_y[1] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
         galaxy_cairo_fill_rounded(canvas.context, rc8(39, 201, 63, 255),
-                                  CONTROL_MAXIMIZE_X - CONTROL_RADIUS, cy,
+                                  center_x[2] - CONTROL_RADIUS,
+                                  center_y[2] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
         if (c->hovered_control == 2) {
             int side = 6;
-            int x = CONTROL_MAXIMIZE_X - side / 2;
-            int y = T / 2 - side / 2;
+            int x = center_x[2] - side / 2;
+            int y = center_y[2] - side / 2;
             galaxy_cairo_stroke_rounded(canvas.context,
                                         rc8(60, 56, 54, 255),
                                         x, y, side, side, 0, 1);
@@ -478,16 +532,60 @@ void frame_draw(Client *c)
     if (title_font) {
         XRenderColor glyph_color = rc8(60, 56, 54, 255);
         const char *glyphs[] = { "×", "−" };
-        int centers[] = {
-            CONTROL_CLOSE_X, CONTROL_MINIMIZE_X, CONTROL_MAXIMIZE_X
-        };
+        int centers_x[] = { CONTROL_CLOSE_X, CONTROL_MINIMIZE_X,
+                            CONTROL_MAXIMIZE_X };
+        int centers_y[] = { T / 2, T / 2, T / 2 };
+        if (left) {
+            centers_x[0] = centers_x[1] = centers_x[2] = T / 2;
+            for (int i = 0; i < 3; i++)
+                centers_y[i] = CONTROL_CLOSE_X + i * 22;
+        }
         for (int i = 0; i < 2; i++) {
             if (c->hovered_control != i)
                 continue;
-            int gx = centers[i] - text_width(title_font, glyphs[i]) / 2;
-            int gy = T / 2 - title_font->height / 2 + title_font->ascent;
+            int gx = centers_x[i] - text_width(title_font, glyphs[i]) / 2;
+            int gy = centers_y[i] - title_font->height / 2 +
+                     title_font->ascent;
             draw_text(f, title_font, gx, gy, glyphs[i], glyph_color);
         }
+    }
+
+    if (left) {
+        int icon_size = 16;
+        int icon_x = (T - icon_size) / 2;
+        int icon_y = H - icon_size - 12;
+        taskbar_icon_draw(f, c, icon_x, icon_y, icon_size);
+        if (galaxy_cairo_begin(&canvas, f)) {
+            const char *family = cfg_str("fonts.family",
+                                         DEFAULT_CONFIG_FONTS_FAMILY);
+            int size = cfg_int("fonts.size", DEFAULT_CONFIG_FONTS_SIZE, 8, 24) + 1;
+            double extent = 0.0, height = 0.0;
+            cairo_text_extents_t ext;
+            cairo_select_font_face(canvas.context, family, CAIRO_FONT_SLANT_NORMAL,
+                                   CAIRO_FONT_WEIGHT_BOLD);
+            cairo_set_font_size(canvas.context, size);
+            cairo_text_extents(canvas.context, c->name, &ext);
+            extent = ext.width;
+            height = ext.height;
+            (void)height;
+            cairo_save(canvas.context);
+            cairo_rectangle(canvas.context, 0, 80, T, fmax(0, H - 120));
+            cairo_clip(canvas.context);
+            cairo_translate(canvas.context, T / 2,
+                            88 + (H - 88 - 40) / 2);
+            cairo_rotate(canvas.context, -M_PI / 2);
+            cairo_set_source_rgba(canvas.context,
+                                  active ? 0.91 : 0.58,
+                                  active ? 0.89 : 0.56,
+                                  active ? 0.82 : 0.52, 1.0);
+            cairo_move_to(canvas.context, -fmin(extent,
+                                               fmax(0.0, H - 132.0)) / 2,
+                          4);
+            cairo_show_text(canvas.context, c->name);
+            cairo_restore(canvas.context);
+            galaxy_cairo_end(&canvas);
+        }
+        return;
     }
 
     int title_w = text_width(title_font, c->name);
@@ -551,11 +649,20 @@ void frame_pointer_hover(Client *c, int x, int y)
     XDefineCursor(dpy, c->frame, cursor_for(edge));
 
     int hovered = -1;
-    int cy = GALAXY_TITLE_H / 2;
     const int centers[] = {
         CONTROL_CLOSE_X, CONTROL_MINIMIZE_X, CONTROL_MAXIMIZE_X
     };
-    if (y >= cy - 8 && y < cy + 8) {
+    if (frame_title_left() &&
+            x >= GALAXY_TITLE_H / 2 - 8 && x < GALAXY_TITLE_H / 2 + 8) {
+        for (int i = 0; i < 3; i++) {
+            if (y >= centers[i] - 8 && y < centers[i] + 8) {
+                hovered = i;
+                break;
+            }
+        }
+    } else if (!frame_title_left() &&
+               y >= GALAXY_TITLE_H / 2 - 8 &&
+               y < GALAXY_TITLE_H / 2 + 8) {
         for (int i = 0; i < 3; i++) {
             if (x >= centers[i] - 8 && x < centers[i] + 8) {
                 hovered = i;
@@ -641,23 +748,27 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
         return;                                /* only left/right buttons */
 
     int x = ev->x, y = ev->y, W = c->w, H = c->h;
-    bool on_title = !c->fullscreen && y < GALAXY_TITLE_H;
+    bool left = frame_title_left();
+    bool on_title = !c->fullscreen &&
+        (left ? x < GALAXY_TITLE_H : y < GALAXY_TITLE_H);
 
     /* traffic-light controls: close, minimize, maximize */
     if (on_title && ev->button == 1) {
-        int cy = GALAXY_TITLE_H / 2;
-        if (x >= CONTROL_CLOSE_X - 8 && x < CONTROL_CLOSE_X + 8 &&
-            y >= cy - 8 && y < cy + 8) {
+        int cx = left ? GALAXY_TITLE_H / 2 : CONTROL_CLOSE_X;
+        int cy = left ? CONTROL_CLOSE_X : GALAXY_TITLE_H / 2;
+        if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
             wm_close(c);
             return;
         }
-        if (x >= CONTROL_MINIMIZE_X - 8 && x < CONTROL_MINIMIZE_X + 8 &&
-            y >= cy - 8 && y < cy + 8) {
+        cx = left ? GALAXY_TITLE_H / 2 : CONTROL_MINIMIZE_X;
+        cy = left ? CONTROL_MINIMIZE_X : GALAXY_TITLE_H / 2;
+        if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
             wm_minimize(c);
             return;
         }
-        if (x >= CONTROL_MAXIMIZE_X - 8 && x < CONTROL_MAXIMIZE_X + 8 &&
-            y >= cy - 8 && y < cy + 8) {
+        cx = left ? GALAXY_TITLE_H / 2 : CONTROL_MAXIMIZE_X;
+        cy = left ? CONTROL_MAXIMIZE_X : GALAXY_TITLE_H / 2;
+        if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
             wm_set_maximized(c, !c->maximized);
             return;
         }
@@ -754,6 +865,7 @@ void frame_pointer_motion(XMotionEvent *m)
         c->x = drag.ox + dx;
         c->y = drag.oy + dy;
         XMoveWindow(dpy, c->frame, c->x, c->y);
+        compositor_track_configure(c->frame, c->x, c->y, c->w, c->h);
         return;
     }
 
@@ -769,6 +881,8 @@ void frame_pointer_motion(XMotionEvent *m)
     if (drag.edge & EDGE_T)
         ny = drag.oy + drag.oh - nh;
     frame_set_geometry(c, nx, ny, nw, nh);
+    frame_draw(c);
+    compositor_track_configure(c->frame, c->x, c->y, c->w, c->h);
 }
 
 /*

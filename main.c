@@ -349,8 +349,8 @@ int main(void)
     panel_init();                   /* top bar + its applets   */
     tray_init();                    /* XEmbed system tray host */
     sni_init();                     /* StatusNotifierItem host */
-    taskbar_init();                 /* bottom dock + buttons   */
     launcher_init();                /* .desktop scan + overlay */
+    taskbar_init();                 /* bottom dock + app pins   */
     osd_init();                      /* bubbles, created later  */
     notifications_init();            /* session-bus notification endpoint */
     ipc_init();                      /* org.galaxyshell.Control + galaxyctl */
@@ -390,6 +390,7 @@ int main(void)
             panel_resize();
             panel_update();
             taskbar_update();
+            frame_reconfigure_all();
             osd_message(GALAXY_NAME, "configuration reloaded");
         }
         wm_flush_dead_windows();     /* heal clients that died silently */

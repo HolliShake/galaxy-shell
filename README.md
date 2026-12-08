@@ -126,7 +126,8 @@ factory values.
   refresh-rate-paced and live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running
   indicators, eased hover magnification, intellihide, click to focus /
-  minimize / restore, automatic height.
+  minimize / restore, automatic height. Right-click a running desktop
+  application to pin it persistently; right-click a pinned item to remove it.
 - **Top panel — three segments, no collisions**: the bar is laid out as
   left (launcher button, workspace pills), center (focused-window title)
   and right (status group) segments, each packed into its own box with a

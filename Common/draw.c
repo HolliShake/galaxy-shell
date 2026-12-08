@@ -647,16 +647,17 @@ void gdraw_panel_module(Window w, int x, int y, int wd, int ht, PalId accent)
  * at (x, y).  One helper keeps the two text entry points identical.
  */
 static void text_prepare(Window w, GFont *f, int x, int y, const char *utf8,
-                         int max_w, cairo_t **cr_out, PangoLayout **layout)
+                         int max_w, bool allow_empty, cairo_t **cr_out,
+                         PangoLayout **layout)
 {
-    if (!f || !f->layout || !utf8 || !*utf8)
+    if (!f || !f->layout || !utf8 || (!*utf8 && !allow_empty))
         return;
     Canvas *c = canvas_get(w);
     if (!c)
         return;
 
     PangoLayout *pl = f->layout;
-    pango_layout_set_text(pl, utf8, -1);
+    pango_layout_set_text(pl, allow_empty && !*utf8 ? " " : utf8, -1);
     if (max_w > 0) {
         pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
         pango_layout_set_width(pl, max_w * PANGO_SCALE);
@@ -679,7 +680,7 @@ void gdraw_text(Window w, GFont *f, int x, int y, const char *utf8,
 {
     cairo_t *cr = nullptr;
     PangoLayout *pl = nullptr;
-    text_prepare(w, f, x, y, utf8, 0, &cr, &pl);
+    text_prepare(w, f, x, y, utf8, 0, false, &cr, &pl);
     if (!cr)
         return;
     gdraw_source(cr, flatten(c));
@@ -700,7 +701,7 @@ void gdraw_text_markup(Window w, GFont *f, int x, int y, int max_w,
         return;
     cairo_t *cr = nullptr;
     PangoLayout *pl = nullptr;
-    text_prepare(w, f, x, y, "", max_w, &cr, &pl);
+    text_prepare(w, f, x, y, "", max_w, true, &cr, &pl);
     if (!cr)
         return;
     pango_layout_set_markup(pl, markup, -1);
@@ -731,7 +732,7 @@ void gdraw_text_ellipsis(Window w, GFont *f, int x, int y, int max_w,
 {
     cairo_t *cr = nullptr;
     PangoLayout *pl = nullptr;
-    text_prepare(w, f, x, y, utf8, max_w, &cr, &pl);
+    text_prepare(w, f, x, y, utf8, max_w, false, &cr, &pl);
     if (!cr)
         return;
     gdraw_source(cr, flatten(c));

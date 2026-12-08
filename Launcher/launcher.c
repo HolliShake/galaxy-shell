@@ -42,6 +42,7 @@ typedef struct App {
     char exec[384];         /* Exec=         command to run                */
     char icon[128];         /* Icon=         icon-theme name or path       */
     char id[96];            /* desktop-file id (frecency key)              */
+    char startup_class[96]; /* StartupWMClass= for matching live windows   */
     bool terminal;          /* Terminal=     run via a terminal emulator  */
     char action_names[MAX_ACTIONS][48];    /* [Desktop Action …] Name=     */
     char action_execs[MAX_ACTIONS][384];  /* … and their Exec=            */
@@ -164,6 +165,9 @@ static void parse_desktop_file(const char *path)
                                 a.icon[icon_len - 1] == '\t'))
                 a.icon[--icon_len] = '\0';
         }
+        else if (!a.startup_class[0] &&
+                 strncmp(line, "StartupWMClass=", 15) == 0)
+            sscanf(line + 15, "%95[^\n]", a.startup_class);
         else if (strncmp(line, "NoDisplay=", 10) == 0)
             no_display = (strncmp(line + 10, "true", 4) == 0);
         else if (strncmp(line, "Hidden=", 7) == 0)
@@ -655,7 +659,8 @@ static void launch_app(App *a, int action)
     else
         snprintf(cmd, sizeof cmd, "%s", exec);
     frec_record(a->id);                       /* the ranking remembers */
-    launcher_toggle();                        /* close first */
+    if (launcher_is_open())
+        launcher_toggle();                    /* close first */
     spawn(cmd);
 }
 
@@ -1084,6 +1089,12 @@ void launcher_init(void)
 {
     frec_load();                    /* the launch-count ranking (Sec 8) */
     scan_dir("/usr/share/applications");
+    const char *data_home = getenv("XDG_DATA_HOME");
+    if (data_home && *data_home == '/') {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/applications", data_home);
+        scan_dir(path);
+    }
     const char *home = getenv("HOME");
     if (home) {                               /* user-local entries win */
         char path[1024];
@@ -1098,4 +1109,95 @@ void launcher_init(void)
                                           GEM_EXPOSE | GEM_PRESS,
                                           true, true);
     lwin = backend_surface_create(&desc);
+}
+
+static App *app_find_id(const char *id)
+{
+    if (!id || !*id)
+        return nullptr;
+    for (int i = 0; i < n_apps; i++)
+        if (strcmp(apps[i].id, id) == 0)
+            return &apps[i];
+    return nullptr;
+}
+
+bool launcher_app_info(const char *id, char *name, int name_size)
+{
+    App *a = app_find_id(id);
+    if (!a)
+        return false;
+    if (name && name_size > 0)
+        snprintf(name, (size_t)name_size, "%s", a->name);
+    return true;
+}
+
+bool launcher_app_id_for_client(Client *c, char *id, int id_size)
+{
+    if (!c || !id || id_size < 1)
+        return false;
+    XClassHint hint = { 0 };
+    XGetClassHint(dpy, c->win, &hint);
+    for (int i = 0; i < n_apps; i++) {
+        App *a = &apps[i];
+        const char *candidates[] = {
+            hint.res_class, hint.res_name, c->name
+        };
+        bool matched = false;
+        for (int j = 0; j < 3; j++) {
+            if (!candidates[j])
+                continue;
+            if (!*candidates[j])
+                continue;
+            if (a->startup_class[0] &&
+                    strcasecmp(candidates[j], a->startup_class) == 0) {
+                matched = true;
+                break;
+            }
+            char base[96];
+            snprintf(base, sizeof base, "%s", a->id);
+            char *dot = strrchr(base, '.');
+            if (dot)
+                *dot = '\0';
+            if (strcasecmp(candidates[j], base) == 0 ||
+                    strcasecmp(candidates[j], a->name) == 0) {
+                matched = true;
+                break;
+            }
+        }
+        if (matched) {
+            snprintf(id, (size_t)id_size, "%s", a->id);
+            if (hint.res_name)
+                XFree(hint.res_name);
+            if (hint.res_class)
+                XFree(hint.res_class);
+            return true;
+        }
+    }
+    if (hint.res_name)
+        XFree(hint.res_name);
+    if (hint.res_class)
+        XFree(hint.res_class);
+    return false;
+}
+
+bool launcher_launch_id(const char *id)
+{
+    App *a = app_find_id(id);
+    if (!a)
+        return false;
+    launch_app(a, -1);
+    return true;
+}
+
+bool launcher_draw_app_icon(Window w, const char *id, int x, int y, int size)
+{
+    App *a = app_find_id(id);
+    if (!a || !a->icon[0])
+        return false;
+    Picture icon = icon_get(a->icon, size);
+    if (!icon)
+        return false;
+    XRenderComposite(dpy, PictOpOver, icon, None, win_pic(w),
+                     0, 0, 0, 0, x, y, (unsigned)size, (unsigned)size);
+    return true;
 }

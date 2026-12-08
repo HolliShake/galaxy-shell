@@ -430,6 +430,7 @@ void frame_pointer_motion(XMotionEvent *m);
 void frame_cancel_drag(Client *c);
 void frame_pointer_release(void);
 bool frame_dragging(void);
+void frame_reconfigure_all(void);
 
 /* EWMH/ICCCM (ewmh.c)                                                   */
 void ewmh_init(void);
@@ -666,6 +667,11 @@ void launcher_paint(void);
  * dialog before painting it. */
 GWindow launcher_window(void);                /* the overlay window          */
 void launcher_dialog_rect(int *x, int *y, int *w, int *h);   /* dialog rect */
+bool launcher_app_info(const char *id, char *name, int name_size);
+bool launcher_app_id_for_client(Client *c, char *id, int id_size);
+bool launcher_launch_id(const char *id);
+bool launcher_draw_app_icon(Window w, const char *id,
+                            int x, int y, int size);
 
 /* ------------------------------------------------------------------ */
 /* OSD (Osd/osd.c)                                                      */
