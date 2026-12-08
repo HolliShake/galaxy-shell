@@ -16,7 +16,8 @@ and the occasional shooting star.
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
                  audio, battery, tray, clock, session (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
-   Icons/internal/ pure-C resizable bitmaps and reusable panel/taskbar icons
+   Icons/internal/ Cairo icon renderers + the Gruvbox cursor submodule
+   Themes/       Gruvbox GTK theme submodule installed by `make install`
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
    Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
    Components/   reusable Material controls, one source file per component
@@ -54,9 +55,11 @@ make install    # optional: /usr/local layout with xsessions, cursor and GTK the
 `make install` also installs the bundled Gruvbox cursor themes. GalaxyShell
 selects **Gruvbox-Charcoal** for the session and passes that choice on to
 applications launched from it. After cloning, initialize the cursor
-submodule with `git submodule update --init`.
+submodules with `git submodule update --init`.
 The bundled **Gruvbox-Orange-Dark** GTK theme is installed alongside it and
-forced for GTK applications launched by GalaxyShell.
+forced for GTK applications launched by GalaxyShell. At session startup,
+GalaxyShell also links its GTK4 CSS/assets into the current user's
+`$XDG_CONFIG_HOME/gtk-4.0` (or `~/.config/gtk-4.0`) for libadwaita apps.
 
 ## Run
 
@@ -107,6 +110,10 @@ factory values.
   mode stacks close, minimize, maximize, and the rotated title vertically.
   Controls show their glyphs on hover, and app content is clipped to the
   rounded frame.
+- **Stable client geometry**: application content is anchored to the managed
+  frame interior. Client move requests cannot displace content independently,
+  and move/resize drags use live compositor geometry plus stable move snapshots
+  to avoid flicker and stale frames.
 - **Window management and stacking**: raise-on-focus, title-bar drags, edge
   and Super+drag resize, double-click maximize, master/stack tiling, six
   named workspaces, focus cycling, Alt-Tab, fullscreen, ICCCM
@@ -132,6 +139,8 @@ factory values.
   indicators, eased hover magnification, intellihide, click to focus /
   minimize / restore, automatic height. Right-click a running desktop
   application to pin it persistently; right-click a pinned item to remove it.
+  Pins are stored in the user's XDG config and running/pinned items prefer the
+  icon declared by their desktop entry, with `_NET_WM_ICON` as fallback.
 - **Top panel — three segments, no collisions**: the bar is laid out as
   left (launcher button, workspace pills), center (focused-window title)
   and right (status group) segments, each packed into its own box with a
@@ -175,7 +184,10 @@ factory values.
   with arrow-key navigation and a row for arbitrary shell commands.
   Icon lookup follows freedesktop.org themes with hicolor fallback; PNG,
   XPM and SVG are supported (SVG uses optional GdkPixbuf). App icons come
-  from `_NET_WM_ICON`; missing icons fall back to letter tiles.
+  from the selected `.desktop` entry; XDG user/system priority and hidden
+  duplicate entries are respected. Missing icons fall back to `_NET_WM_ICON`
+  or letter tiles. Rofi-style matching, frecency ranking and desktop actions
+  are available in the same launcher.
   `Terminal=true` entries use `x-terminal-emulator -e`.
 - **OSD and reusable controls**: workspace and Alt-Tab pills,
   notifications, and full-date clock popup. `Components/` provides Gruvbox-
@@ -209,7 +221,7 @@ factory values.
 | Super+F / Super+M | fullscreen / maximize |
 | arrows (floating windows) | nudge window |
 | Super+Shift+Escape | quit (requests app closure; force-closes after 1.5 s) |
-| drag title bar / Super+drag | move; borders or Super+right-drag resize; double-click title = maximize |
+| drag titlebar / Super+drag on titlebar | move; borders or Super+right-drag resize; double-click title = maximize |
 
 ## Testing
 
@@ -220,7 +232,7 @@ make asan       # the same run under AddressSanitizer + UBSan + LeakSanitizer
 
 `make test` runs the shell inside Xvfb, drives it with `tools/galaxy-test`
 (sample clients with `_NET_WM_ICON`s, synthetic key presses, EWMH messages)
-and captures ten screenshots into `tests/artifacts/`: tiling, workspace
+and captures screenshots into `tests/artifacts/`: tiling, workspace
 switch, launcher, filtered launcher, a **real external app** (a Tk window
 launched through the launcher's "Run:" row, verified to be managed *and*
 decorated), OSD bubbles, the taskbar with icon buttons, the minimize genie
@@ -228,7 +240,9 @@ caught mid-warp, the **Settings GUI opened by the standalone
 galaxy-settings tool**, and the software fallback — plus a narrow-screen
 (640 px) run for the three-segment layout: the overflow chevron must
 really paint, its popover must open below the bar and toggle closed
-again.  Seven steps are asserted:
+again. The suite also verifies edge resizing, client-content anchoring,
+left titlebar geometry, OSD body text, audio mute state, session actions,
+notification actions, and dock/taskbar behavior. The main lifecycle assertions are:
 `_NET_CLIENT_LIST` must grow from 3 to 4 clients after launch and shrink
 back after Super+Q (external apps open, get managed and close cleanly), the
 genie step must leave exactly one window iconic while all three stay
@@ -259,6 +273,11 @@ the current tree reports **no leaks and no undefined behavior**.
 - `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH;
   the audio applet needs `pactl` or `amixer` on PATH (it stays hidden
   otherwise).
+- Session power actions use `systemctl`/`loginctl` asynchronously rather than
+  native logind D-Bus integration for now.
+- The dock stores pins as desktop-entry ids in
+  `~/.config/galaxyshell/pinned-apps`; arbitrary shell commands cannot be
+  pinned.
 
 ## Remote control (Sec 9)
 

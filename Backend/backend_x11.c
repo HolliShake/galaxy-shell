@@ -27,6 +27,9 @@
 #include "galaxy/backend.h"
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <X11/keysym.h>
 #include <X11/extensions/Xrandr.h>
@@ -45,6 +48,65 @@ static struct {
     Cursor (*load_cursor)(Display *, const char *);
 } xcursor;
 
+static void gtk4_link(const char *destination, const char *source)
+{
+    struct stat st;
+    if (lstat(destination, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) {
+            char target[1024];
+            ssize_t length = readlink(destination, target, sizeof target - 1);
+            if (length >= 0) {
+                target[length] = '\0';
+                if (strcmp(target, source) == 0)
+                    return;
+            }
+        }
+        if (S_ISDIR(st.st_mode)) {
+            fprintf(stderr, GALAXY_NAME
+                    ": GTK4 theme path is a directory; leaving %s unchanged\n",
+                    destination);
+            return;
+        }
+        if (unlink(destination) != 0)
+            return;
+    }
+    if (symlink(source, destination) != 0 && errno != EEXIST)
+        fprintf(stderr, GALAXY_NAME
+                ": could not activate GTK4 theme file %s: %s\n",
+                destination, strerror(errno));
+}
+
+static void x11_gtk4_theme_init(void)
+{
+    const char *config_home = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char root[1024], gtk4[1152];
+    if (config_home && *config_home == '/')
+        snprintf(root, sizeof root, "%s", config_home);
+    else if (home && *home)
+        snprintf(root, sizeof root, "%s/.config", home);
+    else
+        return;
+
+    if (mkdir(root, 0755) != 0 && errno != EEXIST)
+        return;
+    snprintf(gtk4, sizeof gtk4, "%s/gtk-4.0", root);
+    if (mkdir(gtk4, 0755) != 0 && errno != EEXIST)
+        return;
+
+    const char *files[] = { "assets", "gtk.css", "gtk-dark.css" };
+    char source[1200], destination[1300];
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(source, sizeof source, "%s/themes/Gruvbox-Orange-Dark/"
+                 "gtk-4.0/%s", GALAXY_DATA_DIR, files[i]);
+        struct stat st;
+        if (lstat(source, &st) != 0)
+            return;                    /* theme was not installed */
+        snprintf(destination, sizeof destination, "%s/%s", gtk4, files[i]);
+        gtk4_link(destination, source);
+    }
+}
+
 static void x11_cursor_theme_init(void)
 {
     /* GalaxyShell owns the session, so applications launched from it
@@ -55,6 +117,7 @@ static void x11_cursor_theme_init(void)
     snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/"
              "Gruvbox-Orange-Dark/gtk-2.0/gtkrc", GALAXY_DATA_DIR);
     setenv("GTK2_RC_FILES", gtk2_rc, 1);
+    x11_gtk4_theme_init();
     if (!getenv("XCURSOR_PATH")) {
         const char *path = GALAXY_DATA_DIR
                            "/icons:/usr/share/icons:"
