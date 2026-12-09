@@ -8,6 +8,8 @@
 #include "galaxy/cairo_draw.h"
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 
 #define TRAY_ICON_SIZE 22
 #define TRAY_ICON_GAP   4
@@ -35,6 +37,8 @@ static Atom s_visual, s_xembed, s_xembed_info;
 static TrayIcon s_icons[TRAY_MAX_ICONS];
 static int s_icon_count;
 static bool s_selection_owned;
+static pid_t s_applet_pids[2];
+static size_t s_applet_pid_count;
 
 /* Screen x of the host window, assigned by the panel layout (the
  * applet's draw hook).  Kept so tray_layout() can re-position after
@@ -165,6 +169,54 @@ static bool executable_in_path(const char *name)
     return found;
 }
 
+static void tray_launch_applet(const char *name, bool use_dbus_session)
+{
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror(GALAXY_NAME ": could not start tray applet");
+        return;
+    }
+    if (pid == 0) {
+        if (setpgid(0, 0) < 0) {
+            perror(GALAXY_NAME ": could not create tray applet process group");
+            _exit(126);
+        }
+        const char *display = DisplayString(dpy);
+        if (!display || setenv("DISPLAY", display, 1) != 0 ||
+                setenv("XDG_SESSION_TYPE", "x11", 1) != 0 ||
+                setenv("GDK_BACKEND", "x11", 1) != 0 ||
+                setenv("QT_QPA_PLATFORM", "xcb", 1) != 0 ||
+                setenv("SDL_VIDEODRIVER", "x11", 1) != 0 ||
+                setenv("MOZ_ENABLE_WAYLAND", "0", 1) != 0 ||
+                unsetenv("WAYLAND_DISPLAY") != 0 ||
+                unsetenv("WAYLAND_SOCKET") != 0) {
+            perror(GALAXY_NAME ": could not configure tray applet environment");
+            _exit(126);
+        }
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull < 0) {
+            perror(GALAXY_NAME ": could not open /dev/null for tray applet");
+            _exit(126);
+        }
+        if (dup2(devnull, STDIN_FILENO) < 0 ||
+                dup2(devnull, STDOUT_FILENO) < 0) {
+            perror(GALAXY_NAME ": could not redirect tray applet output");
+            _exit(126);
+        }
+        if (devnull > STDERR_FILENO)
+            close(devnull);
+        if (use_dbus_session)
+            execlp("dbus-run-session", "dbus-run-session", "--", name,
+                   (char *)nullptr);
+        else
+            execlp(name, name, (char *)nullptr);
+        perror(GALAXY_NAME ": could not execute tray applet");
+        _exit(127);
+    }
+    if (s_applet_pid_count < sizeof s_applet_pids / sizeof s_applet_pids[0])
+        s_applet_pids[s_applet_pid_count++] = pid;
+}
+
 static void tray_start_applet(const char *name, const char *role)
 {
     bool other_display;
@@ -180,16 +232,23 @@ static void tray_start_applet(const char *name, const char *role)
         return;
     }
     if (other_display && executable_in_path("dbus-run-session")) {
-        char command[128];
-        snprintf(command, sizeof command, "dbus-run-session -- %s", name);
-        spawn(command);
+        tray_launch_applet(name, true);
         return;
     }
     if (other_display)
         fprintf(stderr, GALAXY_NAME
                 ": %s is active on another display, but dbus-run-session "
                 "is unavailable; a second instance may not start\n", name);
-    spawn(name);
+    tray_launch_applet(name, false);
+}
+
+static void tray_stop_applets(void)
+{
+    for (size_t i = 0; i < s_applet_pid_count; i++) {
+        if (kill(-s_applet_pids[i], SIGTERM) < 0 && errno != ESRCH)
+            perror(GALAXY_NAME ": could not stop tray applet");
+    }
+    s_applet_pid_count = 0;
 }
 
 static TrayIcon *tray_find_icon(Window w)
@@ -631,8 +690,8 @@ void tray_dispatch(XEvent *e)
 }
 
 /*
- * tray_shutdown() — release the tray selection and return icon windows
- * to the root so their owning applications survive shell shutdown.
+ * tray_shutdown() — release the tray selection, return externally-owned
+ * icon windows to the root, and stop applets launched by this shell.
  */
 void tray_shutdown(void)
 {
@@ -647,6 +706,7 @@ void tray_shutdown(void)
         XSetSelectionOwner(dpy, s_selection, None, CurrentTime);
     gdraw_forget(s_traywin);
     XDestroyWindow(dpy, s_traywin);
+    tray_stop_applets();
     s_traywin = None;
     s_icon_count = 0;
     s_selection_owned = false;

@@ -66,6 +66,7 @@ typedef struct Top {
     Pixmap   shadow_pm;
     Picture  shadow_pic;
     int      shadow_w, shadow_h;
+    int      shadow_radius;
     int      shadow_src_w, shadow_src_h;
     int      rounded_mask_w, rounded_mask_h, rounded_mask_radius;
     int      wd, ht;        /* last-known window size                     */
@@ -164,6 +165,7 @@ static void top_release_buffers(Top *t)
     t->shadow_pic = None;
     t->shadow_pm = None;
     t->shadow_w = t->shadow_h = 0;
+    t->shadow_radius = 0;
     t->shadow_src_w = t->shadow_src_h = 0;
 }
 
@@ -269,7 +271,12 @@ static bool top_shadow_create(Top *t, int w, int h)
     enum { scale = 2 };
     bool dock = t->w == taskbar_window();
     int margin = top_shadow_margin(t);
-    if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h)
+    Client *framed_client = wm_find_frame(t->w);
+    int radius = dock ? taskbar_corner_radius()
+        : framed_client && framed_client->fullscreen ? 0
+        : frame_corner_radius();
+    if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h &&
+            t->shadow_radius == radius)
         return true;
     if (t->shadow_pic || t->shadow_pm) {
         if (t->shadow_pic)
@@ -290,7 +297,6 @@ static bool top_shadow_create(Top *t, int w, int h)
     uint32_t *pixels = xmalloc(count * sizeof *pixels);
     memset(pixels, 0, count * sizeof *pixels);
 
-    double radius = dock ? taskbar_corner_radius() : frame_corner_radius();
     double max_radius = fmin(w, h) / 2.0;
     if (radius > max_radius)
         radius = max_radius;
@@ -346,6 +352,7 @@ static bool top_shadow_create(Top *t, int w, int h)
     t->shadow_pic = pic;
     t->shadow_w = w;
     t->shadow_h = h;
+    t->shadow_radius = radius;
     t->shadow_src_w = src_w;
     t->shadow_src_h = src_h;
     return true;
