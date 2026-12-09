@@ -539,6 +539,8 @@ static void paint_dirty(int a, int b)
  */
 void panel_init(void)
 {
+    if (g_panel_win)
+        return;
     GalaxySurfaceDesc desc = surface_desc(
         0, 0, sw, panel_height(),
         GEM_EXPOSE | GEM_PRESS | GEM_RELEASE | GEM_MOTION | GEM_LEAVE,
@@ -547,6 +549,7 @@ void panel_init(void)
     if (!g_panel_win)
         return;
     backend_surface_map(g_panel_win);
+    wm_restack_panel();
     panel_update();                          /* first layout + paint */
 }
 

@@ -225,8 +225,9 @@ static void frame_apply_shape(Client *c)
  * non-docks; nothing for docks),
  * picks a sensible initial position
  * (the app's USPosition if it gave one, otherwise a small cascade so
- * successive windows don't stack exactly) and clamps it on screen and
- * below the panel.  Then creates the frame window — ARGB when the
+ * successive windows don't stack exactly) and clamps it on screen.
+ * The panel overlays windows rather than reserving its own work area.
+ * Then creates the frame window — ARGB when the
  * compositor runs, parent-visual otherwise — and reparents the client
  * into it.
  */
@@ -243,15 +244,15 @@ void frame_create(Client *c, XWindowAttributes *wa)
     if (!(c->hint_flags & USPosition) || (px == 0 && py == 0)) {
         static int cascade = 0;               /* successive windows offset */
         px = 56 + (cascade % 8) * 38;
-        py = panel_height() + 28 + (cascade % 8) * 30;
+        py = 28 + (cascade % 8) * 30;
         cascade++;
     }
-    /* Clamp on screen and below the panel; the dock intellihides on overlap. */
+    /* Keep windows on screen; the panel remains above them when they overlap. */
     if (px + c->w > sw - 4) px = (c->w < sw - 8) ? 4 : 4;
     if (px < 4) px = 4;
-    if (py < panel_height() + 4) py = panel_height() + 4;
+    if (py < 4) py = 4;
     if (py + c->h > sh - taskbar_workarea_height() - 4)
-        py = panel_height() + 4;
+        py = 4;
     c->x = px;
     c->y = py;
 
@@ -371,7 +372,8 @@ void frame_sync_client(Client *c)
  *
  * Applies the client's ICCCM size hints first (minimum, maximum, and
  * width/height increment snapping measured from the base size), then
- * clamps the position: on screen, below the panel — unless fullscreen.
+ * clamps the position to the screen. Windows may overlap the panel,
+ * which is kept above them in the stacking order.
  * Skips the XMoveResizeWindow entirely when nothing changed, which
  * keeps callers free to call it defensively.  The client window is
  * re-synced into the resized frame.
@@ -409,7 +411,6 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     frame_constrain_size(c, &w, &h);
     if (!c->fullscreen) {                     /* fullscreen: no clamps */
         if (y < 0) y = 0;
-        if (y < panel_height() && h < sh - panel_height()) y = panel_height();
         if (x + w > sw && x > 4) x = (w < sw) ? sw - w : 0;
         if (x < 0) x = 0;
     }
@@ -981,11 +982,11 @@ void frame_pointer_release(void)
     const int edge = 24;                       /* snap proximity, px      */
     const int corner = 48;
     bool left = px <= edge, right = px >= sw - edge;
-    bool top = py <= panel_height() + edge, bottom = py >= sh - edge;
+    bool top = py <= edge, bottom = py >= sh - edge;
 
-    if (px <= corner && py <= panel_height() + corner)
+    if (px <= corner && py <= corner)
         wm_snap(c, SNAP_TL);                   /* screen corners: quarter */
-    else if (px >= sw - corner && py <= panel_height() + corner)
+    else if (px >= sw - corner && py <= corner)
         wm_snap(c, SNAP_TR);
     else if (px <= corner && py >= sh - corner)
         wm_snap(c, SNAP_BL);

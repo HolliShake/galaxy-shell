@@ -643,17 +643,11 @@ void wm_unmanage(Client *c, bool destroyed)
 /* Focus / actions                                                      */
 /* ------------------------------------------------------------------ */
 
-/*
- * wm_restack_panel() — intentionally empty.
- *
- * Raising the override-redirect panel while the compositor repaints
- * interferes with the server-side stack; the panel never overlaps
- * window frames, so it stays visible where it is (created first =
- * bottom of the stack).  Kept as a hook so callers have one place to
- * fix if that ever changes.
- */
+/* Keep the single override-redirect panel above managed application frames. */
 void wm_restack_panel(void)
 {
+    if (g_panel_win)
+        XRaiseWindow(dpy, g_panel_win);
 }
 
 /*
@@ -706,6 +700,7 @@ void wm_focus(Client *c)
             ewmh_set_client_states(c);
         }
         XRaiseWindow(dpy, c->frame);
+        wm_restack_panel();
         return;
     }
     if (old && old != c) {                    /* deactivate the old one */
@@ -964,6 +959,7 @@ void wm_set_fullscreen(Client *c, bool on)
         c->fullscreen = true;
         frame_set_geometry(c, 0, 0, sw, sh);  /* cover the whole screen */
         XRaiseWindow(dpy, c->frame);          /* above everything */
+        wm_restack_panel();
     } else {
         c->fullscreen = false;
         frame_set_geometry(c, c->save_x, c->save_y, c->save_w, c->save_h);
@@ -977,9 +973,10 @@ void wm_set_fullscreen(Client *c, bool on)
 
 /*
  * wm_set_maximized() — toggle the client's maximized state.
- * Like fullscreen but the panel stays visible: the frame fills the
- * area below the panel.  Geometry is saved on enter and restored on
- * leave.  EWMH exposes maximize as VERT+HORZ together, so one toggle
+ * Like fullscreen but without covering the dock work area: the frame
+ * fills the available screen and the panel stays stacked above it.
+ * Geometry is saved on enter and restored on leave. EWMH exposes
+ * maximize as VERT+HORZ together, so one toggle
  * drives both flags (see ewmh.c set_client_props).
  */
 void wm_set_maximized(Client *c, bool on)
@@ -990,10 +987,10 @@ void wm_set_maximized(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;
         c->save_w = c->w; c->save_h = c->h;
         c->maximized = true;
-        frame_set_geometry(c, 0, panel_height(), sw,
-                           sh - panel_height() - taskbar_workarea_height());
+        frame_set_geometry(c, 0, 0, sw, sh - taskbar_workarea_height());
         if (c->ws == ws_current && !c->hidden)
             XRaiseWindow(dpy, c->frame);      /* cover the tiled windows */
+        wm_restack_panel();
     } else {
         c->maximized = false;
         frame_set_geometry(c, c->save_x, c->save_y, c->save_w, c->save_h);
@@ -1176,10 +1173,9 @@ void wm_snap(Client *c, int zone)
     int outer_gap = cfg_int("tiling.outer_gap",
                             DEFAULT_CONFIG_TILING_OUTER_GAP, 0, 40);
     const int ax = outer_gap;
-    const int ay = panel_height() + outer_gap;
+    const int ay = outer_gap;
     const int aw = sw - 2 * outer_gap;
-    const int ah = sh - panel_height() - taskbar_workarea_height() -
-                   2 * outer_gap;
+    const int ah = sh - taskbar_workarea_height() - 2 * outer_gap;
     if (aw < 60 || ah < 60)
         return;
 
