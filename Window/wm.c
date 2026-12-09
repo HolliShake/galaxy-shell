@@ -25,6 +25,7 @@ static int  s_wm_taken = 0;             /* another-WM detector flag       */
 static int  s_alttab_active = 0;        /* inside a Super+Tab cycle       */
 static int  s_alttab_idx = 0;           /* which candidate is highlighted */
 static Client *s_alttab_c = nullptr;   /* that candidate's client        */
+static bool s_replaying_click = false; /* preserve its passive grab */
 
 /* ------------------------------------------------------------------ */
 /* Silently-dead client recovery                                       */
@@ -556,16 +557,10 @@ void wm_manage(Window w)
             XFree(protos);
     }
 
-    /* Listen for the client's own lifecycle (StructureNotify: unmap/
-     * destroy), title/icon/hint changes (PropertyChange) and pointer
-     * entry (EnterWindow: focus follows the mouse). Pointer motion is
-     * deliberately not selected on the client: the compositor uses the
-     * server cursor, drag grabs receive their own motion events, and
-     * forwarding every client movement into the WM would only add
-     * event-loop pressure over busy application surfaces. ButtonPressMask
-     * is also omitted for the same client-ownership reason. */
-    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask |
-                          EnterWindowMask);
+    /* Listen for the client's lifecycle and property changes. Click-to-
+     * focus uses passive grabs on inactive clients, then replays clicks
+     * to the application. */
+    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask);
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */
@@ -606,6 +601,7 @@ void wm_unmanage(Client *c, bool destroyed)
     if (!destroyed) {
         /* hand the still-alive client back to the root */
         xtrap_push();                         /* the window may die mid-way */
+        XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
         XUnmapWindow(dpy, c->frame);
         XReparentWindow(dpy, c->win, root, c->x, c->y);
         XMoveResizeWindow(dpy, c->win, c->x, c->y,
@@ -664,13 +660,31 @@ void wm_restack_panel(void)
  * asked for it, the frame is repainted in active colors and the
  * EWMH/panel state is refreshed.  A hidden client or one on another
  * workspace is never focused (the request is dropped, except nullptr
- * which resets to root focus). The focused frame is raised so clicks
- * and focus-follow-pointer keep the active window on top.
+ * which resets to root focus). The focused frame is raised to keep the
+ * active window on top.
  */
+static void client_click_grab(Client *c, bool grab)
+{
+    if (!c)
+        return;
+    if (!grab) {
+        XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
+        return;
+    }
+
+    for (unsigned mods = 0; mods < (1u << 8); mods++) {
+        if (mods & Mod4Mask)
+            continue;
+        XGrabButton(dpy, AnyButton, mods, c->win, False, ButtonPressMask,
+                    GrabModeSync, GrabModeAsync, None, None);
+    }
+}
+
 void wm_focus(Client *c)
 {
     if (!c || c->ws != ws_current || c->hidden || c->minimized) {
         if (!c) {                             /* explicit root focus */
+            client_click_grab(g_focused, true);
             g_focused = nullptr;
             XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
             ewmh_update_active();
@@ -692,7 +706,10 @@ void wm_focus(Client *c)
     if (old && old != c) {                    /* deactivate the old one */
         old->urgent = false;
         frame_draw(old);
+        client_click_grab(old, true);
     }
+    if (!s_replaying_click)
+        client_click_grab(c, false);
     client_move_head(c);                      /* MRU: focus = head */
     g_focused = c;
 
@@ -1392,9 +1409,6 @@ void wm_dispatch(XEvent *e)
             Client *frame = wm_find_frame(ev->window);
             if (frame)
                 frame_pointer_hover(frame, ev->x, ev->y);
-            Client *c = wm_find_client(ev->window);
-            if (c && !frame_dragging())       /* focus follows the pointer, */
-                wm_focus(c);                  /* but never mid-drag */
         }
         break;
     }
@@ -1423,21 +1437,11 @@ void wm_dispatch(XEvent *e)
         }
         Client *c = wm_find_client(ev->window);
         if (c) {
+            s_replaying_click = true;
             wm_focus(c);
-        }
-        if (c && (ev->button == Button1 || ev->button == Button3)) {
-            int fx = ev->x + c->offx;
-            int fy = ev->y + c->offy;
-            bool near_edge = fx < GALAXY_RESIZE_EDGE ||
-                fx >= c->w - GALAXY_RESIZE_EDGE ||
-                fy >= c->h - GALAXY_RESIZE_EDGE;
-            if (near_edge) {
-                XButtonEvent frame_event = *ev;
-                frame_event.window = c->frame;
-                frame_event.x = fx;
-                frame_event.y = fy;
-                frame_pointer_press(c, &frame_event);
-            }
+            s_replaying_click = false;
+            XAllowEvents(dpy, ReplayPointer, ev->time);
+            client_click_grab(c, false);
         }
         break;
     }

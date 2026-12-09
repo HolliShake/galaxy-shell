@@ -74,8 +74,8 @@ static Cursor cursor_shape(int shape)
 static Cursor cursor_for(int edge);
 
 /*
- * frame_dragging() — is a pointer drag in progress?  The WM suppresses
- * focus-follows-pointer and forces continuous repaints while true.
+ * frame_dragging() — is a pointer drag in progress? The main loop forces
+ * continuous repaints while true.
  */
 bool frame_dragging(void)
 {

@@ -12,7 +12,7 @@ build clean under `-Wall -Wextra`.
 
 ## Window management (Window/)
 - [x] Reparenting WM: frames, decorations, ICCCM (WM_DELETE,
-      WM_TAKE_FOCUS, WM_STATE, size hints), focus-follows-mouse
+      WM_TAKE_FOCUS, WM_STATE, size hints), click-to-focus windows
 - [x] EWMH: `_NET_SUPPORTED`, desktop count/names/current, client list
       + stacking, active window, workarea, allowed actions, per-client
       state; `_NET_SUPPORTING_WM_CHECK` (name: GalaxyShell)
