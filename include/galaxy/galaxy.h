@@ -415,6 +415,7 @@ Cursor galaxy_cursor(const char *name, unsigned fallback_shape);
 void frame_create(Client *c, XWindowAttributes *wa);
 void frame_destroy(Client *c);
 int  frame_corner_radius(void);
+int  frame_client_corner_radius(const Client *c);
 int  frame_shape_rectangles(int width, int height,
                             XRectangle *rects, int capacity);
 void frame_draw(Client *c);
@@ -606,6 +607,7 @@ extern Window g_panel_win;
 void tray_init(void);
 void tray_shutdown(void);
 void tray_dispatch(XEvent *e);
+void tray_tick(void);
 void tray_panel_update(void);
 void tray_notify_layout(void);              /* SNI icons changed        */
 Window tray_window(void);

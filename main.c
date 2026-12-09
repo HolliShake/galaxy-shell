@@ -446,6 +446,7 @@ int main(void)
 
         /* Once per second: refresh the clock/date on the panel. */
         if (now >= next_second) {
+            tray_tick();
             panel_update();
             next_second = now + 1000;
         }

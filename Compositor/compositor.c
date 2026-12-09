@@ -273,8 +273,7 @@ static bool top_shadow_create(Top *t, int w, int h)
     int margin = top_shadow_margin(t);
     Client *framed_client = wm_find_frame(t->w);
     int radius = dock ? taskbar_corner_radius()
-        : framed_client && framed_client->fullscreen ? 0
-        : frame_corner_radius();
+        : frame_client_corner_radius(framed_client);
     if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h &&
             t->shadow_radius == radius)
         return true;
@@ -1537,14 +1536,13 @@ static void draw_top(Top *t)
 
     XRectangle clip_rects[49];
     Client *framed_client = wm_find_frame(t->w);
-    int clip_count = !t->move_pic && framed_client &&
-                     !framed_client->fullscreen &&
-                     !framed_client->dock
+    int radius = frame_client_corner_radius(framed_client);
+    int clip_count = !t->move_pic && framed_client && radius > 0
         ? frame_shape_rectangles(w, h, clip_rects, 49) : 0;
     Picture destination = root_pic;
     Picture rounded_mask = None;
     if (clip_count > 0) {
-        if (top_rounded_mask_create(t, w, h, frame_corner_radius())) {
+        if (top_rounded_mask_create(t, w, h, radius)) {
             rounded_mask = t->rounded_mask_pic;
         } else {
             if (!rounded_mask_warned) {
