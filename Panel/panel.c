@@ -51,6 +51,18 @@ static bool  s_over[MAX_APPLETS];      /* lives in the popover?        */
 static int   s_target[MAX_APPLETS];    /* layout-assigned panel x      */
 static double s_cur[MAX_APPLETS];      /* animated x (exp-approach)    */
 static bool  s_laid_out;               /* first layout done?          */
+static bool  s_shown[MAX_APPLETS];     /* visible on the bar last layout */
+
+/*
+ * napplets() — the registry size, clamped to the capacity of the
+ * per-applet state arrays above so a larger registry cannot index past
+ * them (applets beyond MAX_APPLETS are simply not laid out).
+ */
+static int napplets(void)
+{
+    return g_panel_applet_count < MAX_APPLETS
+        ? g_panel_applet_count : MAX_APPLETS;
+}
 
 /* The center segment's box (the title applet centers inside it). */
 static int s_center_x, s_center_w;
@@ -113,7 +125,7 @@ void panel_region_begin(Window w)
     s_region_count = kept;
     g_region_window = w;
     if (w == g_panel_win)
-        for (int i = 0; i < g_panel_applet_count; i++)
+        for (int i = 0; i < napplets(); i++)
             s_rect_x0[i] = s_rect_x1[i] = 0;
 }
 
@@ -213,7 +225,7 @@ bool panel_region_lookup(Window w, int x, int y, int *applet, int *action)
 static bool seg_has_overflow(PanelSegment seg, const int *want,
                              const bool *over)
 {
-    for (int i = 0; i < g_panel_applet_count; i++)
+    for (int i = 0; i < napplets(); i++)
         if (g_panel_applets[i].segment == seg && want[i] && over[i])
             return true;
     return false;
@@ -228,7 +240,7 @@ static int seg_content(PanelSegment seg, const int *want, const bool *over)
 {
     int w = 0, n = 0;
     bool overflowed = false;
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         if (g_panel_applets[i].segment != seg || !want[i])
             continue;
         if (over[i]) {
@@ -253,23 +265,37 @@ static int seg_content(PanelSegment seg, const int *want, const bool *over)
  * longest, and pinned applets (the tray) never move at all.  Returns
  * the registry index, or -1 when there is nothing left to shed.
  */
+static int shed_candidate(bool left, const int *want, const bool *over)
+{
+    int best = -1;
+    for (int i = 0; i < napplets(); i++) {
+        const PanelApplet *a = &g_panel_applets[i];
+        if (!want[i] || over[i] || a->pinned)
+            continue;
+        if (a->segment != (left ? SEG_LEFT : SEG_RIGHT))
+            continue;
+        if (left)
+            best = i;                  /* left: last registry match wins */
+        else if (best < 0)
+            best = i;                  /* right: first registry match wins */
+    }
+    return best;
+}
+
 static int pick_shed(const int *want, const bool *over, bool *from_left)
 {
     int lw = seg_content(SEG_LEFT, want, over);
     int rw = seg_content(SEG_RIGHT, want, over);
     *from_left = lw > rw;
 
-    int best = -1;
-    for (int i = 0; i < g_panel_applet_count; i++) {
-        const PanelApplet *a = &g_panel_applets[i];
-        if (!want[i] || over[i] || a->pinned)
-            continue;
-        if (*from_left ? a->segment == SEG_LEFT : a->segment == SEG_RIGHT) {
-            if (*from_left)
-                best = i;              /* left: last registry match wins */
-            else if (best < 0)
-                best = i;              /* right: first registry match wins */
-        }
+    int best = shed_candidate(*from_left, want, over);
+    if (best < 0) {
+        /* The wider side has nothing sheddable left (e.g. only pinned
+         * applets remain): fall back to the other side instead of
+         * giving up while the bar still overflows. */
+        best = shed_candidate(!*from_left, want, over);
+        if (best >= 0)
+            *from_left = !*from_left;
     }
     return best;
 }
@@ -283,7 +309,7 @@ static int pick_shed(const int *want, const bool *over, bool *from_left)
 static void layout(void)
 {
     const PanelApplet *A = g_panel_applets;
-    const int n = g_panel_applet_count;
+    const int n = napplets();
     int want[MAX_APPLETS] = { 0 };
     bool over[MAX_APPLETS] = { false };
 
@@ -354,7 +380,7 @@ static void layout(void)
         cursor += want[i] + APPLET_GAP;
     }
     if (seg_has_overflow(SEG_LEFT, want, over))
-        s_chev_x[0] = cursor - APPLET_GAP;
+        s_chev_x[0] = cursor;       /* seg_content() reserves a gap before it */
 
     cursor = sw - PANEL_EDGE - rw;          /* right segment          */
     if (seg_has_overflow(SEG_RIGHT, want, over)) {
@@ -373,8 +399,12 @@ static void layout(void)
         s_over[i] = over[i];
         s_rect_x0[i] = 0;                   /* reseeded by regions     */
         s_rect_x1[i] = 0;
-        if (!s_laid_out)
-            s_cur[i] = s_target[i];         /* first layout: no glide */
+        bool shown = want[i] && !over[i];
+        if (!s_laid_out || (shown && !s_shown[i]))
+            s_cur[i] = s_target[i];         /* first layout / newly shown:
+                                             * appear in place, no glide
+                                             * from a stale position */
+        s_shown[i] = shown;
     }
     s_laid_out = true;
 }
@@ -429,7 +459,7 @@ static void paint(void)
     /* applets at their animated positions; each draw hook registers
      * its clickable rectangles into the shared hit-region table */
     panel_region_begin(w);
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         if (s_over[i])
             continue;                       /* lives in the popover   */
         int x = (int)(s_cur[i] + 0.5);
@@ -438,7 +468,7 @@ static void paint(void)
     }
 
     /* hover glow and press feedback over the applets' rectangles */
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         double glow = s_hover[i];
         if (s_pressed[i])
             glow = 1.0;                     /* full while pressed       */
@@ -477,7 +507,7 @@ static void paint_dirty(int a, int b)
     int idx[2] = { a, b };
     for (int k = 0; k < 2; k++) {
         int i = idx[k];
-        if (i < 0 || i >= g_panel_applet_count || s_over[i])
+        if (i < 0 || i >= napplets() || s_over[i])
             continue;
         if (s_rect_x1[i] <= s_rect_x0[i])
             continue;
@@ -514,6 +544,8 @@ void panel_init(void)
         GEM_EXPOSE | GEM_PRESS | GEM_RELEASE | GEM_MOTION | GEM_LEAVE,
         true, true);
     g_panel_win = backend_surface_create(&desc);
+    if (!g_panel_win)
+        return;
     backend_surface_map(g_panel_win);
     panel_update();                          /* first layout + paint */
 }
@@ -584,7 +616,7 @@ void panel_tick(void)
         elapsed = 100;
 
     bool moved = false;
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         if (s_over[i])
             continue;
         double delta = s_target[i] - s_cur[i];
@@ -604,7 +636,7 @@ void panel_tick(void)
 
     /* hover glow easing — repaint only the applets whose glow moved */
     bool glowed = false;
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         if (fabs(s_hover[i] - s_hover_target[i]) < 0.01) {
             s_hover[i] = s_hover_target[i];
             continue;
@@ -614,7 +646,7 @@ void panel_tick(void)
         glowed = true;
     }
     if (glowed) {
-        for (int i = 0; i < g_panel_applet_count; i++)
+        for (int i = 0; i < napplets(); i++)
             if (s_hover[i] > 0.01 || s_hover_target[i] > 0.01)
                 paint_dirty(i, -1);
     }
@@ -632,7 +664,7 @@ void panel_center_box(int *x, int *w)
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i)
 {
-    return i >= 0 && i < g_panel_applet_count && s_over[i];
+    return i >= 0 && i < napplets() && s_over[i];
 }
 
 /*
@@ -687,7 +719,8 @@ void panel_click(const GalaxyPointerEvent *ev)
     s_last_action = action;
     s_pressed[applet] = true;                 /* press feedback          */
     paint_dirty(applet, -1);
-    g_panel_applets[applet].click();
+    if (g_panel_applets[applet].click)
+        g_panel_applets[applet].click();
 }
 
 /*
@@ -705,7 +738,7 @@ void panel_motion(const GalaxyPointerEvent *ev)
         target = -1;
 
     int previous = -1;
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         if (s_hover_target[i] > 0.0)
             previous = i;
         s_hover_target[i] = (i == target) ? 1.0 : 0.0;
@@ -727,7 +760,7 @@ void panel_motion(const GalaxyPointerEvent *ev)
  */
 void panel_leave(void)
 {
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         s_hover_target[i] = 0.0;
         s_pressed[i] = false;
     }
@@ -741,7 +774,7 @@ void panel_release(const GalaxyPointerEvent *ev)
 {
     if (ev->window != g_panel_win)
         return;
-    for (int i = 0; i < g_panel_applet_count; i++) {
+    for (int i = 0; i < napplets(); i++) {
         if (s_pressed[i]) {
             s_pressed[i] = false;
             paint_dirty(i, -1);
