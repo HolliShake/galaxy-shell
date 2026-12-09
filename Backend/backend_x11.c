@@ -39,6 +39,9 @@
 #define GALAXY_DATA_DIR "/usr/local/share"
 #endif
 
+#define GALAXY_GTK_THEME_NAME "Gruvbox-Orange-Dark"
+#define GALAXY_CURSOR_THEME_NAME "Gruvbox-Charcoal"
+
 /* ------------------------------------------------------------------ */
 /* Connection                                                          */
 /* ------------------------------------------------------------------ */
@@ -48,7 +51,7 @@ static struct {
     Cursor (*load_cursor)(Display *, const char *);
 } xcursor;
 
-static void gtk4_link(const char *destination, const char *source)
+static void gtk_theme_link(const char *destination, const char *source)
 {
     struct stat st;
     if (lstat(destination, &st) == 0) {
@@ -63,7 +66,7 @@ static void gtk4_link(const char *destination, const char *source)
         }
         if (S_ISDIR(st.st_mode)) {
             fprintf(stderr, GALAXY_NAME
-                    ": GTK4 theme path is a directory; leaving %s unchanged\n",
+                    ": GTK theme path is a directory; leaving %s unchanged\n",
                     destination);
             return;
         }
@@ -72,15 +75,15 @@ static void gtk4_link(const char *destination, const char *source)
     }
     if (symlink(source, destination) != 0 && errno != EEXIST)
         fprintf(stderr, GALAXY_NAME
-                ": could not activate GTK4 theme file %s: %s\n",
+                ": could not activate GTK theme file %s: %s\n",
                 destination, strerror(errno));
 }
 
-static void x11_gtk4_theme_init(void)
+static void x11_gtk_theme_init(void)
 {
     const char *config_home = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
-    char root[1024], gtk4[1152];
+    char root[1024], gtk3[1152], gtk4[1152];
     if (config_home && *config_home == '/')
         snprintf(root, sizeof root, "%s", config_home);
     else if (home && *home)
@@ -90,34 +93,89 @@ static void x11_gtk4_theme_init(void)
 
     if (mkdir(root, 0755) != 0 && errno != EEXIST)
         return;
+
+    snprintf(gtk3, sizeof gtk3, "%s/gtk-3.0", root);
+    if (mkdir(gtk3, 0755) != 0 && errno != EEXIST)
+        return;
+
+    const char *gtk3_files[] = { "gtk.css", "gtk-dark.css" };
+    char source[1200], destination[1300];
+    for (size_t i = 0; i < sizeof gtk3_files / sizeof gtk3_files[0]; i++) {
+        snprintf(source, sizeof source, "%s/themes/%s/gtk-3.0/%s",
+                 GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME, gtk3_files[i]);
+        struct stat st;
+        if (lstat(source, &st) != 0) {
+            fprintf(stderr, GALAXY_NAME
+                    ": GTK3 theme resource is unavailable at %s: %s\n",
+                    source, strerror(errno));
+            continue;
+        }
+        snprintf(destination, sizeof destination, "%s/%s", gtk3,
+                 gtk3_files[i]);
+        gtk_theme_link(destination, source);
+    }
+
     snprintf(gtk4, sizeof gtk4, "%s/gtk-4.0", root);
     if (mkdir(gtk4, 0755) != 0 && errno != EEXIST)
         return;
 
-    const char *files[] = { "assets", "gtk.css", "gtk-dark.css" };
-    char source[1200], destination[1300];
+    const char *files[] = { "gtk-dark.css", "assets" };
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        snprintf(source, sizeof source, "%s/themes/Gruvbox-Orange-Dark/"
-                 "gtk-4.0/%s", GALAXY_DATA_DIR, files[i]);
+        snprintf(source, sizeof source, "%s/themes/%s/gtk-4.0/%s",
+                 GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME, files[i]);
         struct stat st;
-        if (lstat(source, &st) != 0)
-            return;                    /* theme was not installed */
+        if (lstat(source, &st) != 0) {
+            if (errno != ENOENT)
+                fprintf(stderr, GALAXY_NAME
+                        ": could not inspect GTK4 theme file %s: %s\n",
+                        source, strerror(errno));
+            continue;                  /* assets are optional */
+        }
         snprintf(destination, sizeof destination, "%s/%s", gtk4, files[i]);
-        gtk4_link(destination, source);
+        gtk_theme_link(destination, source);
     }
+
+    snprintf(source, sizeof source, "%s/themes/%s/gtk-4.0/"
+             "adwaita-gtk4-override.css", GALAXY_DATA_DIR,
+             GALAXY_GTK_THEME_NAME);
+    struct stat st;
+    if (lstat(source, &st) != 0) {
+        fprintf(stderr, GALAXY_NAME
+                ": libadwaita GTK4 override is unavailable at %s: %s\n",
+                source, strerror(errno));
+        return;
+    }
+    snprintf(destination, sizeof destination, "%s/gtk.css", gtk4);
+    gtk_theme_link(destination, source);
 }
 
 static void x11_cursor_theme_init(void)
 {
     /* GalaxyShell owns the session, so applications launched from it
      * should inherit the same cursor selection. */
-    setenv("XCURSOR_THEME", "Gruvbox-Charcoal", 1);
-    setenv("GTK_THEME", "Gruvbox-Orange-Dark", 1);
+    setenv("XCURSOR_THEME", GALAXY_CURSOR_THEME_NAME, 1);
+    setenv("GTK_THEME", GALAXY_GTK_THEME_NAME, 1);
+    char gtk_theme_path[2048];
+    const char *existing_theme_path = getenv("GTK_THEME_PATH");
+    int theme_path_length = snprintf(
+        gtk_theme_path, sizeof gtk_theme_path, "%s/themes%s%s",
+        GALAXY_DATA_DIR,
+        existing_theme_path && *existing_theme_path ? ":" : "",
+        existing_theme_path && *existing_theme_path ? existing_theme_path : "");
+    if (theme_path_length < 0 ||
+        (size_t)theme_path_length >= sizeof gtk_theme_path) {
+        fprintf(stderr, GALAXY_NAME
+                ": GTK theme search path is too long\n");
+    } else if (setenv("GTK_THEME_PATH", gtk_theme_path, 1) != 0) {
+        fprintf(stderr, GALAXY_NAME
+                ": could not set GTK theme search path: %s\n",
+                strerror(errno));
+    }
     char gtk2_rc[1024];
-    snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/"
-             "Gruvbox-Orange-Dark/gtk-2.0/gtkrc", GALAXY_DATA_DIR);
+    snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/%s/gtk-2.0/gtkrc",
+             GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME);
     setenv("GTK2_RC_FILES", gtk2_rc, 1);
-    x11_gtk4_theme_init();
+    x11_gtk_theme_init();
     if (!getenv("XCURSOR_PATH")) {
         const char *path = GALAXY_DATA_DIR
                            "/icons:/usr/share/icons:"

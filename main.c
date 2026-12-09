@@ -68,7 +68,8 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             popover_button(&g->u.pointer);
             return true;
         }
-        if (g->window == taskbar_window()) {     /* a dock button was hit */
+        if (g->window == taskbar_window() ||
+                g->window == taskbar_preview_window()) {
             taskbar_click(&x->xbutton);
             return true;
         }
@@ -98,7 +99,8 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             panel_motion(&g->u.pointer);         /* hover glow retarget */
             return true;
         }
-        if (g->window == taskbar_window()) {
+        if (g->window == taskbar_window() ||
+                g->window == taskbar_preview_window()) {
             taskbar_motion(&x->xmotion);
             return true;
         }
@@ -109,7 +111,8 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             panel_leave();                       /* fade the hover glow out */
             return true;
         }
-        if (g->window == taskbar_window()) {
+        if (g->window == taskbar_window() ||
+                g->window == taskbar_preview_window()) {
             taskbar_leave();
             return true;
         }
@@ -142,6 +145,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
         }
         if (g->window == taskbar_window()) {
             taskbar_update();                    /* repaint the taskbar */
+            return true;
+        }
+        if (g->window == taskbar_preview_window()) {
+            taskbar_update();
             return true;
         }
         if (settings_is_window(g->window)) {
@@ -304,6 +311,8 @@ static void shutdown_shell(void)
     session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
+    taskbar_shutdown();
+    launcher_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
     compositor_shutdown();
     wallpaper_shutdown();                    /* free the backdrop */
@@ -455,8 +464,8 @@ int main(void)
             if (clock_wait < wait_us)
                 wait_us = clock_wait;
         }
-        if (!g_composite && wait_us > 40000ULL)
-            wait_us = 40000ULL;               /* responsive dock edge reveal */
+        if (!g_composite && wait_us > 16000ULL)
+            wait_us = 16000ULL;               /* smooth dock motion without a compositor */
         struct timeval tv;
         tv.tv_sec = (time_t)(wait_us / 1000000ULL);
         tv.tv_usec = (suseconds_t)(wait_us % 1000000ULL);

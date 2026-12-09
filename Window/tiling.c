@@ -27,11 +27,10 @@ static bool tileable(Client *c)
  *
  * Gathers the tileable clients (bounded at 128), picks the master (the
  * focused window, or the MRU-first client if the focus is elsewhere)
- * and lays the rest in an even stack next to it.  All frame geometry
+ * and lays the rest in an even stack next to it. All frame geometry
  * changes funnel through frame_set_geometry(), which applies size
- * hints and clamps.  The free area leaves a GALAXY_GAP margin, starts
- * below the panel and keeps a gap between the master column and the
- * stack; the stack windows share the remaining height evenly.
+ * hints and clamps. Configurable outer gaps inset the work area, while
+ * inner gaps separate the master and stack and each stack row.
  */
 void wm_arrange(void)
 {
@@ -46,14 +45,26 @@ void wm_arrange(void)
     if (!n)
         return;                          /* nothing to lay out */
 
-    /* Free area: below the panel, with the floating dock overlaying it. */
-    const int ax = GALAXY_GAP;
-    const int ay = panel_height() + GALAXY_GAP;
-    const int aw = sw - 2 * GALAXY_GAP;
+    int outer_gap = cfg_int("tiling.outer_gap",
+                            DEFAULT_CONFIG_TILING_OUTER_GAP, 0, 40);
+    int inner_gap = cfg_int("tiling.inner_gap",
+                            DEFAULT_CONFIG_TILING_INNER_GAP, 0, 40);
+
+    /* The usable work area starts below the panel. */
+    const int ax = outer_gap;
+    const int ay = panel_height() + outer_gap;
+    const int aw = sw - 2 * outer_gap;
     const int ah = sh - panel_height() - taskbar_workarea_height() -
-                   2 * GALAXY_GAP;
+                   2 * outer_gap;
     if (aw < 60 || ah < 60)              /* too small to bother */
         return;
+    if (inner_gap >= aw)
+        inner_gap = aw - 1;
+    if (n > 2 && inner_gap * (n - 2) >= ah)
+        inner_gap = (ah - 1) / (n - 1);
+
+    for (int i = 0; i < n; i++)
+        compositor_layout_transition_begin(list[i]->frame);
 
     /* the focused window is the master */
     Client *master = nullptr;
@@ -74,16 +85,19 @@ void wm_arrange(void)
 
     if (n == 1) {                        /* a single window takes it all */
         frame_set_geometry(master, ax, ay, aw, ah);
+        compositor_layout_transition_end(master->frame, master->x,
+                                         master->y, master->w, master->h);
         return;
     }
 
-    /* master column on the left; the stack fills the rest */
-    int mw = (int)(aw * ratio);          /* master column width          */
-    int sx = ax + mw + GALAXY_GAP;       /* stack x origin               */
-    int swd = aw - mw - GALAXY_GAP;      /* stack width                  */
-    int each = (ah - (n - 2) * GALAXY_GAP) / (n - 1);   /* stack row height */
+    /* Master column on the left; the stack fills the remaining width. */
+    int columns_width = aw - inner_gap;
+    int mw = (int)(columns_width * ratio);
+    int sx = ax + mw + inner_gap;
+    int swd = columns_width - mw;
+    int each = (ah - (n - 2) * inner_gap) / (n - 1);
 
-    frame_set_geometry(master, ax, ay, mw - GALAXY_GAP, ah);
+    frame_set_geometry(master, ax, ay, mw, ah);
 
     /* stack the rest top to bottom, gap between rows */
     int y = ay;
@@ -91,6 +105,10 @@ void wm_arrange(void)
         if (list[i] == master)
             continue;                    /* the master is already placed */
         frame_set_geometry(list[i], sx, y, swd, each);
-        y += each + GALAXY_GAP;
+        y += each + inner_gap;
     }
+
+    for (int i = 0; i < n; i++)
+        compositor_layout_transition_end(list[i]->frame, list[i]->x,
+                                         list[i]->y, list[i]->w, list[i]->h);
 }

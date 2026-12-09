@@ -17,7 +17,7 @@ and the occasional shooting star.
                  audio, battery, tray, clock, session (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
    Icons/internal/ Cairo icon renderers + the Gruvbox cursor submodule
-   Themes/       Gruvbox GTK theme submodule installed by `make install`
+   Themes/       Gruvbox Theme Lite submodule installed by `make install`
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
    Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
    Components/   reusable Material controls, one source file per component
@@ -25,9 +25,9 @@ and the occasional shooting star.
    Common/       theme engine, config loader, easing curves, async system
                  poller, icon themes, utilities, state
    include/galaxy/  shared internal header (the module contract)
-   tools/        xshot (screenshots), galaxy-test (test clients + remote
-                 control), galaxy-settings (Settings GUI opener)
-   data/         freedesktop.org .desktop entries (X session, Settings)
+   tools/        xshot (test screenshots), galaxy-screenshot (PNG capture),
+                 galaxy-test (test clients + remote control), galaxy-settings
+   data/         freedesktop.org .desktop entries (X session, Settings, Screenshot)
    tests/        smoke.sh — full Xvfb run with screenshot verification
 ```
 
@@ -38,30 +38,42 @@ verified; it is the checklist to consult before changing anything.
 
 ## Build
 
-Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib,
-PangoCairo development headers and pkg-config. Cairo draws the reusable controls and
-procedural internal icons; other shell surfaces remain on XRender.
+Requires a C23-capable compiler, pkg-config, and development modules for
+X11, Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
+`make check-deps` verifies the modules, headers and linkable libraries before
+compilation. Cairo draws the reusable controls and procedural internal icons;
+other shell surfaces remain on XRender.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 `pactl` or `amixer` only when one exists).
 
 ```sh
-make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
+make            # builds galaxy and its utilities, including galaxy-screenshot
 ./galaxy        # run (set DISPLAY first)
-make install    # optional: /usr/local layout with session, icon, cursor and GTK themes
+make install    # optional: /usr/local layout with session, cursor and GTK themes
 ```
 
-`make install` also installs the bundled **Gruvbox-Dark** icon theme and
-Gruvbox cursor themes. The `galaxy-session` entry selects the bundled
-**Gruvbox-Orange-Dark** GTK theme, **Gruvbox-Dark** icons, and
-**Gruvbox-Charcoal** cursor for the current user, using the active
+`make install` also installs the bundled Gruvbox cursor themes and the
+**Gruvbox-Orange-Dark** GTK theme. The `galaxy-session` entry selects that
+GTK theme, requests the **Gruvbox-Dark** icon theme (if installed
+separately), and selects the **Gruvbox-Charcoal** cursor for the current
+user, using the active
 `xfconf-query` or `gsettings` service when available and GTK settings files
-as a fallback. Applications launched by GalaxyShell inherit its GTK and
-cursor theme environment. At session startup, GalaxyShell also links its
-GTK4 CSS/assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
-`~/.config/gtk-4.0`) for libadwaita apps. Initialize both bundled submodules
-with `git submodule update --init`.
+as a fallback. It also sets the X11 and Galaxy desktop-session environment
+and fills missing account, PATH, and XDG directory defaults before importing
+the environment into D-Bus/systemd activation. Session-launched applications
+therefore inherit a usable user environment and the same display and desktop
+identifiers. The session sets `GTK_THEME` and `GTK_THEME_PATH`, and imports
+them into D-Bus/systemd activation so GTK can find the bundled theme. Before
+launching child applications, GalaxyShell prepends its compiled theme
+directory to `GTK_THEME_PATH` and sets the GTK and cursor theme variables.
+At startup it links the bundled GTK3 `gtk.css` and `gtk-dark.css` into the
+current user's `$XDG_CONFIG_HOME/gtk-3.0` (or `~/.config/gtk-3.0`). It also
+links the GTK4 dark stylesheet and optional assets into `$XDG_CONFIG_HOME/gtk-4.0`
+and applies the theme's libadwaita override as `gtk.css`. These links keep
+the user GTK configuration synchronized with the installed bundled theme.
+Initialize both bundled submodules with `git submodule update --init`.
 
 ## Run
 
@@ -91,6 +103,7 @@ factory values.
 | `[panel] height` | `36` | top panel height, 28..56 px |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
+| `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
 | `[wallpaper] mode` / `color` | `tech` / `#28323f` | backdrop: animated `tech`, `nebula`, `gradient` or `solid` + its flat color |
 | `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
@@ -99,6 +112,9 @@ factory values.
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
 | `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
+
+The single top panel stays above managed application windows. The usable
+window area starts below the panel, so windows cannot overlap it.
 
 ## Features
 
@@ -141,11 +157,16 @@ factory values.
   to 400 stars, and shooting stars that streak by every few seconds — all
   refresh-rate-paced and live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running
-  indicators, eased hover magnification, intellihide, click to focus /
-  minimize / restore, automatic height. Right-click a running desktop
-  application to pin it persistently; right-click a pinned item to remove it.
-  Pins are stored in the user's XDG config and running/pinned items prefer the
-  icon declared by their desktop entry, with `_NET_WM_ICON` as fallback.
+  indicators, frame-paced subpixel hover magnification, intellihide, click to
+  focus / minimize / restore, automatic height, and grouped app buttons.
+  Repeated clicks cycle through grouped windows; hovering shows clickable
+  window thumbnails. Dock icons are clipped and painted into one buffered
+  frame for clean edges. Right-click a running desktop application to pin it
+  persistently; right-click a pinned item to remove it. Pins are stored in the
+  user's XDG config; pinned items use their desktop-entry icon, while unpinned
+  running windows use `_NET_WM_ICON` with the matched desktop-entry icon as
+  fallback. Window matching uses `StartupWMClass` and WM_CLASS, not the
+  mutable title.
 - **Top panel — three segments, no collisions**: the bar is laid out as
   left (launcher button, workspace pills), center (focused-window title)
   and right (status group) segments, each packed into its own box with a
@@ -189,9 +210,10 @@ factory values.
   with arrow-key navigation and a row for arbitrary shell commands.
   Icon lookup follows freedesktop.org themes with hicolor fallback; PNG,
   XPM and SVG are supported (SVG uses optional GdkPixbuf). App icons come
-  from the selected `.desktop` entry; XDG user/system priority and hidden
-  duplicate entries are respected. Missing icons fall back to `_NET_WM_ICON`
-  or letter tiles. Rofi-style matching, frecency ranking and desktop actions
+  from the selected `.desktop` entry on a uniform rounded tile; XDG
+  user/system priority and hidden duplicate entries are respected. Missing
+  icons fall back to `_NET_WM_ICON` or letter tiles. Rofi-style matching,
+  frecency ranking and desktop actions
   are available in the same launcher.
   `Terminal=true` entries use `x-terminal-emulator -e`.
 - **OSD and reusable controls**: workspace and Alt-Tab pills,
@@ -262,6 +284,11 @@ undefined -fno-omit-frame-pointer` and reruns the same suite underneath;
 the current tree reports **no leaks and no undefined behavior**.
 
 `tools/xshot` dumps the root window to a PPM for quick manual checks.
+`GalaxyShell Screenshot` is available in the app launcher after installation.
+It captures the whole screen or active window and saves PNGs under
+`$XDG_PICTURES_DIR` (or the configured XDG Pictures directory, falling back
+to `~/Pictures`); it creates the directory when needed and adds a numeric
+suffix rather than overwriting a screenshot from the same day.
 
 ## Known limitations
 

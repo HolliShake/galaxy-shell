@@ -120,6 +120,15 @@ sleep 1                                   # let the shell claim the WM role
 
 # Exercise the same session-bus notification protocol used by GTK/libnotify.
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    if dbus-send --session --print-reply \
+            --dest=org.galaxyshell.Control \
+            /org/galaxyshell/Control \
+            org.galaxyshell.Control.SwitchWorkspace >/dev/null 2>&1; then
+        fail "IPC arguments:   FAILED (SwitchWorkspace accepted no arguments)"
+    else
+        echo "IPC arguments:   OK (invalid workspace call rejected)"
+    fi
+
     DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-before.ppm"
     NOTIFY_REPLY=$(dbus-send --session --print-reply \
         --dest=org.freedesktop.Notifications \
@@ -166,6 +175,42 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
         "type='signal',interface='org.freedesktop.Notifications'" \
         >"$ART/.notify-monitor.log" 2>&1 &
     NOTIFY_MONPID=$!
+
+    # A no-deadline notification is suppressed in DND but must still
+    # close immediately instead of remaining active forever.
+    gdbus call --session --dest=org.galaxyshell.Control \
+        --object-path /org/galaxyshell/Control \
+        --method org.galaxyshell.Control.SetDnd true >/dev/null
+    DND_REPLY=$(dbus-send --session --print-reply \
+        --dest=org.freedesktop.Notifications \
+        /org/freedesktop/Notifications \
+        org.freedesktop.Notifications.Notify \
+        string:"DND Test" uint32:0 string:'' \
+        string:"Suppressed notification" string:"body" \
+        array:string:'' dict:string:variant:'' int32:-1)
+    DND_ID=$(printf '%s\n' "$DND_REPLY" |
+        sed -n "s/^   uint32 \\([0-9][0-9]*\\)$/\\1/p")
+    sleep 0.2
+    if [ -n "$DND_ID" ] && awk -v id="$DND_ID" '
+        /member=NotificationClosed/ { in_signal=1; have_id=0; next }
+        in_signal && /uint32/ {
+            if (!have_id && $2 == id)
+                have_id=1
+            else if (have_id) {
+                if ($2 == 1)
+                    found=1
+                in_signal=0
+            }
+        }
+        END { exit !found }
+    ' "$ART/.notify-monitor.log"; then
+        echo "DND expiry:       OK (no-deadline notification closed)"
+    else
+        fail "DND expiry:       FAILED (suppressed critical notification stayed active)"
+    fi
+    gdbus call --session --dest=org.galaxyshell.Control \
+        --object-path /org/galaxyshell/Control \
+        --method org.galaxyshell.Control.SetDnd false >/dev/null
 
     # capabilities must advertise exactly what the server implements
     CAPS=$(DISPLAY="$DISPLAY_ID" dbus-send --session --print-reply=literal \
@@ -463,8 +508,8 @@ fi
 
 # --- window snapping (section 7) ------------------------------------
 # Super+Left must snap the focused window to the left half of the work
-# area (x=8, y=panel+8, width ~= half) — asserted through the active
-# client's frame geometry.  Super+shift+left then snaps the
+# area below the panel (x=8, y=panel+8, width ~= half) — asserted through
+# the active client's frame geometry. Super+shift+left then snaps the
 # bottom-left quarter; Super+Alt+Left nudge stays fine-grained.
 GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+left \
     && sleep 0.4 \
@@ -473,7 +518,8 @@ if [ -n "$GEO" ]; then
     SGX=$(echo "$GEO" | cut -d' ' -f1)
     SGY=$(echo "$GEO" | cut -d' ' -f2)
     SGW=$(echo "$GEO" | cut -d' ' -f3)
-    if [ "$SGX" -le 16 ] && [ "$SGW" -ge 600 ] && [ "$SGW" -le 680 ]; then
+    if [ "$SGX" -le 16 ] && [ "$SGY" -ge 36 ] && [ "$SGY" -le 52 ] &&
+       [ "$SGW" -ge 600 ] && [ "$SGW" -le 680 ]; then
         echo "snap left half:  OK (frame at ${GEO})"
     else
         fail "snap left half:  FAILED (frame at ${GEO}, expected x<=16 w~632)"
@@ -486,11 +532,11 @@ if [ -n "$GEO" ]; then
             --active-geometry)
     QW=$(echo "$QUARTER" | cut -d' ' -f3)
     QH=$(echo "$QUARTER" | cut -d' ' -f4)
-    if [ "$QW" -ge 600 ] && [ "$QW" -le 680 ] && [ "$QH" -ge 300 ] \
-            && [ "$QH" -le 380 ]; then
+    if [ "$QW" -ge 600 ] && [ "$QW" -le 680 ] && [ "$QH" -ge 360 ] \
+            && [ "$QH" -le 390 ]; then
         echo "snap quarter:    OK (${QUARTER})"
     else
-        fail "snap quarter:    FAILED (${QUARTER}, expected ~632x346)"
+        fail "snap quarter:    FAILED (${QUARTER}, expected ~632x374)"
     fi
 
     # The frame's visible lower-right border is itself a real resize hit
@@ -809,6 +855,31 @@ then
 else
     fail "popover close:   FAILED (strip still open below the bar)"
 fi
+
+# A hidden popover retains its old hit regions until it is repainted.
+# Clicking the pinned session applet must still route to that applet
+# after the panel refreshes its hit-region table.
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel 609 18
+sleep 0.2
+DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/.session-after-popover.ppm"
+if python3 - "$ART/13-popover-closed.ppm" "$ART/.session-after-popover.ppm" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+box = (390, 36, 640, 205)
+pa = a.crop(box).tobytes()
+pb = b.crop(box).tobytes()
+diff = sum(abs(x - y) for x, y in zip(pa, pb)) / len(pa)
+sys.exit(0 if diff > 3.0 else 1)
+PY
+then
+    echo "panel click route: OK (session applet survives hidden popover regions)"
+else
+    fail "panel click route: FAILED (session applet click was misrouted)"
+fi
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel 609 18
+rm -f "$ART/.session-after-popover.ppm"
 
 kill "$TEST_PID" 2>/dev/null              # end of the narrow run
 kill "$GALAXY_PID" 2>/dev/null

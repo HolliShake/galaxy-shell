@@ -38,6 +38,9 @@ static struct {
     int     ox, oy, ow, oh;     /* geometry at grab start                */
 } drag;
 
+static Client *last_click_client;
+static unsigned last_click_time;
+
 static Cursor cursor_shape(int shape)
 {
     enum {
@@ -74,8 +77,8 @@ static Cursor cursor_shape(int shape)
 static Cursor cursor_for(int edge);
 
 /*
- * frame_dragging() — is a pointer drag in progress?  The WM suppresses
- * focus-follows-pointer and forces continuous repaints while true.
+ * frame_dragging() — is a pointer drag in progress? The main loop forces
+ * continuous repaints while true.
  */
 bool frame_dragging(void)
 {
@@ -223,7 +226,7 @@ static void frame_apply_shape(Client *c)
  * picks a sensible initial position
  * (the app's USPosition if it gave one, otherwise a small cascade so
  * successive windows don't stack exactly) and clamps it on screen and
- * below the panel.  Then creates the frame window — ARGB when the
+ * below the panel. Then creates the frame window — ARGB when the
  * compositor runs, parent-visual otherwise — and reparents the client
  * into it.
  */
@@ -243,7 +246,7 @@ void frame_create(Client *c, XWindowAttributes *wa)
         py = panel_height() + 28 + (cascade % 8) * 30;
         cascade++;
     }
-    /* Clamp on screen and below the panel; the dock intellihides on overlap. */
+    /* Keep windows on screen and below the panel. */
     if (px + c->w > sw - 4) px = (c->w < sw - 8) ? 4 : 4;
     if (px < 4) px = 4;
     if (py < panel_height() + 4) py = panel_height() + 4;
@@ -328,6 +331,21 @@ void frame_hide(Client *c)
     icccm_set_state(c, IconicState);     /* IconicState == 3 */
 }
 
+/*
+ * frame_iconify() — minimize without unmapping the client child.
+ *
+ * Keeping the child mapped avoids a stale client UnmapNotify being
+ * mistaken for an application withdrawal if the window is restored
+ * before that event is dispatched.
+ */
+void frame_iconify(Client *c)
+{
+    frame_cancel_drag(c);
+    c->hovered_control = -1;
+    XUnmapWindow(dpy, c->frame);
+    icccm_set_state(c, IconicState);
+}
+
 /* ------------------------------------------------------------------ */
 /* Geometry                                                             */
 /* ------------------------------------------------------------------ */
@@ -353,7 +371,7 @@ void frame_sync_client(Client *c)
  *
  * Applies the client's ICCCM size hints first (minimum, maximum, and
  * width/height increment snapping measured from the base size), then
- * clamps the position: on screen, below the panel — unless fullscreen.
+ * clamps the position to the screen and below the panel.
  * Skips the XMoveResizeWindow entirely when nothing changed, which
  * keeps callers free to call it defensively.  The client window is
  * re-synced into the resized frame.
@@ -390,8 +408,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
 {
     frame_constrain_size(c, &w, &h);
     if (!c->fullscreen) {                     /* fullscreen: no clamps */
-        if (y < 0) y = 0;
-        if (y < panel_height() && h < sh - panel_height()) y = panel_height();
+        if (y < panel_height()) y = panel_height();
         if (x + w > sw && x > 4) x = (w < sw) ? sw - w : 0;
         if (x < 0) x = 0;
     }
@@ -518,39 +535,30 @@ void frame_draw(Client *c)
                                   center_y[2] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
-        if (c->hovered_control == 2) {
-            int side = 6;
-            int x = center_x[2] - side / 2;
-            int y = center_y[2] - side / 2;
-            galaxy_cairo_stroke_rounded(canvas.context,
-                                        rc8(60, 56, 54, 255),
-                                        x, y, side, side, 0, 1);
+        if (c->hovered_control >= 0 && c->hovered_control < 3) {
+            cairo_t *cr = canvas.context;
+            double x = center_x[c->hovered_control];
+            double y = center_y[c->hovered_control];
+            galaxy_cairo_source(cr, rc8(60, 56, 54, 255));
+            cairo_set_line_width(cr, 1.4);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            if (c->hovered_control == 0) {
+                cairo_move_to(cr, x - 2.5, y - 2.5);
+                cairo_line_to(cr, x + 2.5, y + 2.5);
+                cairo_move_to(cr, x + 2.5, y - 2.5);
+                cairo_line_to(cr, x - 2.5, y + 2.5);
+            } else if (c->hovered_control == 1) {
+                cairo_move_to(cr, x - 3, y);
+                cairo_line_to(cr, x + 3, y);
+            } else {
+                cairo_rectangle(cr, x - 3, y - 3, 6, 6);
+            }
+            cairo_stroke(cr);
         }
         galaxy_cairo_end(&canvas);
     }
 
     XftFont *title_font = font_get(FONT_TITLE);
-    if (title_font) {
-        XRenderColor glyph_color = rc8(60, 56, 54, 255);
-        const char *glyphs[] = { "×", "−" };
-        int centers_x[] = { CONTROL_CLOSE_X, CONTROL_MINIMIZE_X,
-                            CONTROL_MAXIMIZE_X };
-        int centers_y[] = { T / 2, T / 2, T / 2 };
-        if (left) {
-            centers_x[0] = centers_x[1] = centers_x[2] = T / 2;
-            for (int i = 0; i < 3; i++)
-                centers_y[i] = CONTROL_CLOSE_X + i * 22;
-        }
-        for (int i = 0; i < 2; i++) {
-            if (c->hovered_control != i)
-                continue;
-            int gx = centers_x[i] - text_width(title_font, glyphs[i]) / 2;
-            int gy = centers_y[i] - title_font->height / 2 +
-                     title_font->ascent;
-            draw_text(f, title_font, gx, gy, glyphs[i], glyph_color);
-        }
-    }
-
     if (left) {
         int icon_size = 16;
         int icon_x = (T - icon_size) / 2;
@@ -748,8 +756,11 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
 void frame_pointer_press(Client *c, XButtonEvent *ev)
 {
     wm_focus(c);
-    if (ev->button != 1 && ev->button != 3)
+    if (ev->button != 1 && ev->button != 3) {
+        last_click_client = nullptr;
+        last_click_time = 0;
         return;                                /* only left/right buttons */
+    }
 
     int x = ev->x, y = ev->y, W = c->w, H = c->h;
     bool left = frame_title_left();
@@ -761,34 +772,43 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
         int cx = left ? GALAXY_TITLE_H / 2 : CONTROL_CLOSE_X;
         int cy = left ? CONTROL_CLOSE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
+            last_click_client = nullptr;
+            last_click_time = 0;
             wm_close(c);
             return;
         }
         cx = left ? GALAXY_TITLE_H / 2 : CONTROL_MINIMIZE_X;
         cy = left ? CONTROL_MINIMIZE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
+            last_click_client = nullptr;
+            last_click_time = 0;
             wm_minimize(c);
             return;
         }
         cx = left ? GALAXY_TITLE_H / 2 : CONTROL_MAXIMIZE_X;
         cy = left ? CONTROL_MAXIMIZE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
+            last_click_client = nullptr;
+            last_click_time = 0;
             wm_set_maximized(c, !c->maximized);
             return;
         }
     }
 
     /* double click on the title bar toggles maximize */
-    static unsigned last_time = 0;            /* of the previous click  */
-    static Client *last_c = nullptr;          /* on the previous client */
     if (on_title && ev->button == 1) {
-        if (ev->time - last_time < 400 && last_c == c && last_time) {
+        if (ev->time - last_click_time < 400 &&
+                last_click_client == c && last_click_time) {
             wm_set_maximized(c, !c->maximized);
-            last_time = 0;                     /* swallow the triple-click too */
+            last_click_time = 0;              /* swallow the triple-click too */
+            last_click_client = nullptr;
             return;
         }
-        last_time = ev->time;                   /* remember this click */
-        last_c = c;
+        last_click_time = ev->time;           /* remember this click */
+        last_click_client = c;
+    } else {
+        last_click_time = 0;
+        last_click_client = nullptr;
     }
 
     if (c->fullscreen || c->maximized)
@@ -925,6 +945,10 @@ void frame_pointer_motion(XMotionEvent *m)
  */
 void frame_cancel_drag(Client *c)
 {
+    if (c && last_click_client == c) {
+        last_click_client = nullptr;
+        last_click_time = 0;
+    }
     if (!drag.c || (c && drag.c != c))
         return;
     if (drag.mode == DRAG_MOVE)
@@ -956,11 +980,11 @@ void frame_pointer_release(void)
     const int edge = 24;                       /* snap proximity, px      */
     const int corner = 48;
     bool left = px <= edge, right = px >= sw - edge;
-    bool top = py <= panel_height() + edge, bottom = py >= sh - edge;
+    bool top = py <= edge, bottom = py >= sh - edge;
 
-    if (px <= corner && py <= panel_height() + corner)
+    if (px <= corner && py <= corner)
         wm_snap(c, SNAP_TL);                   /* screen corners: quarter */
-    else if (px >= sw - corner && py <= panel_height() + corner)
+    else if (px >= sw - corner && py <= corner)
         wm_snap(c, SNAP_TR);
     else if (px <= corner && py >= sh - corner)
         wm_snap(c, SNAP_BL);

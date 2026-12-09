@@ -18,6 +18,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/draw.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -32,6 +33,9 @@
 
 /* Up to this many desktop-entry actions (Actions=) render on a row. */
 #define MAX_ACTIONS 3
+#define ACTION_CHIP_H 24
+#define ACTION_CHIP_PAD_X 10
+#define ACTION_CHIP_GAP 6
 
 /*
  * App — one parsed .desktop entry (only the fields the launcher uses).
@@ -47,6 +51,8 @@ typedef struct App {
     char action_names[MAX_ACTIONS][48];    /* [Desktop Action …] Name=     */
     char action_execs[MAX_ACTIONS][384];  /* … and their Exec=            */
     int  n_actions;
+    cairo_surface_t *icon_image;
+    bool icon_checked;
 } App;
 
 static App  apps[MAX_APPS];  /* the scanned catalog, sorted by name */
@@ -128,12 +134,15 @@ static void parse_desktop_file(const char *path)
             if (!in_main && strncmp(line, "[Desktop Entry]", 15) == 0) {
                 in_main = true;               /* the group we want */
             } else if (in_main &&
-                       strncmp(line, "[Desktop Action ", 16) == 0 &&
-                       n_action_ids < MAX_ACTIONS) {
-                /* remember the group id; map it to a slot below */
-                sscanf(line + 16, "%95[^]]", action_ids[n_action_ids]);
-                n_action_ids++;
-                action_slot = n_action_ids - 1;
+                       strncmp(line, "[Desktop Action ", 16) == 0) {
+                char group_id[96];
+                action_slot = -1;
+                if (sscanf(line + 16, "%95[^]]", group_id) == 1)
+                    for (int i = 0; i < n_action_ids; i++)
+                        if (strcmp(action_ids[i], group_id) == 0) {
+                            action_slot = i;
+                            break;
+                        }
             } else if (in_main) {
                 action_slot = -1;             /* unrelated section */
                 if (line[0] != '[')
@@ -185,7 +194,13 @@ static void parse_desktop_file(const char *path)
                 for (char *tok = strtok_r(ids, ",;", &save);
                         tok && n_action_ids < MAX_ACTIONS;
                         tok = strtok_r(nullptr, ",;", &save)) {
-                    while (*tok == ' ') tok++;
+                    while (*tok && isspace((unsigned char)*tok))
+                        tok++;
+                    size_t id_len = strlen(tok);
+                    while (id_len && isspace((unsigned char)tok[id_len - 1]))
+                        tok[--id_len] = '\0';
+                    if (!*tok)
+                        continue;
                     snprintf(action_ids[n_action_ids],
                              sizeof action_ids[n_action_ids], "%s", tok);
                     n_action_ids++;
@@ -195,12 +210,20 @@ static void parse_desktop_file(const char *path)
     }
     fclose(f);
 
-    /* Only keep action groups whose group id was listed in Actions=
-     * AND that carry an Exec= — the spec requires both. */
+    /* Compact valid, declared actions so a missing group cannot leave
+     * an empty chip between real actions. */
     a.n_actions = 0;
-    for (int i = 0; i < n_action_ids; i++)
-        if (a.action_execs[i][0] && a.action_names[i][0])
-            a.n_actions = i + 1;
+    for (int i = 0; i < n_action_ids; i++) {
+        if (!a.action_execs[i][0] || !a.action_names[i][0])
+            continue;
+        if (a.n_actions != i) {
+            memcpy(a.action_names[a.n_actions], a.action_names[i],
+                   sizeof a.action_names[0]);
+            memcpy(a.action_execs[a.n_actions], a.action_execs[i],
+                   sizeof a.action_execs[0]);
+        }
+        a.n_actions++;
+    }
 
     /* keep only usable, visible applications */
     int existing = -1;
@@ -836,7 +859,7 @@ bool launcher_key(const GalaxyKeyEvent *e)
         launcher_paint();
         return true;
     case GALAXY_KEY_End:
-        sel = n_matches - 1;                 /* jump to the bottom */
+        sel = n_matches ? n_matches - 1 : 0; /* jump to the bottom */
         recompute_matches();
         launcher_paint();
         return true;
@@ -847,7 +870,8 @@ bool launcher_key(const GalaxyKeyEvent *e)
     /* Ctrl+1..3: run the selected app's n-th desktop action */
     if ((e->modifiers & GMOD_CONTROL) && e->unicode >= '1' && e->unicode <= '9') {
         int n = (int)(e->unicode - '1');
-        if (kinds[sel] == RK_APP && matches[sel]) {
+        if (n_matches && sel >= 0 && sel < n_matches &&
+                kinds[sel] == RK_APP && matches[sel]) {
             App *a = matches[sel];
             if (n < a->n_actions) {
                 launch_app(a, n);
@@ -874,6 +898,33 @@ bool launcher_key(const GalaxyKeyEvent *e)
     return true;                            /* swallowed: no WM shortcuts */
 }
 
+static int action_chip_at(App *a, int row_x, int row_y, int row_w,
+                          int pointer_x, int pointer_y)
+{
+    if (!a || !a->n_actions)
+        return -1;
+    XftFont *font = font_get(FONT_LAUNCH_TINY);
+    if (!font)
+        return -1;
+    int chip_y = row_y + (ROW_H - ACTION_CHIP_H) / 2;
+    if (pointer_y < chip_y || pointer_y >= chip_y + ACTION_CHIP_H)
+        return -1;
+
+    int cx = row_x + row_w - 12;
+    int ts = icon_size() + 12;
+    for (int i = a->n_actions - 1; i >= 0; i--) {
+        int chip_w = text_width(font, a->action_names[i]) +
+                     2 * ACTION_CHIP_PAD_X;
+        cx -= chip_w;
+        if (cx < row_x + 14 + ts + 16)
+            break;
+        if (pointer_x >= cx && pointer_x < cx + chip_w)
+            return i;
+        cx -= ACTION_CHIP_GAP;
+    }
+    return -1;
+}
+
 /*
  * launcher_button() — a click landed on the overlay (the overlay
  * window covers the whole screen, so every click while open arrives
@@ -893,10 +944,23 @@ void launcher_button(const GalaxyPointerEvent *ev)
 
     if (x >= X && x <= X + W && y >= Y && y <= Y + bh) {
         /* inside the dialog: which visible row was clicked? */
-        int row = (y - Y - HEAD_H) / ROW_H;
-        if (row >= 0 && row < MAX_VISIBLE && offset + row < n_matches) {
-            sel = offset + row;
-            launch_selection();
+        int row_y = y - Y - HEAD_H;
+        if (row_y >= 0 && row_y < MAX_VISIBLE * ROW_H) {
+            int row = row_y / ROW_H;
+            int index = offset + row;
+            if (index >= 0 && index < n_matches) {
+                if (index == sel && kinds[index] == RK_APP &&
+                        matches[index]) {
+                    int action = action_chip_at(matches[index], X + 12,
+                            Y + HEAD_H + row * ROW_H, W - 24, x, y);
+                    if (action >= 0) {
+                        launch_app(matches[index], action);
+                        return;
+                    }
+                }
+                sel = index;
+                launch_selection();
+            }
         }
         return;
     }
@@ -911,10 +975,9 @@ void launcher_button(const GalaxyPointerEvent *ev)
  * draw_row() — paint one result row at (x, y): the Material selection
  * highlight (primaryContainer pill with a primary outline), the icon
  * tile — the app's icon from the icon theme when one exists, else a
- * letter tile whose background hue-rotates through the aurora
- * (golden-angle steps, so neighbors differ) — and the label: the app
- * name, or "Run: <query>" for the command row.  <index> feeds the hue
- * rotation.
+ * a consistently styled surface behind the app's icon or fallback
+ * glyph — and the label: the app name, or "Run: <query>" for the
+ * command row.
  */
 static void draw_row(Window w, int x, int y, int width, RowKind kind,
                      App *a, bool is_sel, int index)
@@ -931,24 +994,42 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
                                         x, y, width, ROW_H - 6, 12, 1);
         }
         galaxy_cairo_fill_rounded(canvas.context,
-                                  pal_icon_fallback((unsigned)index),
+                                  pal(PAL_FRAME_BG),
                                   x + 14, ty, ts, ts, 10);
         galaxy_cairo_stroke_rounded(canvas.context,
-                                  rc8(0x00, 0x00, 0x00, 0x30),
+                                  pal_alpha(PAL_FRAME, 0x70),
                                   x + 14, ty, ts, ts, 10, 1);
         galaxy_cairo_end(&canvas);
     }
 
-    /* the tile content: themed icon when available, glyph otherwise */
-    Picture ipic = None;
-    if (a && a->icon[0])
-        ipic = icon_get(a->icon, icon_size());
-    if (ipic) {
+    /* The tile content: use Cairo's high-quality image filter for
+     * themed icons, and the glyph fallback when no image is available. */
+    if (a && a->icon[0] && !a->icon_checked) {
+        a->icon_image = icon_surface(a->icon, icon_size());
+        a->icon_checked = true;
+    }
+    if (a && a->icon_image) {
         int isz = icon_size();
-        XRenderComposite(dpy, PictOpOver, ipic, None, win_pic(w),
-                         0, 0, 0, 0,
-                         x + 14 + (ts - isz) / 2, ty + (ts - isz) / 2,
-                         (unsigned)isz, (unsigned)isz);
+        int iw = cairo_image_surface_get_width(a->icon_image);
+        int ih = cairo_image_surface_get_height(a->icon_image);
+        if (iw > 0 && ih > 0) {
+            double fit = fmin((double)isz / iw, (double)isz / ih);
+            double dw = iw * fit, dh = ih * fit;
+            double dx = x + 14 + (ts - dw) / 2.0;
+            double dy = ty + (ts - dh) / 2.0;
+            GalaxyCairo canvas;
+            if (galaxy_cairo_begin(&canvas, w)) {
+                cairo_save(canvas.context);
+                cairo_translate(canvas.context, dx, dy);
+                cairo_scale(canvas.context, fit, fit);
+                cairo_set_source_surface(canvas.context, a->icon_image, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(canvas.context),
+                                         CAIRO_FILTER_BEST);
+                cairo_paint(canvas.context);
+                cairo_restore(canvas.context);
+                galaxy_cairo_end(&canvas);
+            }
+        }
     } else {
         char tile[8];                          /* the tile glyph */
         if (kind == RK_CALC) {
@@ -998,18 +1079,25 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
      * runs them (section 8) */
     if (is_sel && kind == RK_APP && a && a->n_actions) {
         XftFont *ff = font_get(FONT_LAUNCH_TINY);
-        int cx = x + width - 12;
-        for (int i = a->n_actions - 1; i >= 0; i--) {
-            int cw = text_width(ff, a->action_names[i]) + 18;
-            cx -= cw;
-            if (cx < x + 14 + ts + 16)
-                break;                         /* no room: skip the rest */
-            win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xc0),
-                        pal_alpha(PAL_FRAME, 0xa0),
-                        cx, y + (ROW_H - 26) / 2, cw, 22, 8);
-            draw_text(w, ff, cx + 9, y + ROW_H / 2 - 2, a->action_names[i],
-                      pal(PAL_TEXT_DIM));
-            cx -= 6;
+        if (ff) {
+            int cx = x + width - 12;
+            for (int i = a->n_actions - 1; i >= 0; i--) {
+                int label_w = text_width(ff, a->action_names[i]);
+                int cw = label_w + 2 * ACTION_CHIP_PAD_X;
+                cx -= cw;
+                if (cx < x + 14 + ts + 16)
+                    break;                     /* no room: skip the rest */
+                int chip_y = y + (ROW_H - ACTION_CHIP_H) / 2;
+                win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xc0),
+                            pal_alpha(PAL_FRAME, 0xa0),
+                            cx, chip_y, cw, ACTION_CHIP_H, ACTION_CHIP_H / 2);
+                int text_y = chip_y +
+                             (ACTION_CHIP_H - ff->ascent - ff->descent) / 2 +
+                             ff->ascent;
+                draw_text(w, ff, cx + (cw - label_w) / 2, text_y,
+                          a->action_names[i], pal(PAL_TEXT));
+                cx -= ACTION_CHIP_GAP;
+            }
         }
     }
 }
@@ -1147,6 +1235,24 @@ void launcher_init(void)
     lwin = backend_surface_create(&desc);
 }
 
+void launcher_shutdown(void)
+{
+    launcher_close();
+    for (int i = 0; i < n_apps; i++) {
+        if (apps[i].icon_image)
+            cairo_surface_destroy(apps[i].icon_image);
+        apps[i].icon_image = nullptr;
+    }
+    if (lwin != None) {
+        galaxy_cairo_forget(lwin);
+        gdraw_forget(lwin);
+        backend_surface_destroy(lwin);
+        lwin = None;
+    }
+    n_apps = 0;
+    n_matches = 0;
+}
+
 static App *app_find_id(const char *id)
 {
     if (!id || !*id)
@@ -1167,46 +1273,47 @@ bool launcher_app_info(const char *id, char *name, int name_size)
     return true;
 }
 
+cairo_surface_t *launcher_app_icon_surface(const char *id, int size)
+{
+    App *a = app_find_id(id);
+    if (!a || !a->icon[0] || size < 1)
+        return nullptr;
+    return icon_surface(a->icon, size);
+}
+
 bool launcher_app_id_for_client(Client *c, char *id, int id_size)
 {
     if (!c || !id || id_size < 1)
         return false;
     XClassHint hint = { 0 };
     XGetClassHint(dpy, c->win, &hint);
-    for (int i = 0; i < n_apps; i++) {
-        App *a = &apps[i];
-        const char *candidates[] = {
-            hint.res_class, hint.res_name, c->name
-        };
-        bool matched = false;
-        for (int j = 0; j < 3; j++) {
-            if (!candidates[j])
-                continue;
-            if (!*candidates[j])
-                continue;
-            if (a->startup_class[0] &&
-                    strcasecmp(candidates[j], a->startup_class) == 0) {
-                matched = true;
-                break;
-            }
+    const char *classes[] = { hint.res_class, hint.res_name };
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < n_apps; i++) {
+            App *a = &apps[i];
             char base[96];
             snprintf(base, sizeof base, "%s", a->id);
             char *dot = strrchr(base, '.');
             if (dot)
                 *dot = '\0';
-            if (strcasecmp(candidates[j], base) == 0 ||
-                    strcasecmp(candidates[j], a->name) == 0) {
-                matched = true;
-                break;
+            for (int j = 0; j < 2; j++) {
+                const char *candidate = classes[j];
+                if (!candidate || !*candidate)
+                    continue;
+                bool matched = pass == 0
+                    ? a->startup_class[0] &&
+                      strcasecmp(candidate, a->startup_class) == 0
+                    : strcasecmp(candidate, base) == 0 ||
+                      strcasecmp(candidate, a->name) == 0;
+                if (matched) {
+                    snprintf(id, (size_t)id_size, "%s", a->id);
+                    if (hint.res_name)
+                        XFree(hint.res_name);
+                    if (hint.res_class)
+                        XFree(hint.res_class);
+                    return true;
+                }
             }
-        }
-        if (matched) {
-            snprintf(id, (size_t)id_size, "%s", a->id);
-            if (hint.res_name)
-                XFree(hint.res_name);
-            if (hint.res_class)
-                XFree(hint.res_class);
-            return true;
         }
     }
     if (hint.res_name)

@@ -24,6 +24,10 @@
 #define OSD_LIFE_MS  4000
 /* Up to this many action buttons render on one bubble. */
 #define OSD_MAX_ACTIONS 3
+#define OSD_MIN_WIDTH 240
+#define OSD_MAX_WIDTH 480
+#define OSD_TEXT_TOP 12
+#define OSD_TEXT_GAP 4
 
 /*
  * OsdAction — one clickable button rendered on a bubble.  The rect is
@@ -44,7 +48,9 @@ typedef struct {
  */
 typedef struct Osd {
     GWindow w;
-    int    x, y, wd, ht;
+    int    x, y, target_x, target_y, wd, ht;
+    double motion_x, motion_y;
+    int    body_baseline, body_width;
     char   title[96];
     char   body[160];               /* notification bodies hold Pango markup */
     bool   clock_popup;
@@ -66,6 +72,7 @@ typedef struct Osd {
 static Osd *msgs[OSD_MAX_MSGS];
 /* pill — the single reusable pill (workspace switch / alt-tab). */
 static Osd *pill = nullptr;
+static unsigned long s_osd_last_tick;
 
 /* ------------------------------------------------------------------ */
 /* Bubble drawing                                                     */
@@ -94,34 +101,51 @@ static void draw_osd(Osd *o)
     GFont *ft = gfont_get(FONT_OSD_TITLE);
     GFont *fb = gfont_get(FONT_OSD_BODY);
 
-    /* title (indented when an icon sits at the left edge) */
-    int tx = 16;
+    int tx = o->icon ? 62 : 16;
     if (o->icon) {
         gdraw_blit_surface(o->w, o->icon, 14, 12, 36);
-        tx = 58;
     }
-    gdraw_text(o->w, ft, tx, 26, o->title, theme_color(PAL_TEXT));
+    gdraw_text_ellipsis(o->w, ft, tx, OSD_TEXT_TOP + gfont_ascent(ft),
+                        o->body_width, o->title, theme_color(PAL_TEXT));
 
     if (o->body[0])
-        gdraw_text_markup(o->w, fb, 16, 48, o->wd - 32, o->body,
-                          theme_color(PAL_TEXT_DIM));
+        gdraw_text_markup(o->w, fb, tx, o->body_baseline, o->body_width,
+                          o->body, theme_color(PAL_TEXT_DIM));
 
     /* action buttons: right-aligned chips along the bottom edge; the
      * rects are recorded for osd_button()'s hit test */
+    int widths[OSD_MAX_ACTIONS] = {0};
+    int available = o->wd - 28 - (o->n_actions - 1) * 8;
+    if (available < 0)
+        available = 0;
+    int wanted = 0;
+    for (int i = 0; i < o->n_actions; i++) {
+        widths[i] = gfont_text_width(fb, o->actions[i].label) + 20;
+        wanted += widths[i];
+    }
+    if (wanted > available && o->n_actions > 0) {
+        int each = available / o->n_actions;
+        int extra = available % o->n_actions;
+        for (int i = 0; i < o->n_actions; i++)
+            widths[i] = each + (i < extra ? 1 : 0);
+    }
     int bx = o->wd - 14;
     for (int i = 0; i < o->n_actions; i++) {
         OsdAction *a = &o->actions[i];
-        int label_w = gfont_text_width(fb, a->label);
-        a->w = label_w + 20;
+        a->w = widths[i];
         a->h = 22;
         a->x = bx - a->w;
         a->y = o->ht - 30;
         bx = a->x - 8;
-        gdraw_round_rect(o->w, theme_color_alpha(PAL_PRIMARY_CONTAINER, 0xa0),
-                         theme_color_alpha(PAL_PRIMARY, 0x80),
-                         a->x, a->y, a->w, a->h, 8);
-        gdraw_text(o->w, fb, a->x + 10, a->y + 15, a->label,
-                   theme_color(PAL_ON_PRIMARY));
+        if (a->w > 0) {
+            gdraw_round_rect(o->w, theme_color_alpha(PAL_PRIMARY_CONTAINER, 0xa0),
+                             theme_color_alpha(PAL_PRIMARY, 0x80),
+                             a->x, a->y, a->w, a->h, 8);
+            if (a->w > 20)
+                gdraw_text_ellipsis(o->w, fb, a->x + 10, a->y + 15,
+                                    a->w - 20, a->label,
+                                    theme_color(PAL_ON_PRIMARY));
+        }
     }
     gdraw_flush(o->w);
 }
@@ -249,11 +273,89 @@ static void restack_msgs(void)
         if (!o)
             continue;
         y -= o->ht + 8;                        /* 8 px gap between bubbles */
-        if (o->w)
-            backend_surface_move(o->w, sw - o->wd - 18, y);
-        o->x = sw - o->wd - 18;
-        o->y = y;
+        o->target_x = sw - o->wd - 18;
+        o->target_y = y;
     }
+}
+
+static void measure_osd(Osd *o)
+{
+    GFont *ft = gfont_get(FONT_OSD_TITLE);
+    GFont *fb = gfont_get(FONT_OSD_BODY);
+    int max_width = sw - 40;
+    if (max_width < 1)
+        max_width = 1;
+    if (max_width > OSD_MAX_WIDTH)
+        max_width = OSD_MAX_WIDTH;
+
+    int text_x = o->icon ? 62 : 16;
+    int title_width = gfont_text_width(ft, o->title) + text_x + 16;
+    int body_natural = o->body[0] ? gfont_text_width_markup(fb, o->body) : 0;
+    int wanted_width = title_width;
+    if (body_natural + text_x + 16 > wanted_width)
+        wanted_width = body_natural + text_x + 16;
+    if (o->n_actions) {
+        int actions_width = 28 + (o->n_actions - 1) * 8;
+        for (int i = 0; i < o->n_actions; i++)
+            actions_width += gfont_text_width(fb, o->actions[i].label) + 20;
+        if (actions_width > wanted_width)
+            wanted_width = actions_width;
+    }
+
+    int min_width = OSD_MIN_WIDTH < max_width ? OSD_MIN_WIDTH : max_width;
+    o->wd = wanted_width < min_width ? min_width : wanted_width;
+    if (o->wd > max_width)
+        o->wd = max_width;
+    o->body_width = o->wd - text_x - 16;
+    if (o->body_width < 1)
+        o->body_width = 1;
+
+    int title_height = gfont_height(ft);
+    int body_height = o->body[0]
+        ? gfont_text_markup_height(fb, o->body_width, o->body) : 0;
+    o->body_baseline = OSD_TEXT_TOP + title_height + OSD_TEXT_GAP +
+                       gfont_ascent(fb);
+    int content_bottom = OSD_TEXT_TOP + title_height;
+    if (o->body[0])
+        content_bottom = OSD_TEXT_TOP + title_height + OSD_TEXT_GAP +
+                         body_height;
+    if (o->icon && content_bottom < 48)
+        content_bottom = 48;
+    o->ht = content_bottom + 12;
+    if (o->ht < 44)
+        o->ht = 44;
+    if (o->icon && o->ht < 60)
+        o->ht = 60;
+    if (o->n_actions)
+        o->ht += 34;
+}
+
+static void insert_osd(Osd *o, unsigned events)
+{
+    Osd *list[OSD_MAX_MSGS + 1];
+    int n = 0;
+    for (int i = 0; i < OSD_MAX_MSGS; i++)
+        if (msgs[i])
+            list[n++] = msgs[i];
+    if (n == OSD_MAX_MSGS) {
+        osd_destroy(&msgs[0]);
+        n = 0;
+        for (int i = 0; i < OSD_MAX_MSGS; i++)
+            if (msgs[i])
+                list[n++] = msgs[i];
+    }
+    list[n++] = o;
+    for (int i = 0; i < OSD_MAX_MSGS; i++)
+        msgs[i] = i < n ? list[i] : nullptr;
+
+    restack_msgs();
+    o->motion_x = o->target_x + 28.0;
+    o->motion_y = o->target_y;
+    o->x = (int)lround(o->motion_x);
+    o->y = (int)lround(o->motion_y);
+    o->w = make_osd_window(o->x, o->y, o->wd, o->ht, events);
+    draw_osd(o);
+    backend_surface_map(o->w);
 }
 
 /*
@@ -279,6 +381,15 @@ static void push_msg(const char *title, const char *body, bool clock_popup,
             existing->t_die = now_ms() + OSD_LIFE_MS;
             existing->has_deadline = true;
             existing->dying = false;
+            int old_w = existing->wd, old_h = existing->ht;
+            measure_osd(existing);
+            if (old_w != existing->wd || old_h != existing->ht) {
+                gdraw_resize(existing->w, existing->wd, existing->ht);
+                restack_msgs();
+                backend_surface_configure(existing->w, existing->x,
+                                           existing->y, existing->wd,
+                                           existing->ht);
+            }
             compositor_set_alpha(existing->w, 1.0, true);
             draw_osd(existing);
             return;
@@ -293,41 +404,12 @@ static void push_msg(const char *title, const char *body, bool clock_popup,
     o->notification_id = notification_id;
     o->urgency = 1;
 
-    /* measure the text to size the bubble */
-    GFont *ft = gfont_get(FONT_OSD_TITLE);
-    GFont *fb = gfont_get(FONT_OSD_BODY);
-    int wt = gfont_text_width(ft, o->title);
-    int wb = o->body[0] ? gfont_text_width_markup(fb, o->body) : 0;
-    o->wd = 24 + (wt > wb ? wt : wb);          /* widest line + padding */
-    if (o->wd < 240) o->wd = 240;              /* minimum width */
-    if (o->wd > sw - 40) o->wd = sw - 40;      /* never off-screen */
-    o->ht = o->body[0] ? 64 : 44;               /* one or two lines  */
     o->has_deadline = expire_timeout_ms >= 0;
     o->t_die = now_ms() + (unsigned long)(expire_timeout_ms < 0
             ? 0 : expire_timeout_ms);
     o->dying = false;
-
-    /* stack upward; replace the lowest when full */
-    Osd *list[OSD_MAX_MSGS + 1];
-    int n = 0;
-    for (int i = 0; i < OSD_MAX_MSGS; i++)     /* collect live bubbles */
-        if (msgs[i])
-            list[n++] = msgs[i];
-    if (n == OSD_MAX_MSGS) {                   /* full: drop the oldest */
-        osd_destroy(&msgs[0]);
-        n = 0;
-        for (int i = 0; i < OSD_MAX_MSGS; i++)
-            if (msgs[i])
-                list[n++] = msgs[i];
-    }
-    list[n++] = o;                             /* the newcomer */
-    for (int i = 0; i < OSD_MAX_MSGS; i++)     /* write the array back */
-        msgs[i] = (i < n) ? list[i] : nullptr;
-    restack_msgs();
-
-    o->w = make_osd_window(o->x, o->y, o->wd, o->ht, events);
-    draw_osd(o);
-    backend_surface_map(o->w);          /* compositor fades it in */
+    measure_osd(o);
+    insert_osd(o, events);
 }
 
 /*
@@ -358,26 +440,18 @@ void osd_notification(uint32_t id, const char *title, const char *body_markup,
         }
     }
 
-    /* a plain message bubble first (measures + stacks), then the
-     * notification payload is folded in before it is painted */
-    push_msg(title, body_markup ? body_markup : "", false, id,
-             expire_timeout_ms, GEM_PRESS);
-
-    /* find the bubble push_msg() just created */
-    Osd *o = nullptr;
-    for (int i = 0; i < OSD_MAX_MSGS; i++)
-        if (msgs[i] && msgs[i]->notification_id == id)
-            o = msgs[i];
-    if (!o) {                    /* stack full and the newcomer lost? */
-        if (icon)
-            cairo_surface_destroy(icon);
-        return;
-    }
-
+    Osd *o = xmalloc(sizeof *o);
+    memset(o, 0, sizeof *o);
+    snprintf(o->title, sizeof o->title, "%s", title ? title : "");
+    snprintf(o->body, sizeof o->body, "%s", body_markup ? body_markup : "");
+    o->notification_id = id;
     o->urgency = urgency < 0 || urgency > 2 ? 1 : urgency;
     o->icon = icon;
     o->on_action = on_action;
     o->on_action_user = user;
+    o->has_deadline = expire_timeout_ms >= 0;
+    o->t_die = now_ms() + (unsigned long)(expire_timeout_ms < 0
+            ? 0 : expire_timeout_ms);
     o->n_actions = 0;
     if (action_keys && action_labels) {
         for (int i = 0; i < n_actions && o->n_actions < OSD_MAX_ACTIONS;
@@ -394,27 +468,8 @@ void osd_notification(uint32_t id, const char *title, const char *body_markup,
         }
     }
 
-    /* re-measure: icon and buttons grow the bubble */
-    GFont *fb = gfont_get(FONT_OSD_BODY);
-    if (o->icon && o->ht < 60)
-        o->ht = 60;
-    if (o->n_actions) {
-        int row = 0;
-        for (int i = 0; i < o->n_actions; i++)
-            row += gfont_text_width(fb, o->actions[i].label) + 20 + 8;
-        if (o->wd < row + 24)
-            o->wd = row + 24;
-        o->ht += 34;
-    }
-
-    /* the window grew: resize the double buffer with it (the canvas
-     * does not follow XConfigureWindow on its own), re-lay out the
-     * whole stack so the taller bubble does not overlap the ones
-     * beneath it, and repaint */
-    gdraw_resize(o->w, o->wd, o->ht);
-    restack_msgs();
-    backend_surface_configure(o->w, o->x, o->y, o->wd, o->ht);
-    draw_osd(o);
+    measure_osd(o);
+    insert_osd(o, GEM_PRESS);
 }
 
 void osd_notification_close(uint32_t id)
@@ -573,18 +628,44 @@ void osd_shutdown(void)
 void osd_tick(void)
 {
     unsigned long now = now_ms();
+    unsigned long elapsed = s_osd_last_tick ? now - s_osd_last_tick : 16;
+    s_osd_last_tick = now;
+    if (elapsed > 100)
+        elapsed = 100;
+    bool restack = false;
 
     for (int i = 0; i < OSD_MAX_MSGS; i++) {   /* every live bubble */
         Osd *o = msgs[i];
         if (!o)
             continue;
+
+        double next_x = anim_exp_approach(o->motion_x, o->target_x,
+                                          115.0, elapsed);
+        double next_y = anim_exp_approach(o->motion_y, o->target_y,
+                                          115.0, elapsed);
+        if (fabs(next_x - o->target_x) < 0.5)
+            next_x = o->target_x;
+        if (fabs(next_y - o->target_y) < 0.5)
+            next_y = o->target_y;
+        int x = (int)lround(next_x), y = (int)lround(next_y);
+        o->motion_x = next_x;
+        o->motion_y = next_y;
+        if (x != o->x || y != o->y) {
+            o->x = x;
+            o->y = y;
+            backend_surface_move(o->w, x, y);
+        }
         if (!o->dying && o->has_deadline && now > o->t_die) {
             o->dying = true;
             compositor_set_alpha(o->w, 0.0, true);
         }
-        if (o->dying && (now > o->t_die + 700 || !g_composite))
+        if (o->dying && (now > o->t_die + 700 || !g_composite)) {
             osd_destroy(&msgs[i]);             /* faded: remove */
+            restack = true;
+        }
     }
+    if (restack)
+        restack_msgs();
 
     if (pill) {                                /* same for the pill */
         if (!pill->dying && pill->has_deadline && now > pill->t_die) {

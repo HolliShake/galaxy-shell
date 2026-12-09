@@ -73,6 +73,7 @@ static void hook_wallpaper(void);
 static void hook_panel(void);
 static void hook_generic(void);
 static void hook_titlebar(void);
+static void hook_tiling(void);
 
 /*
  * s_rows — the single source of truth.  Order == display order; the
@@ -102,6 +103,14 @@ static const SettingRow s_rows[] = {
     { .kind = SET_STEPPER, .label = "Dock icon size", .key = "taskbar.icon_size",
       .def = 44, .lo = 35, .hi = 100, .step = 2, .unit = "px",
       .on_change = hook_generic },
+
+    /* Tiling */
+    { .kind = SET_STEPPER, .label = "Inner gaps", .key = "tiling.inner_gap",
+      .def = DEFAULT_CONFIG_TILING_INNER_GAP, .lo = 0, .hi = 40, .step = 2,
+      .unit = "px", .on_change = hook_tiling },
+    { .kind = SET_STEPPER, .label = "Outer gaps", .key = "tiling.outer_gap",
+      .def = DEFAULT_CONFIG_TILING_OUTER_GAP, .lo = 0, .hi = 40, .step = 2,
+      .unit = "px", .on_change = hook_tiling },
 
     /* Wallpaper */
     { .kind = SET_CHOICE,  .label = "Backdrop", .key = "wallpaper.mode",
@@ -160,11 +169,13 @@ typedef struct { const char *title; int first_row; } SectionHead;
 static const SectionHead s_heads[] = {
     { "Appearance", 0 },
     { "Dock", 5 },
-    { "Wallpaper", 6 },
-    { "Animation", 10 },
-    { "Compositor", 13 },
-    { "Panel applets", 15 },
-    { "Clock", 20 },
+    { "Tiling", 6 },
+    { "Wallpaper", 8 },
+    { "Animation", 12 },
+    { "Compositor", 15 },
+    { "Notifications", 17 },
+    { "Panel applets", 18 },
+    { "Clock", 22 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -247,6 +258,13 @@ static void hook_titlebar(void)
 {
     cfg_touch();
     frame_reconfigure_all();
+}
+
+static void hook_tiling(void)
+{
+    cfg_touch();
+    wm_arrange();
+    repaint_shell_surfaces();
 }
 
 static void hook_wallpaper(void)

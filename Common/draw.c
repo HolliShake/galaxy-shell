@@ -206,6 +206,11 @@ int gfont_text_width(GFont *f, const char *utf8)
 {
     if (!f || !f->layout || !utf8 || !*utf8)
         return 0;
+    pango_layout_set_width(f->layout, -1);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
+    /* The layout is shared per font; drop any markup attributes a previous
+     * user left behind (set_text does not clear them). */
+    pango_layout_set_attributes(f->layout, nullptr);
     pango_layout_set_text(f->layout, utf8, -1);
     int w = 0, h = 0;
     pango_layout_get_pixel_size(f->layout, &w, &h);
@@ -220,11 +225,31 @@ int gfont_text_width_markup(GFont *f, const char *markup)
 {
     if (!f || !f->layout || !markup || !*markup)
         return 0;
+    pango_layout_set_width(f->layout, -1);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
     pango_layout_set_markup(f->layout, markup, -1);
     int w = 0, h = 0;
     pango_layout_get_pixel_size(f->layout, &w, &h);
+    pango_layout_set_attributes(f->layout, nullptr);
     pango_layout_set_text(f->layout, "", -1);    /* reset for next user */
     return w;
+}
+
+int gfont_text_markup_height(GFont *f, int max_width, const char *markup)
+{
+    if (!f || !f->layout || max_width < 1 || !markup || !*markup)
+        return 0;
+    pango_layout_set_markup(f->layout, markup, -1);
+    pango_layout_set_width(f->layout, max_width * PANGO_SCALE);
+    pango_layout_set_wrap(f->layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
+    int width = 0, height = 0;
+    pango_layout_get_pixel_size(f->layout, &width, &height);
+    pango_layout_set_width(f->layout, -1);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
+    pango_layout_set_attributes(f->layout, nullptr);
+    pango_layout_set_text(f->layout, "", -1);
+    return height;
 }
 
 int gfont_ascent(GFont *f)
@@ -317,8 +342,16 @@ static Canvas *canvas_get(Window w)
     if (!dpy || w == None)
         return nullptr;
     Canvas *c = canvas_find(w);
-    if (c && c->buffer)
-        return c;
+    if (c && c->buffer) {
+        if (fabs(c->scale - gdraw_scale()) < 0.001)
+            return c;
+        /* display.scale changed in the config: rebuild at the new factor
+         * (the window slot is kept, as gdraw_set_scale() does). */
+        cairo_destroy(c->cr);
+        cairo_surface_destroy(c->buffer);
+        c->cr = nullptr;
+        c->buffer = nullptr;
+    }
 
     XWindowAttributes wa;
     if (!XGetWindowAttributes(dpy, w, &wa) || wa.width < 1 || wa.height < 1)
@@ -361,6 +394,7 @@ static Canvas *canvas_get(Window w)
     c->width = wa.width;
     c->height = wa.height;
     c->scale = scale;
+    c->last_used = ++s_canvas_clock;           /* fresh: not the LRU victim */
     cairo_set_antialias(c->cr, CAIRO_ANTIALIAS_BEST);
     cairo_set_line_cap(c->cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(c->cr, CAIRO_LINE_JOIN_ROUND);
@@ -657,10 +691,15 @@ static void text_prepare(Window w, GFont *f, int x, int y, const char *utf8,
         return;
 
     PangoLayout *pl = f->layout;
+    /* Shared layout: clear stale markup attributes before reusing it.
+     * gdraw_text_markup applies its own right after this returns. */
+    pango_layout_set_attributes(pl, nullptr);
     pango_layout_set_text(pl, allow_empty && !*utf8 ? " " : utf8, -1);
     if (max_w > 0) {
         pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
         pango_layout_set_width(pl, max_w * PANGO_SCALE);
+        if (allow_empty)
+            pango_layout_set_wrap(pl, PANGO_WRAP_WORD_CHAR);
     } else {
         pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_NONE);
         pango_layout_set_width(pl, -1);

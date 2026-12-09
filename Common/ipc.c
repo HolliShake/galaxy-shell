@@ -21,6 +21,17 @@ static DBusMessage *reply_ok(DBusMessage *m)
     return dbus_message_new_method_return(m);
 }
 
+static DBusMessage *reply_invalid_args(DBusMessage *m, const char *expected)
+{
+    return dbus_message_new_error(m, DBUS_ERROR_INVALID_ARGS, expected);
+}
+
+static bool has_no_arguments(DBusMessage *m)
+{
+    DBusMessageIter it;
+    return !dbus_message_iter_init(m, &it);
+}
+
 static void send_reply(DBusConnection *c, DBusMessage *m, DBusMessage *r)
 {
     if (!r)
@@ -56,36 +67,52 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
         return reply_ok(m);
 
     if (strcmp(member, "OpenLauncher") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "OpenLauncher takes no arguments");
         launcher_toggle();
         return reply_ok(m);
     }
     if (strcmp(member, "OpenSettings") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "OpenSettings takes no arguments");
         settings_toggle();
         return reply_ok(m);
     }
     if (strcmp(member, "ReloadConfig") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "ReloadConfig takes no arguments");
         ipc_reload_config();
         return reply_ok(m);
     }
     if (strcmp(member, "SwitchWorkspace") == 0) {
         DBusMessageIter it;
-        int32_t ws = 0;
-        if (dbus_message_iter_init(m, &it) &&
-                dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_INT32)
-            dbus_message_iter_get_basic(&it, &ws);
+        int32_t ws;
+        if (!dbus_message_iter_init(m, &it) ||
+                dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_INT32)
+            return reply_invalid_args(m,
+                    "SwitchWorkspace expects one int32 argument");
+        dbus_message_iter_get_basic(&it, &ws);
+        if (dbus_message_iter_next(&it))
+            return reply_invalid_args(m,
+                    "SwitchWorkspace expects one int32 argument");
         backend->switch_workspace((int)ws);
         return reply_ok(m);
     }
     if (strcmp(member, "SetDnd") == 0) {
         DBusMessageIter it;
-        dbus_bool_t on = false;
-        if (dbus_message_iter_init(m, &it) &&
-                dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_BOOLEAN)
-            dbus_message_iter_get_basic(&it, &on);
+        dbus_bool_t on;
+        if (!dbus_message_iter_init(m, &it) ||
+                dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_BOOLEAN)
+            return reply_invalid_args(m, "SetDnd expects one boolean argument");
+        dbus_message_iter_get_basic(&it, &on);
+        if (dbus_message_iter_next(&it))
+            return reply_invalid_args(m, "SetDnd expects one boolean argument");
         notifications_set_dnd(on);
         return reply_ok(m);
     }
     if (strcmp(member, "GetState") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "GetState takes no arguments");
         char state[256];
         snprintf(state, sizeof state,
                  "workspace %d of %d, windows %d, dnd %s",
@@ -134,8 +161,14 @@ void ipc_init(void)
         return;
     }
     static const DBusObjectPathVTable vt = { .message_function = vtable };
-    dbus_connection_register_object_path(bus, "/org/galaxyshell/Control",
-                                         &vt, nullptr);
+    if (!dbus_connection_register_object_path(bus,
+                "/org/galaxyshell/Control", &vt, nullptr)) {
+        fprintf(stderr, GALAXY_NAME ": cannot register control object path\n");
+        dbus_connection_close(bus);
+        dbus_connection_unref(bus);
+        bus = nullptr;
+        return;
+    }
     if (!dbus_connection_get_unix_fd(bus, &bus_fd) || bus_fd < 0) {
         dbus_connection_close(bus);
         dbus_connection_unref(bus);

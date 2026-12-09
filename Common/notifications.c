@@ -545,6 +545,10 @@ static DBusMessage *handle_notify(DBusMessage *message)
          * its deadline (or immediately when it never expires) */
         if (icon)
             cairo_surface_destroy(icon);
+        if (!n->has_deadline) {
+            n->active = false;
+            notification_closed(n->id, CLOSED_EXPIRED);
+        }
     } else {
         const char *akeys[NOTIFICATION_MAX_ACTIONS];
         const char *alabels[NOTIFICATION_MAX_ACTIONS];

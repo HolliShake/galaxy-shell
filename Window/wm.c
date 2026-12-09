@@ -25,6 +25,7 @@ static int  s_wm_taken = 0;             /* another-WM detector flag       */
 static int  s_alttab_active = 0;        /* inside a Super+Tab cycle       */
 static int  s_alttab_idx = 0;           /* which candidate is highlighted */
 static Client *s_alttab_c = nullptr;   /* that candidate's client        */
+static bool s_replaying_click = false; /* preserve its passive grab */
 
 /* ------------------------------------------------------------------ */
 /* Silently-dead client recovery                                       */
@@ -556,16 +557,10 @@ void wm_manage(Window w)
             XFree(protos);
     }
 
-    /* Listen for the client's own lifecycle (StructureNotify: unmap/
-     * destroy), title/icon/hint changes (PropertyChange) and pointer
-     * entry (EnterWindow: focus follows the mouse). Pointer motion is
-     * deliberately not selected on the client: the compositor uses the
-     * server cursor, drag grabs receive their own motion events, and
-     * forwarding every client movement into the WM would only add
-     * event-loop pressure over busy application surfaces. ButtonPressMask
-     * is also omitted for the same client-ownership reason. */
-    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask |
-                          EnterWindowMask);
+    /* Listen for the client's lifecycle and property changes. Click-to-
+     * focus uses passive grabs on inactive clients, then replays clicks
+     * to the application. */
+    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask);
     XAddToSaveSet(dpy, w);                    /* survive us if we crash */
 
     frame_create(c, &wa);                     /* build + reparent frame  */
@@ -599,6 +594,11 @@ void wm_unmanage(Client *c, bool destroyed)
     if (g_focused == c)
         g_focused = nullptr;
     client_unlink(c);
+    if (s_alttab_c == c) {
+        s_alttab_c = nullptr;
+        if (s_alttab_active)
+            osd_alt_tab_clear();
+    }
 
     compositor_warp_cancel(c->frame);          /* a dying genie lands now */
     taskbar_icon_free(c);                     /* its cached icon too */
@@ -606,6 +606,7 @@ void wm_unmanage(Client *c, bool destroyed)
     if (!destroyed) {
         /* hand the still-alive client back to the root */
         xtrap_push();                         /* the window may die mid-way */
+        XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
         XUnmapWindow(dpy, c->frame);
         XReparentWindow(dpy, c->win, root, c->x, c->y);
         XMoveResizeWindow(dpy, c->win, c->x, c->y,
@@ -642,17 +643,11 @@ void wm_unmanage(Client *c, bool destroyed)
 /* Focus / actions                                                      */
 /* ------------------------------------------------------------------ */
 
-/*
- * wm_restack_panel() — intentionally empty.
- *
- * Raising the override-redirect panel while the compositor repaints
- * interferes with the server-side stack; the panel never overlaps
- * window frames, so it stays visible where it is (created first =
- * bottom of the stack).  Kept as a hook so callers have one place to
- * fix if that ever changes.
- */
+/* Keep the single override-redirect panel above managed application frames. */
 void wm_restack_panel(void)
 {
+    if (g_panel_win)
+        XRaiseWindow(dpy, g_panel_win);
 }
 
 /*
@@ -664,13 +659,31 @@ void wm_restack_panel(void)
  * asked for it, the frame is repainted in active colors and the
  * EWMH/panel state is refreshed.  A hidden client or one on another
  * workspace is never focused (the request is dropped, except nullptr
- * which resets to root focus). The focused frame is raised so clicks
- * and focus-follow-pointer keep the active window on top.
+ * which resets to root focus). The focused frame is raised to keep the
+ * active window on top.
  */
+static void client_click_grab(Client *c, bool grab)
+{
+    if (!c)
+        return;
+    if (!grab) {
+        XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
+        return;
+    }
+
+    for (unsigned mods = 0; mods < (1u << 8); mods++) {
+        if (mods & Mod4Mask)
+            continue;
+        XGrabButton(dpy, AnyButton, mods, c->win, False, ButtonPressMask,
+                    GrabModeSync, GrabModeAsync, None, None);
+    }
+}
+
 void wm_focus(Client *c)
 {
     if (!c || c->ws != ws_current || c->hidden || c->minimized) {
         if (!c) {                             /* explicit root focus */
+            client_click_grab(g_focused, true);
             g_focused = nullptr;
             XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
             ewmh_update_active();
@@ -687,12 +700,16 @@ void wm_focus(Client *c)
             ewmh_set_client_states(c);
         }
         XRaiseWindow(dpy, c->frame);
+        wm_restack_panel();
         return;
     }
     if (old && old != c) {                    /* deactivate the old one */
         old->urgent = false;
         frame_draw(old);
+        client_click_grab(old, true);
     }
+    if (!s_replaying_click)
+        client_click_grab(c, false);
     client_move_head(c);                      /* MRU: focus = head */
     g_focused = c;
 
@@ -728,7 +745,7 @@ void wm_focus(Client *c)
 static void wm_minimize_finish(Client *c)
 {
     c->minimized = true;
-    frame_hide(c);                            /* unmap + ICCCM IconicState */
+    frame_iconify(c);                         /* unmap frame, keep child mapped */
     ewmh_set_client_states(c);
 
     Client *next = first_on_ws(ws_current);   /* focus falls to a survivor */
@@ -940,8 +957,10 @@ void wm_set_fullscreen(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;   /* remember where we were */
         c->save_w = c->w; c->save_h = c->h;
         c->fullscreen = true;
-        frame_set_geometry(c, 0, 0, sw, sh);  /* cover the whole screen */
+        frame_set_geometry(c, 0, panel_height(), sw,
+                           sh - panel_height() - taskbar_workarea_height());
         XRaiseWindow(dpy, c->frame);          /* above everything */
+        wm_restack_panel();
     } else {
         c->fullscreen = false;
         frame_set_geometry(c, c->save_x, c->save_y, c->save_w, c->save_h);
@@ -955,9 +974,10 @@ void wm_set_fullscreen(Client *c, bool on)
 
 /*
  * wm_set_maximized() — toggle the client's maximized state.
- * Like fullscreen but the panel stays visible: the frame fills the
- * area below the panel.  Geometry is saved on enter and restored on
- * leave.  EWMH exposes maximize as VERT+HORZ together, so one toggle
+ * The frame fills the usable area below the panel and above any reserved
+ * dock work area.
+ * Geometry is saved on enter and restored on leave. EWMH exposes
+ * maximize as VERT+HORZ together, so one toggle
  * drives both flags (see ewmh.c set_client_props).
  */
 void wm_set_maximized(Client *c, bool on)
@@ -972,6 +992,7 @@ void wm_set_maximized(Client *c, bool on)
                            sh - panel_height() - taskbar_workarea_height());
         if (c->ws == ws_current && !c->hidden)
             XRaiseWindow(dpy, c->frame);      /* cover the tiled windows */
+        wm_restack_panel();
     } else {
         c->maximized = false;
         frame_set_geometry(c, c->save_x, c->save_y, c->save_w, c->save_h);
@@ -1151,11 +1172,13 @@ void wm_snap(Client *c, int zone)
         wm_set_maximized(c, false);
     c->floating = true;                       /* a snapped window floats */
 
-    const int ax = GALAXY_GAP;
-    const int ay = panel_height() + GALAXY_GAP;
-    const int aw = sw - 2 * GALAXY_GAP;
+    int outer_gap = cfg_int("tiling.outer_gap",
+                            DEFAULT_CONFIG_TILING_OUTER_GAP, 0, 40);
+    const int ax = outer_gap;
+    const int ay = panel_height() + outer_gap;
+    const int aw = sw - 2 * outer_gap;
     const int ah = sh - panel_height() - taskbar_workarea_height() -
-                   2 * GALAXY_GAP;
+                   2 * outer_gap;
     if (aw < 60 || ah < 60)
         return;
 
@@ -1172,7 +1195,9 @@ void wm_snap(Client *c, int zone)
                   w = aw - aw / 2; h = ah - ah / 2; break;
     default: return;
     }
+    compositor_layout_transition_begin(c->frame);
     frame_set_geometry(c, x, y, w, h);
+    compositor_layout_transition_end(c->frame, c->x, c->y, c->w, c->h);
     frame_draw(c);
 }
 
@@ -1392,9 +1417,6 @@ void wm_dispatch(XEvent *e)
             Client *frame = wm_find_frame(ev->window);
             if (frame)
                 frame_pointer_hover(frame, ev->x, ev->y);
-            Client *c = wm_find_client(ev->window);
-            if (c && !frame_dragging())       /* focus follows the pointer, */
-                wm_focus(c);                  /* but never mid-drag */
         }
         break;
     }
@@ -1423,21 +1445,11 @@ void wm_dispatch(XEvent *e)
         }
         Client *c = wm_find_client(ev->window);
         if (c) {
+            s_replaying_click = true;
             wm_focus(c);
-        }
-        if (c && (ev->button == Button1 || ev->button == Button3)) {
-            int fx = ev->x + c->offx;
-            int fy = ev->y + c->offy;
-            bool near_edge = fx < GALAXY_RESIZE_EDGE ||
-                fx >= c->w - GALAXY_RESIZE_EDGE ||
-                fy >= c->h - GALAXY_RESIZE_EDGE;
-            if (near_edge) {
-                XButtonEvent frame_event = *ev;
-                frame_event.window = c->frame;
-                frame_event.x = fx;
-                frame_event.y = fy;
-                frame_pointer_press(c, &frame_event);
-            }
+            s_replaying_click = false;
+            XAllowEvents(dpy, ReplayPointer, ev->time);
+            client_click_grab(c, false);
         }
         break;
     }

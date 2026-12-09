@@ -137,7 +137,8 @@ static void set_atoms(void)
  * ewmh_init() — publish the root-level EWMH state once at startup:
  * _NET_SUPPORTED (the capabilities list), the desktop count and their
  * names (NUL-separated UTF-8, per spec), and the usable work area
- * (everything below our panel).  The current desktop is published by
+ * (everything below the panel and above any reserved dock area).
+ * The current desktop is published by
  * ewmh_update_current_desktop() since it changes at runtime.
  */
 void ewmh_init(void)
@@ -182,9 +183,9 @@ void ewmh_init(void)
                     XInternAtom(dpy, "UTF8_STRING", False), 8, PropModeReplace,
                     (unsigned char *)buf, len);
 
-    /* The floating intellihide dock overlays the work area. */
-    long workarea[4] = { 0, 0, sw,
-                        sh - panel_height() - taskbar_workarea_height() };
+    /* The panel and any reserved dock area are excluded from the work area. */
+    long workarea[4] = { 0, panel_height(), sw,
+                         sh - panel_height() - taskbar_workarea_height() };
     XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32, PropModeReplace,
                     (unsigned char *)workarea, 4);
 

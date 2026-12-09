@@ -78,7 +78,6 @@ typedef struct _cairo_surface cairo_surface_t;
  * through panel_height() (Common/theme.c) — no fixed constant. */
 #define GALAXY_TITLE_H    30        /* frame title-bar height                 */
 #define GALAXY_BORDER     8         /* frame resize hit area / border width     */
-#define GALAXY_GAP        8         /* tiling gap                             */
 #define GALAXY_RESIZE_EDGE 8        /* pointer proximity for resize grabbing  */
 
 /* ------------------------------------------------------------------ */
@@ -354,7 +353,7 @@ struct Client {
     bool     urgent;
     bool     take_focus;         /* accepts WM_TAKE_FOCUS                   */
     bool     delete_window;      /* accepts WM_DELETE_WINDOW               */
-    Picture  icon_pic;           /* _NET_WM_ICON as a render picture        */
+    cairo_surface_t *icon_surface; /* decoded _NET_WM_ICON image             */
     int      icon_w, icon_h;     /* its native size (for aspect scaling)    */
     bool     icon_loaded;        /* icon property read attempted?          */
     Client  *next, *prev;        /* g_clients: MRU order (focused first)    */
@@ -423,6 +422,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
 void frame_show(Client *c);                  /* map frame (fade-in)        */
 void frame_hide(Client *c);                  /* unmap frame, ICCCM iconic  */
+void frame_iconify(Client *c);               /* unmap only the frame       */
 void frame_pointer_hover(Client *c, int x, int y);
 void frame_pointer_press(Client *c, XButtonEvent *b);
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root);
@@ -455,19 +455,21 @@ extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
 /* ------------------------------------------------------------------ */
 
 void  taskbar_init(void);        /* create + map the floating dock         */
+void  taskbar_shutdown(void);   /* release cached desktop icon surfaces   */
 void  taskbar_update(void);     /* redraw dock items (call on any change) */
 void  taskbar_click(XButtonEvent *ev);
 void  taskbar_motion(XMotionEvent *ev);
 void  taskbar_leave(void);
 void  taskbar_tick(void);
 Window taskbar_window(void);    /* dock window (None before init)         */
+Window taskbar_preview_window(void); /* hover preview strip, if created   */
 int   taskbar_height(void);     /* automatic dock extent from icon + padding */
 int   taskbar_corner_radius(void);
 int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
-void  taskbar_icon_free(Client *c);   /* free the cached icon picture     */
+void  taskbar_icon_free(Client *c);   /* free the cached icon surface     */
 bool  taskbar_icon_draw(Window w, Client *c, int x, int y, int size);
                                       /* fit the client icon inside a square */
 
@@ -487,8 +489,13 @@ void compositor_track_unmap(Window w);
 void compositor_track_destroy(Window w);
 void compositor_track_geometry(Window w, int width, int height);
 void compositor_track_configure(Window w, int x, int y, int width, int height);
+cairo_surface_t *compositor_window_preview(Window frame, int max_width,
+                                           int max_height);
 void compositor_begin_move_snapshot(Window w);
 void compositor_end_move_snapshot(Window w);
+void compositor_layout_transition_begin(Window w);
+void compositor_layout_transition_end(Window w, int x, int y,
+                                      int width, int height);
 cairo_surface_t *tech_wallpaper_render(double t);
 void compositor_set_alpha(Window w, double target, bool animate);
 /* Per-window opacity from _NET_WM_WINDOW_OPACITY (0..1), multiplied
@@ -663,6 +670,7 @@ extern const int g_panel_applet_count;
 /* ------------------------------------------------------------------ */
 
 void launcher_init(void);                    /* scan .desktop files         */
+void launcher_shutdown(void);                /* release overlay + icon cache */
 void launcher_toggle(void);
 bool launcher_is_open(void);
 bool launcher_is_window(GWindow w);
@@ -674,6 +682,7 @@ void launcher_paint(void);
 GWindow launcher_window(void);                /* the overlay window          */
 void launcher_dialog_rect(int *x, int *y, int *w, int *h);   /* dialog rect */
 bool launcher_app_info(const char *id, char *name, int name_size);
+cairo_surface_t *launcher_app_icon_surface(const char *id, int size);
 bool launcher_app_id_for_client(Client *c, char *id, int id_size);
 bool launcher_launch_id(const char *id);
 bool launcher_draw_app_icon(Window w, const char *id,
