@@ -304,6 +304,7 @@ static void shutdown_shell(void)
     session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
+    taskbar_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
     compositor_shutdown();
     wallpaper_shutdown();                    /* free the backdrop */
@@ -455,8 +456,8 @@ int main(void)
             if (clock_wait < wait_us)
                 wait_us = clock_wait;
         }
-        if (!g_composite && wait_us > 40000ULL)
-            wait_us = 40000ULL;               /* responsive dock edge reveal */
+        if (!g_composite && wait_us > 16000ULL)
+            wait_us = 16000ULL;               /* smooth dock motion without a compositor */
         struct timeval tv;
         tv.tv_sec = (time_t)(wait_us / 1000000ULL);
         tv.tv_usec = (suseconds_t)(wait_us % 1000000ULL);

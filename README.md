@@ -145,8 +145,9 @@ factory values.
   to 400 stars, and shooting stars that streak by every few seconds — all
   refresh-rate-paced and live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running
-  indicators, eased hover magnification, intellihide, click to focus /
-  minimize / restore, automatic height. Right-click a running desktop
+  indicators, frame-paced subpixel hover magnification, intellihide, click to
+  focus / minimize / restore, automatic height. Dock icons are clipped and
+  painted into one buffered frame for clean edges. Right-click a running desktop
   application to pin it persistently; right-click a pinned item to remove it.
   Pins are stored in the user's XDG config and running/pinned items prefer the
   icon declared by their desktop entry, matched through `StartupWMClass` or
@@ -194,9 +195,10 @@ factory values.
   with arrow-key navigation and a row for arbitrary shell commands.
   Icon lookup follows freedesktop.org themes with hicolor fallback; PNG,
   XPM and SVG are supported (SVG uses optional GdkPixbuf). App icons come
-  from the selected `.desktop` entry; XDG user/system priority and hidden
-  duplicate entries are respected. Missing icons fall back to `_NET_WM_ICON`
-  or letter tiles. Rofi-style matching, frecency ranking and desktop actions
+  from the selected `.desktop` entry on a uniform rounded tile; XDG
+  user/system priority and hidden duplicate entries are respected. Missing
+  icons fall back to `_NET_WM_ICON` or letter tiles. Rofi-style matching,
+  frecency ranking and desktop actions
   are available in the same launcher.
   `Terminal=true` entries use `x-terminal-emulator -e`.
 - **OSD and reusable controls**: workspace and Alt-Tab pills,

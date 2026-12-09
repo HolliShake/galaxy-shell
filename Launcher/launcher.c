@@ -911,10 +911,9 @@ void launcher_button(const GalaxyPointerEvent *ev)
  * draw_row() — paint one result row at (x, y): the Material selection
  * highlight (primaryContainer pill with a primary outline), the icon
  * tile — the app's icon from the icon theme when one exists, else a
- * letter tile whose background hue-rotates through the aurora
- * (golden-angle steps, so neighbors differ) — and the label: the app
- * name, or "Run: <query>" for the command row.  <index> feeds the hue
- * rotation.
+ * a consistently styled surface behind the app's icon or fallback
+ * glyph — and the label: the app name, or "Run: <query>" for the
+ * command row.
  */
 static void draw_row(Window w, int x, int y, int width, RowKind kind,
                      App *a, bool is_sel, int index)
@@ -931,10 +930,10 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
                                         x, y, width, ROW_H - 6, 12, 1);
         }
         galaxy_cairo_fill_rounded(canvas.context,
-                                  pal_icon_fallback((unsigned)index),
+                                  pal(PAL_FRAME_BG),
                                   x + 14, ty, ts, ts, 10);
         galaxy_cairo_stroke_rounded(canvas.context,
-                                  rc8(0x00, 0x00, 0x00, 0x30),
+                                  pal_alpha(PAL_FRAME, 0x70),
                                   x + 14, ty, ts, ts, 10, 1);
         galaxy_cairo_end(&canvas);
     }
@@ -1165,6 +1164,14 @@ bool launcher_app_info(const char *id, char *name, int name_size)
     if (name && name_size > 0)
         snprintf(name, (size_t)name_size, "%s", a->name);
     return true;
+}
+
+cairo_surface_t *launcher_app_icon_surface(const char *id, int size)
+{
+    App *a = app_find_id(id);
+    if (!a || !a->icon[0] || size < 1)
+        return nullptr;
+    return icon_surface(a->icon, size);
 }
 
 bool launcher_app_id_for_client(Client *c, char *id, int id_size)

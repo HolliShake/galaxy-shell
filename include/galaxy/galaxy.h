@@ -354,7 +354,7 @@ struct Client {
     bool     urgent;
     bool     take_focus;         /* accepts WM_TAKE_FOCUS                   */
     bool     delete_window;      /* accepts WM_DELETE_WINDOW               */
-    Picture  icon_pic;           /* _NET_WM_ICON as a render picture        */
+    cairo_surface_t *icon_surface; /* decoded _NET_WM_ICON image             */
     int      icon_w, icon_h;     /* its native size (for aspect scaling)    */
     bool     icon_loaded;        /* icon property read attempted?          */
     Client  *next, *prev;        /* g_clients: MRU order (focused first)    */
@@ -455,6 +455,7 @@ extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
 /* ------------------------------------------------------------------ */
 
 void  taskbar_init(void);        /* create + map the floating dock         */
+void  taskbar_shutdown(void);   /* release cached desktop icon surfaces   */
 void  taskbar_update(void);     /* redraw dock items (call on any change) */
 void  taskbar_click(XButtonEvent *ev);
 void  taskbar_motion(XMotionEvent *ev);
@@ -467,7 +468,7 @@ int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
-void  taskbar_icon_free(Client *c);   /* free the cached icon picture     */
+void  taskbar_icon_free(Client *c);   /* free the cached icon surface     */
 bool  taskbar_icon_draw(Window w, Client *c, int x, int y, int size);
                                       /* fit the client icon inside a square */
 
@@ -674,6 +675,7 @@ void launcher_paint(void);
 GWindow launcher_window(void);                /* the overlay window          */
 void launcher_dialog_rect(int *x, int *y, int *w, int *h);   /* dialog rect */
 bool launcher_app_info(const char *id, char *name, int name_size);
+cairo_surface_t *launcher_app_icon_surface(const char *id, int size);
 bool launcher_app_id_for_client(Client *c, char *id, int id_size);
 bool launcher_launch_id(const char *id);
 bool launcher_draw_app_icon(Window w, const char *id,

@@ -11,6 +11,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/draw.h"
 #include "../Icons/internal/icons.h"
 #include <ctype.h>
 #include <errno.h>
@@ -41,6 +42,9 @@ static struct {
     bool    pinned;
     char    app_id[96];
     int     x, w;
+    int     icon_size;
+    bool    icon_checked;
+    cairo_surface_t *desktop_icon;
     double  scale, target_scale;
 } s_btn[TB_MAX_BUTTONS];
 static int s_btn_n = 0;
@@ -55,6 +59,7 @@ static unsigned long tb_last_tick, tb_force_visible_until;
 static bool tb_hidden;
 static char s_pins[TB_MAX_PINS][96];
 static int s_pin_n;
+static cairo_user_data_key_t s_client_icon_data_key;
 
 static bool taskbar_pin_path(char *out, int size)
 {
@@ -182,6 +187,17 @@ static void taskbar_update_targets(void)
     }
 }
 
+static bool taskbar_client_app_id(Client *c, char *id, int id_size)
+{
+    for (int i = 0; i < s_btn_n; i++) {
+        if (s_btn[i].c == c && s_btn[i].app_id[0]) {
+            snprintf(id, (size_t)id_size, "%s", s_btn[i].app_id);
+            return true;
+        }
+    }
+    return launcher_app_id_for_client(c, id, id_size);
+}
+
 static void taskbar_set_button(int index, Client *c, bool launcher,
                                const char *app_id, bool pinned, int x, int w)
 {
@@ -192,11 +208,25 @@ static void taskbar_set_button(int index, Client *c, bool launcher,
         s_btn[index].scale = 1.0;
         s_btn[index].target_scale = 1.0;
     }
+    int icon_size = taskbar_max_icon_size();
+    if (strcmp(s_btn[index].app_id, app_id ? app_id : "") != 0 ||
+            s_btn[index].icon_size != icon_size) {
+        if (s_btn[index].desktop_icon)
+            cairo_surface_destroy(s_btn[index].desktop_icon);
+        s_btn[index].desktop_icon = nullptr;
+        s_btn[index].icon_checked = false;
+        s_btn[index].icon_size = icon_size;
+    }
     s_btn[index].c = c;
     s_btn[index].launcher = launcher;
     s_btn[index].pinned = pinned;
     snprintf(s_btn[index].app_id, sizeof s_btn[index].app_id,
              "%s", app_id ? app_id : "");
+    if (!s_btn[index].icon_checked && s_btn[index].app_id[0]) {
+        s_btn[index].desktop_icon =
+            launcher_app_icon_surface(s_btn[index].app_id, icon_size);
+        s_btn[index].icon_checked = true;
+    }
     s_btn[index].x = x;
     s_btn[index].w = w;
 }
@@ -276,20 +306,29 @@ void taskbar_init(void)
     XMapWindow(dpy, tb_win);
 }
 
+void taskbar_shutdown(void)
+{
+    for (int i = 0; i < TB_MAX_BUTTONS; i++) {
+        if (s_btn[i].desktop_icon)
+            cairo_surface_destroy(s_btn[i].desktop_icon);
+        s_btn[i].desktop_icon = nullptr;
+    }
+}
+
 /*
  * load_client_icon() — read the client's _NET_WM_ICON property once
- * and cache it as an XRender picture.
+ * and cache it as a premultiplied Cairo image surface.
  *
  * The property is a concatenation of [width, height, ARGB pixels...]
  * icons, typically largest first; the one closest to 32 px (the button
- * icon size) is chosen, converted to premultiplied BGRA and uploaded
- * through the shared icon uploader.  A missing property leaves the
+ * icon size) is chosen and converted to Cairo's premultiplied BGRA
+ * layout. A missing property leaves the
  * letter-tile fallback in place.
  */
-static void load_client_icon(Client *c)
+static cairo_surface_t *load_client_icon(Client *c)
 {
     if (c->icon_loaded)
-        return;                              /* read at most once */
+        return c->icon_surface;              /* read at most once */
     c->icon_loaded = true;
 
     Atom type;
@@ -298,8 +337,12 @@ static void load_client_icon(Client *c)
     unsigned char *data = nullptr;
     if (XGetWindowProperty(dpy, c->win, a_net_wm_icon, 0, 1UL << 18, False,
                            XA_CARDINAL, &type, &fmt, &nitems, &bytes,
-                           &data) != Success || !data)
-        return;                              /* no icon: fallback tile */
+                           &data) != Success || !data || type != XA_CARDINAL ||
+            fmt != 32) {
+        if (data)
+            XFree(data);
+        return nullptr;                      /* no usable icon */
+    }
 
     unsigned long *d = (unsigned long *)data;
     unsigned long pos = 0;
@@ -328,48 +371,92 @@ static void load_client_icon(Client *c)
             bgra[i * 4 + 2] = (uint8_t)(((px >> 16) & 0xff) * a / 255);
             bgra[i * 4 + 3] = a;
         }
-        c->icon_pic = icon_upload_argb(bgra, best_w, best_h);
-        c->icon_w = best_w;
-        c->icon_h = best_h;
+        cairo_surface_t *surface = cairo_image_surface_create_for_data(
+            bgra, CAIRO_FORMAT_ARGB32, best_w, best_h, best_w * 4);
+        if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS &&
+                cairo_surface_set_user_data(surface, &s_client_icon_data_key,
+                                            bgra, free) == CAIRO_STATUS_SUCCESS) {
+            c->icon_surface = surface;
+            c->icon_w = best_w;
+            c->icon_h = best_h;
+        } else {
+            cairo_surface_destroy(surface);
+            free(bgra);
+        }
     }
     XFree(data);
+    return c->icon_surface;
+}
+
+static void paint_icon_surface(cairo_t *cr, cairo_surface_t *surface,
+                               double x, double y, double size)
+{
+    if (!surface || size <= 0.0)
+        return;
+    int source_w = cairo_image_surface_get_width(surface);
+    int source_h = cairo_image_surface_get_height(surface);
+    if (source_w < 1 || source_h < 1)
+        return;
+
+    double scale = fmin(size / source_w, size / source_h);
+    double width = source_w * scale;
+    double height = source_h * scale;
+    double dx = x + (size - width) / 2.0;
+    double dy = y + (size - height) / 2.0;
+    cairo_save(cr);
+    galaxy_cairo_rounded_path(cr, x, y, size, size, size / 7.0);
+    cairo_clip(cr);
+    cairo_translate(cr, dx, dy);
+    cairo_scale(cr, width / source_w, height / source_h);
+    cairo_set_source_surface(cr, surface, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
+static void taskbar_fill_rounded(cairo_t *cr, GalaxyColor color,
+                                 double x, double y, double width,
+                                 double height, double radius)
+{
+    if (color.a <= 0.0)
+        return;
+    galaxy_cairo_rounded_path(cr, x, y, width, height, radius);
+    gdraw_source(cr, color);
+    cairo_fill(cr);
+}
+
+static void taskbar_stroke_rounded(cairo_t *cr, GalaxyColor color,
+                                  double x, double y, double width,
+                                  double height, double radius,
+                                  double line_width)
+{
+    if (color.a <= 0.0 || line_width <= 0.0)
+        return;
+    galaxy_cairo_rounded_path(cr, x + line_width / 2.0,
+                              y + line_width / 2.0,
+                              width - line_width, height - line_width,
+                              radius - line_width / 2.0);
+    gdraw_source(cr, color);
+    cairo_set_line_width(cr, line_width);
+    cairo_stroke(cr);
 }
 
 /*
- * taskbar_icon_draw() — draw a client's cached _NET_WM_ICON, preserving
- * its aspect ratio and lazily loading the property when needed.
+ * taskbar_icon_draw() — draw a client's cached _NET_WM_ICON in a rounded
+ * clip, preserving its aspect ratio.
  */
 bool taskbar_icon_draw(Window w, Client *c, int x, int y, int size)
 {
     if (!c || size < 1)
         return false;
-    load_client_icon(c);
-    if (!c->icon_pic || c->icon_w < 1 || c->icon_h < 1)
+    cairo_surface_t *surface = load_client_icon(c);
+    if (!surface || c->icon_w < 1 || c->icon_h < 1)
         return false;
-
-    double scale = fmin((double)size / c->icon_w,
-                        (double)size / c->icon_h);
-    int dw = (int)(c->icon_w * scale + 0.5);
-    int dh = (int)(c->icon_h * scale + 0.5);
-    if (dw < 1) dw = 1;
-    if (dh < 1) dh = 1;
-    XTransform transform = {{
-        { XDoubleToFixed((double)c->icon_w / dw), 0, 0 },
-        { 0, XDoubleToFixed((double)c->icon_h / dh), 0 },
-        { 0, 0, XDoubleToFixed(1) },
-    }};
-    XTransform identity = {{
-        { XDoubleToFixed(1), 0, 0 },
-        { 0, XDoubleToFixed(1), 0 },
-        { 0, 0, XDoubleToFixed(1) },
-    }};
-    XRenderSetPictureFilter(dpy, c->icon_pic, FilterBest, nullptr, 0);
-    XRenderSetPictureTransform(dpy, c->icon_pic, &transform);
-    XRenderComposite(dpy, PictOpOver, c->icon_pic, None, win_pic(w),
-                     0, 0, 0, 0, x + (size - dw) / 2, y + (size - dh) / 2,
-                     (unsigned)dw, (unsigned)dh);
-    XRenderSetPictureTransform(dpy, c->icon_pic, &identity);
-    XRenderSetPictureFilter(dpy, c->icon_pic, FilterNearest, nullptr, 0);
+    GalaxyCairo canvas;
+    if (!galaxy_cairo_begin(&canvas, w))
+        return false;
+    paint_icon_surface(canvas.context, surface, x, y, size);
+    galaxy_cairo_end(&canvas);
     return true;
 }
 
@@ -379,9 +466,10 @@ bool taskbar_icon_draw(Window w, Client *c, int x, int y, int size)
  */
 void taskbar_icon_free(Client *c)
 {
-    if (c->icon_pic)
-        XRenderFreePicture(dpy, c->icon_pic);
-    c->icon_pic = None;
+    if (c->icon_surface)
+        cairo_surface_destroy(c->icon_surface);
+    c->icon_surface = nullptr;
+    c->icon_w = c->icon_h = 0;
     c->icon_loaded = false;                  /* may re-read later */
 }
 
@@ -392,7 +480,7 @@ void taskbar_icon_free(Client *c)
 static void draw_button(Window w, Client *c, bool launcher,
                         int bx, int cell, int dock_h, int index)
 {
-    int icon_size = (int)(taskbar_icon_size() * s_btn[index].scale + 0.5);
+    double icon_size = taskbar_icon_size() * s_btn[index].scale;
     if (icon_size > TB_ICON_MAX)
         icon_size = TB_ICON_MAX;
     if (icon_size > cell)
@@ -400,62 +488,48 @@ static void draw_button(Window w, Client *c, bool launcher,
     if (icon_size < 1)
         return;
 
-    int center_x = bx + cell / 2;
-    int ix = center_x - icon_size / 2;
+    double center_x = bx + cell / 2.0;
+    double ix = center_x - icon_size / 2.0;
     int max_icon_size = taskbar_max_icon_size();
-    int max_icon_y = (dock_h - max_icon_size) / 2;
-    int iy = max_icon_y + (max_icon_size - icon_size) / 2;
-    int radius = icon_size / 4;
+    double max_icon_y = (dock_h - max_icon_size) / 2.0;
+    double iy = max_icon_y + (max_icon_size - icon_size) / 2.0;
+    cairo_t *cr = gdraw_context(w);
+    if (!cr)
+        return;
 
     if (launcher) {
-        icon_launcher_draw(w, ix, iy, icon_size, radius);
+        icon_launcher_draw(w, (int)ix, (int)iy,
+                           (int)(icon_size + 0.5), (int)(icon_size / 4.0));
         return;
     }
 
-    int inset = icon_size / 8;
-    if (inset < 3)
-        inset = 3;
-    if (2 * inset >= icon_size)
-        inset = (icon_size - 1) / 2;
-    int inner_size = icon_size - 2 * inset;
-    if (inner_size < 1)
-        inner_size = 1;
-    GalaxyCairo canvas;
-    if (galaxy_cairo_begin(&canvas, w)) {
-        galaxy_cairo_fill_rounded(canvas.context, pal(PAL_FRAME_BG),
-                                  ix, iy, icon_size, icon_size, radius);
-        galaxy_cairo_stroke_rounded(canvas.context,
-                                    pal_alpha(PAL_FRAME, 0x60),
-                                    ix, iy, icon_size, icon_size, radius, 1);
-        if (c)
-            galaxy_cairo_fill_rounded(canvas.context, pal(PAL_TEXT_DIM),
-                                      center_x - TB_ICON_DOT / 2,
-                                      max_icon_y + max_icon_size +
-                                          TB_ICON_DOT_GAP,
-                                      TB_ICON_DOT, TB_ICON_DOT,
-                                      TB_ICON_DOT / 2);
-        galaxy_cairo_end(&canvas);
-    }
+    double radius = icon_size / 4.0;
+    taskbar_fill_rounded(cr, theme_color(PAL_FRAME_BG),
+                         ix, iy, icon_size, icon_size, radius);
+    taskbar_stroke_rounded(cr, theme_color_alpha(PAL_FRAME, 0x60),
+                           ix, iy, icon_size, icon_size, radius, 1.0);
+    if (c)
+        taskbar_fill_rounded(cr, theme_color(PAL_TEXT_DIM),
+                             center_x - TB_ICON_DOT / 2.0,
+                             max_icon_y + max_icon_size + TB_ICON_DOT_GAP,
+                             TB_ICON_DOT, TB_ICON_DOT, TB_ICON_DOT / 2.0);
 
-    bool drawn = false;
-    if (s_btn[index].app_id[0])
-        drawn = launcher_draw_app_icon(w, s_btn[index].app_id,
-                                       ix + inset, iy + inset, inner_size);
-    if (!drawn && c)
-        drawn = taskbar_icon_draw(w, c, ix + inset, iy + inset, inner_size);
+    double inset = fmax(3.0, icon_size / 8.0);
+    double inner_size = fmax(1.0, icon_size - 2.0 * inset);
+    cairo_surface_t *image = s_btn[index].desktop_icon;
+    if (!image && c)
+        image = load_client_icon(c);
+    bool drawn = image != nullptr;
+    if (drawn)
+        paint_icon_surface(cr, image, ix + inset, iy + inset, inner_size);
     if (!drawn) {
-        GalaxyCairo icon_canvas;
-        if (galaxy_cairo_begin(&icon_canvas, w)) {
-            galaxy_cairo_fill_rounded(
-                icon_canvas.context, pal_icon_fallback((unsigned)index),
-                ix + inset, iy + inset, inner_size, inner_size,
-                inner_size / 4);
-            galaxy_cairo_stroke_rounded(
-                icon_canvas.context, rc8(0, 0, 0, 0x30),
-                ix + inset, iy + inset, inner_size, inner_size,
-                inner_size / 4, 1);
-            galaxy_cairo_end(&icon_canvas);
-        }
+        taskbar_fill_rounded(cr, theme_icon_fallback((unsigned)index),
+                             ix + inset, iy + inset,
+                             inner_size, inner_size, inner_size / 4.0);
+        taskbar_stroke_rounded(cr, gcolor(0, 0, 0, 0x30),
+                               ix + inset, iy + inset,
+                               inner_size, inner_size,
+                               inner_size / 4.0, 1.0);
         char app_name[96] = "";
         if (!c)
             launcher_app_info(s_btn[index].app_id, app_name, sizeof app_name);
@@ -465,16 +539,14 @@ static void draw_button(Window w, Client *c, bool launcher,
         char initial[] = {
             (char)toupper((unsigned char)(*name ? *name : '?')), '\0'
         };
-        XftFont *font = font_get(FONT_LAUNCH_BOLD);
+        GFont *font = gfont_get(FONT_LAUNCH_BOLD);
         if (font) {
-            int tx = ix + inset +
-                     (inner_size - text_width(font, initial)) / 2;
-            int ty = iy + inset +
-                     (inner_size - font->height) / 2 + font->ascent;
-            draw_text(w, font, tx, ty, initial, pal(PAL_BG));
+            int tx = (int)(ix + inset +
+                           (inner_size - gfont_text_width(font, initial)) / 2.0);
+            int ty = (int)(iy + inset + inner_size / 2.0);
+            gdraw_text(w, font, tx, ty, initial, theme_color(PAL_BG));
         }
     }
-
 }
 
 /*
@@ -496,7 +568,7 @@ void taskbar_update(void)
             if (c->ws != ws_current || c->dock || c->hidden)
                 continue;
             char id[96];
-            if (launcher_app_id_for_client(c, id, sizeof id) &&
+            if (taskbar_client_app_id(c, id, sizeof id) &&
                     strcmp(id, s_pins[i]) == 0) {
                 pinned_clients[i] = c;
                 break;
@@ -555,7 +627,7 @@ void taskbar_update(void)
     gdraw_resize(w, tb_w, tb_h);
     galaxy_cairo_resize(w, tb_w, tb_h);
 
-    gdraw_fill(w, gcolor(0, 0, 0, 0), 0, 0, tb_w, tb_h);
+    gdraw_clear(w);
     if (g_composite && g_have_argb) {
         gdraw_round_rect(w, theme_color_alpha(PAL_PANEL, 0xe0),
                          theme_color_alpha(PAL_FRAME, 0x90),
@@ -583,17 +655,17 @@ void taskbar_update(void)
     for (int i = 0; i < n_clients; i++) {
         int index = i + 1 + n_pins;
         char app_id[96] = "";
-        launcher_app_id_for_client(list[i], app_id, sizeof app_id);
+        taskbar_client_app_id(list[i], app_id, sizeof app_id);
         taskbar_set_button(index, list[i], false,
                            app_id[0] ? app_id : nullptr, false, x, cell);
         x += cell + tb_gap;
     }
     taskbar_update_targets();
     draw_button(w, nullptr, true, s_btn[0].x, s_btn[0].w, tb_h, 0);
-    gdraw_flush(w);
     for (int i = 1; i < s_btn_n; i++)
         draw_button(w, s_btn[i].c, s_btn[i].launcher,
                     s_btn[i].x, s_btn[i].w, tb_h, i);
+    gdraw_flush(w);
 }
 
 /*
@@ -720,7 +792,7 @@ void taskbar_tick(void)
     }
 
     double target = show ? 0.0 : (double)taskbar_height();
-    tb_slide = anim_exp_approach(tb_slide, target, 75.0, elapsed);
+    tb_slide = anim_exp_approach(tb_slide, target, 115.0, elapsed);
     if (fabs(target - tb_slide) < 0.5)
         tb_slide = target;
 
