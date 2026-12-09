@@ -150,8 +150,9 @@ factory values.
   painted into one buffered frame for clean edges. Right-click a running desktop
   application to pin it persistently; right-click a pinned item to remove it.
   Pins are stored in the user's XDG config; running windows prefer their
-  `_NET_WM_ICON`, with the matched desktop-entry icon as fallback. Inactive
-  pins use the desktop-entry icon.
+  pinned items use their desktop-entry icon, while unpinned running windows
+  use `_NET_WM_ICON` with the matched desktop-entry icon as fallback. Window
+  matching uses `StartupWMClass` and WM_CLASS, not the mutable title.
 - **Top panel — three segments, no collisions**: the bar is laid out as
   left (launcher button, workspace pills), center (focused-window title)
   and right (status group) segments, each packed into its own box with a

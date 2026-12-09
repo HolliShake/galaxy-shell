@@ -320,9 +320,9 @@ void taskbar_shutdown(void)
  * and cache it as a premultiplied Cairo image surface.
  *
  * The property is a concatenation of [width, height, ARGB pixels...]
- * icons, typically largest first; the one closest to 32 px (the button
- * icon size) is chosen and converted to Cairo's premultiplied BGRA
- * layout. A missing property leaves the
+ * icons. Prefer the smallest image at least as large as the dock icon,
+ * falling back to the largest available, then convert it to Cairo's
+ * premultiplied BGRA layout. A missing property leaves the
  * letter-tile fallback in place.
  */
 static cairo_surface_t *load_client_icon(Client *c)
@@ -347,14 +347,23 @@ static cairo_surface_t *load_client_icon(Client *c)
     unsigned long *d = (unsigned long *)data;
     unsigned long pos = 0;
     int best_w = 0, best_h = 0, best_off = 0;
+    int target = taskbar_max_icon_size();
+    int best_edge = 0;
+    bool best_large_enough = false;
     while (pos + 2 < nitems) {               /* walk every icon in the list */
         int w = (int)d[pos], h = (int)d[pos + 1];
         if (w <= 0 || h <= 0 || w > 512 || h > 512)
             break;                           /* malformed: stop */
         if (pos + 2 + (unsigned long)(w * h) > nitems)
             break;                           /* truncated: stop */
-        if (!best_w || abs(w - 32) < abs(best_w - 32)) {
+        int edge = w < h ? w : h;
+        bool large_enough = edge >= target;
+        if (!best_w || (large_enough && !best_large_enough) ||
+                (large_enough == best_large_enough &&
+                 (large_enough ? edge < best_edge : edge > best_edge))) {
             best_w = w; best_h = h; best_off = (int)(pos + 2);
+            best_edge = edge;
+            best_large_enough = large_enough;
         }
         pos += 2 + (unsigned long)(w * h);
     }
@@ -516,7 +525,11 @@ static void draw_button(Window w, Client *c, bool launcher,
 
     double inset = fmax(3.0, icon_size / 8.0);
     double inner_size = fmax(1.0, icon_size - 2.0 * inset);
-    cairo_surface_t *image = c ? load_client_icon(c) : nullptr;
+    cairo_surface_t *image = nullptr;
+    if (s_btn[index].pinned)
+        image = s_btn[index].desktop_icon;
+    if (!image && c)
+        image = load_client_icon(c);
     if (!image)
         image = s_btn[index].desktop_icon;
     bool drawn = image != nullptr;

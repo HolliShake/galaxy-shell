@@ -47,6 +47,8 @@ typedef struct App {
     char action_names[MAX_ACTIONS][48];    /* [Desktop Action …] Name=     */
     char action_execs[MAX_ACTIONS][384];  /* … and their Exec=            */
     int  n_actions;
+    cairo_surface_t *icon_image;
+    bool icon_checked;
 } App;
 
 static App  apps[MAX_APPS];  /* the scanned catalog, sorted by name */
@@ -938,16 +940,34 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
         galaxy_cairo_end(&canvas);
     }
 
-    /* the tile content: themed icon when available, glyph otherwise */
-    Picture ipic = None;
-    if (a && a->icon[0])
-        ipic = icon_get(a->icon, icon_size());
-    if (ipic) {
+    /* The tile content: use Cairo's high-quality image filter for
+     * themed icons, and the glyph fallback when no image is available. */
+    if (a && a->icon[0] && !a->icon_checked) {
+        a->icon_image = icon_surface(a->icon, icon_size());
+        a->icon_checked = true;
+    }
+    if (a && a->icon_image) {
         int isz = icon_size();
-        XRenderComposite(dpy, PictOpOver, ipic, None, win_pic(w),
-                         0, 0, 0, 0,
-                         x + 14 + (ts - isz) / 2, ty + (ts - isz) / 2,
-                         (unsigned)isz, (unsigned)isz);
+        int iw = cairo_image_surface_get_width(a->icon_image);
+        int ih = cairo_image_surface_get_height(a->icon_image);
+        if (iw > 0 && ih > 0) {
+            double fit = fmin((double)isz / iw, (double)isz / ih);
+            double dw = iw * fit, dh = ih * fit;
+            double dx = x + 14 + (ts - dw) / 2.0;
+            double dy = ty + (ts - dh) / 2.0;
+            GalaxyCairo canvas;
+            if (galaxy_cairo_begin(&canvas, w)) {
+                cairo_save(canvas.context);
+                cairo_translate(canvas.context, dx, dy);
+                cairo_scale(canvas.context, fit, fit);
+                cairo_set_source_surface(canvas.context, a->icon_image, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(canvas.context),
+                                         CAIRO_FILTER_BEST);
+                cairo_paint(canvas.context);
+                cairo_restore(canvas.context);
+                galaxy_cairo_end(&canvas);
+            }
+        }
     } else {
         char tile[8];                          /* the tile glyph */
         if (kind == RK_CALC) {
@@ -1180,40 +1200,33 @@ bool launcher_app_id_for_client(Client *c, char *id, int id_size)
         return false;
     XClassHint hint = { 0 };
     XGetClassHint(dpy, c->win, &hint);
-    for (int i = 0; i < n_apps; i++) {
-        App *a = &apps[i];
-        const char *candidates[] = {
-            hint.res_class, hint.res_name, c->name
-        };
-        bool matched = false;
-        for (int j = 0; j < 3; j++) {
-            if (!candidates[j])
-                continue;
-            if (!*candidates[j])
-                continue;
-            if (a->startup_class[0] &&
-                    strcasecmp(candidates[j], a->startup_class) == 0) {
-                matched = true;
-                break;
-            }
+    const char *classes[] = { hint.res_class, hint.res_name };
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < n_apps; i++) {
+            App *a = &apps[i];
             char base[96];
             snprintf(base, sizeof base, "%s", a->id);
             char *dot = strrchr(base, '.');
             if (dot)
                 *dot = '\0';
-            if (strcasecmp(candidates[j], base) == 0 ||
-                    strcasecmp(candidates[j], a->name) == 0) {
-                matched = true;
-                break;
+            for (int j = 0; j < 2; j++) {
+                const char *candidate = classes[j];
+                if (!candidate || !*candidate)
+                    continue;
+                bool matched = pass == 0
+                    ? a->startup_class[0] &&
+                      strcasecmp(candidate, a->startup_class) == 0
+                    : strcasecmp(candidate, base) == 0 ||
+                      strcasecmp(candidate, a->name) == 0;
+                if (matched) {
+                    snprintf(id, (size_t)id_size, "%s", a->id);
+                    if (hint.res_name)
+                        XFree(hint.res_name);
+                    if (hint.res_class)
+                        XFree(hint.res_class);
+                    return true;
+                }
             }
-        }
-        if (matched) {
-            snprintf(id, (size_t)id_size, "%s", a->id);
-            if (hint.res_name)
-                XFree(hint.res_name);
-            if (hint.res_class)
-                XFree(hint.res_class);
-            return true;
         }
     }
     if (hint.res_name)
