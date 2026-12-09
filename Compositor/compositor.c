@@ -14,6 +14,7 @@
  * updates appear on the next frame.
  */
 #include "galaxy/galaxy.h"
+#include <cairo/cairo.h>
 #include <dlfcn.h>
 #include <X11/extensions/Xrandr.h>
 
@@ -783,6 +784,75 @@ void compositor_track_configure(Window w, int x, int y, int width, int height)
     t->x = x;
     t->y = y;
     compositor_track_geometry(w, width, height);
+}
+
+cairo_surface_t *compositor_window_preview(Window frame, int max_width,
+                                           int max_height)
+{
+    Top *t = top_find(frame);
+    if (!g_composite || !t || !t->pic || t->wd < 1 || t->ht < 1 ||
+            max_width < 1 || max_height < 1)
+        return nullptr;
+
+    double scale = fmin((double)max_width / t->wd,
+                        (double)max_height / t->ht);
+    int width = (int)lround(t->wd * scale);
+    int height = (int)lround(t->ht * scale);
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
+
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)width, (unsigned)height, 32);
+    XRenderPictFormat *format =
+        XRenderFindStandardFormat(dpy, PictStandardARGB32);
+    Picture picture = pm && format
+        ? XRenderCreatePicture(dpy, pm, format, 0, nullptr) : None;
+    if (!picture) {
+        if (pm)
+            XFreePixmap(dpy, pm);
+        return nullptr;
+    }
+
+    XTransform transform = {{
+        { XDoubleToFixed((double)t->wd / width), 0, 0 },
+        { 0, XDoubleToFixed((double)t->ht / height), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XRenderSetPictureFilter(dpy, t->pic, FilterBest, nullptr, 0);
+    XRenderSetPictureTransform(dpy, t->pic, &transform);
+    XRenderComposite(dpy, PictOpSrc, t->pic, None, picture,
+                     0, 0, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
+    XTransform identity = {{
+        { XDoubleToFixed(1), 0, 0 },
+        { 0, XDoubleToFixed(1), 0 },
+        { 0, 0, XDoubleToFixed(1) },
+    }};
+    XRenderSetPictureTransform(dpy, t->pic, &identity);
+    XRenderSetPictureFilter(dpy, t->pic, FilterNearest, nullptr, 0);
+
+    XImage *image = XGetImage(dpy, pm, 0, 0, (unsigned)width,
+                              (unsigned)height, AllPlanes, ZPixmap);
+    cairo_surface_t *surface = nullptr;
+    if (image) {
+        surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+        if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+            unsigned char *pixels = cairo_image_surface_get_data(surface);
+            int stride = cairo_image_surface_get_stride(surface);
+            for (int y = 0; y < height; y++) {
+                uint32_t *row = (uint32_t *)(pixels + (size_t)y * stride);
+                for (int x = 0; x < width; x++)
+                    row[x] = (uint32_t)XGetPixel(image, x, y);
+            }
+            cairo_surface_mark_dirty(surface);
+        } else {
+            cairo_surface_destroy(surface);
+            surface = nullptr;
+        }
+        XDestroyImage(image);
+    }
+
+    XRenderFreePicture(dpy, picture);
+    XFreePixmap(dpy, pm);
+    return surface;
 }
 
 void compositor_begin_move_snapshot(Window w)

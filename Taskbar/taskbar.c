@@ -1,6 +1,6 @@
 /*
  * taskbar.c — the floating Gruvbox dock (Taskbar/): a centered glass
- * shelf with a launcher button and one icon per current-workspace window.
+ * shelf with a launcher button and one icon per app group.
  *
  * Icons magnify on hover and running windows show a small state dot.
  * Clicking focuses a window or minimizes/restores it with the compositor's
@@ -31,6 +31,13 @@
 #define TB_MAX_CLIENTS 128
 #define TB_MAX_PINS 32
 #define TB_MAX_BUTTONS (TB_MAX_CLIENTS + TB_MAX_PINS + 1)
+#define TB_PREVIEW_MAX 5
+#define TB_PREVIEW_THUMB_W 150
+#define TB_PREVIEW_THUMB_H 84
+#define TB_PREVIEW_GAP 8
+#define TB_PREVIEW_PAD 8
+#define TB_PREVIEW_LABEL_H 20
+#define TB_PREVIEW_BOTTOM_GAP 8
 
 /*
  * btn — the hit rectangles of dock items currently on screen, in dock
@@ -46,20 +53,31 @@ static struct {
     bool    icon_checked;
     cairo_surface_t *desktop_icon;
     double  scale, target_scale;
+    Client *members[TB_MAX_CLIENTS];
+    int     member_count;
 } s_btn[TB_MAX_BUTTONS];
 static int s_btn_n = 0;
 static int s_pointer_x;
 static bool s_pointer_active;
+static int s_hover_index = -1;
+static Window s_hover_frame = None;
 
 static Window tb_win = None;
+static Window tb_preview_win = None;
 static int tb_x, tb_y, tb_home_y, tb_w, tb_h;
+static int tb_preview_x, tb_preview_y, tb_preview_w, tb_preview_h;
 static int tb_gap = TB_GAP;
 static double tb_slide;
 static unsigned long tb_last_tick, tb_force_visible_until;
 static bool tb_hidden;
+static cairo_surface_t *s_preview_images[TB_PREVIEW_MAX];
+static Client *s_preview_clients[TB_PREVIEW_MAX];
+static int s_preview_n;
 static char s_pins[TB_MAX_PINS][96];
 static int s_pin_n;
 static cairo_user_data_key_t s_client_icon_data_key;
+
+static void taskbar_preview_hide(void);
 
 static bool taskbar_pin_path(char *out, int size)
 {
@@ -189,13 +207,42 @@ static void taskbar_update_targets(void)
 
 static bool taskbar_client_app_id(Client *c, char *id, int id_size)
 {
+    if (!c || !id || id_size < 1)
+        return false;
     for (int i = 0; i < s_btn_n; i++) {
         if (s_btn[i].c == c && s_btn[i].app_id[0]) {
             snprintf(id, (size_t)id_size, "%s", s_btn[i].app_id);
             return true;
         }
     }
-    return launcher_app_id_for_client(c, id, id_size);
+    if (launcher_app_id_for_client(c, id, id_size))
+        return true;
+
+    XClassHint hint = {0};
+    if (!XGetClassHint(dpy, c->win, &hint))
+        return false;
+    const char *class_name = hint.res_class && *hint.res_class
+        ? hint.res_class : hint.res_name;
+    bool found = class_name && *class_name;
+    if (found) {
+        int written = snprintf(id, (size_t)id_size, "wmclass:%s", class_name);
+        found = written >= 0 && written < id_size;
+        if (found)
+            for (char *p = id; *p; p++)
+                *p = (char)tolower((unsigned char)*p);
+    }
+    if (hint.res_name)
+        XFree(hint.res_name);
+    if (hint.res_class)
+        XFree(hint.res_class);
+    return found;
+}
+
+static void taskbar_button_add_member(int index, Client *c)
+{
+    if (!c || s_btn[index].member_count >= TB_MAX_CLIENTS)
+        return;
+    s_btn[index].members[s_btn[index].member_count++] = c;
 }
 
 static void taskbar_set_button(int index, Client *c, bool launcher,
@@ -220,6 +267,7 @@ static void taskbar_set_button(int index, Client *c, bool launcher,
     s_btn[index].c = c;
     s_btn[index].launcher = launcher;
     s_btn[index].pinned = pinned;
+    s_btn[index].member_count = 0;
     snprintf(s_btn[index].app_id, sizeof s_btn[index].app_id,
              "%s", app_id ? app_id : "");
     if (!s_btn[index].icon_checked && s_btn[index].app_id[0]) {
@@ -257,6 +305,11 @@ int taskbar_workarea_height(void)
 Window taskbar_window(void)
 {
     return tb_win;
+}
+
+Window taskbar_preview_window(void)
+{
+    return tb_preview_win;
 }
 
 bool taskbar_geometry(int *x, int *y, int *w, int *h)
@@ -308,6 +361,11 @@ void taskbar_init(void)
 
 void taskbar_shutdown(void)
 {
+    taskbar_preview_hide();
+    if (tb_preview_win) {
+        backend_surface_destroy(tb_preview_win);
+        tb_preview_win = None;
+    }
     for (int i = 0; i < TB_MAX_BUTTONS; i++) {
         if (s_btn[i].desktop_icon)
             cairo_surface_destroy(s_btn[i].desktop_icon);
@@ -421,6 +479,151 @@ static void paint_icon_surface(cairo_t *cr, cairo_surface_t *surface,
     cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
     cairo_paint(cr);
     cairo_restore(cr);
+}
+
+static void taskbar_fill_rounded(cairo_t *cr, GalaxyColor color,
+                                 double x, double y, double width,
+                                 double height, double radius);
+
+static void taskbar_preview_clear(void)
+{
+    for (int i = 0; i < TB_PREVIEW_MAX; i++) {
+        if (s_preview_images[i])
+            cairo_surface_destroy(s_preview_images[i]);
+        s_preview_images[i] = nullptr;
+        s_preview_clients[i] = nullptr;
+    }
+    s_preview_n = 0;
+}
+
+static void taskbar_preview_hide(void)
+{
+    if (tb_preview_win)
+        backend_surface_unmap(tb_preview_win);
+    taskbar_preview_clear();
+    tb_preview_w = tb_preview_h = 0;
+}
+
+static void taskbar_preview_paint(void)
+{
+    if (!tb_preview_win || s_preview_n < 1)
+        return;
+    gdraw_clear(tb_preview_win);
+    gdraw_round_rect(tb_preview_win, theme_color_alpha(PAL_PANEL, 0xee),
+                     theme_color_alpha(PAL_FRAME, 0x90),
+                     0, 0, tb_preview_w, tb_preview_h, 12);
+
+    cairo_t *cr = gdraw_context(tb_preview_win);
+    if (!cr)
+        return;
+    GFont *font = gfont_get(FONT_LAUNCH_TINY);
+    for (int i = 0; i < s_preview_n; i++) {
+        double x = TB_PREVIEW_PAD + i * (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
+        taskbar_fill_rounded(cr, theme_color(PAL_BG), x, TB_PREVIEW_PAD,
+                             TB_PREVIEW_THUMB_W, TB_PREVIEW_THUMB_H, 8);
+        if (s_preview_images[i]) {
+            int iw = cairo_image_surface_get_width(s_preview_images[i]);
+            int ih = cairo_image_surface_get_height(s_preview_images[i]);
+            double scale = fmin((double)TB_PREVIEW_THUMB_W / iw,
+                                (double)TB_PREVIEW_THUMB_H / ih);
+            double dw = iw * scale, dh = ih * scale;
+            double dx = x + (TB_PREVIEW_THUMB_W - dw) / 2.0;
+            double dy = TB_PREVIEW_PAD + (TB_PREVIEW_THUMB_H - dh) / 2.0;
+            cairo_save(cr);
+            galaxy_cairo_rounded_path(cr, x, TB_PREVIEW_PAD,
+                                      TB_PREVIEW_THUMB_W, TB_PREVIEW_THUMB_H, 8);
+            cairo_clip(cr);
+            cairo_translate(cr, dx, dy);
+            cairo_scale(cr, scale, scale);
+            cairo_set_source_surface(cr, s_preview_images[i], 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+            cairo_paint(cr);
+            cairo_restore(cr);
+        }
+        gdraw_text_ellipsis(tb_preview_win, font, (int)x,
+                            TB_PREVIEW_PAD + TB_PREVIEW_THUMB_H + 15,
+                            TB_PREVIEW_THUMB_W, s_preview_clients[i]->name,
+                            theme_color(PAL_TEXT));
+    }
+    gdraw_flush(tb_preview_win);
+}
+
+static void taskbar_preview_show(int button)
+{
+    if (button < 1 || button >= s_btn_n ||
+            s_btn[button].member_count < 1) {
+        taskbar_preview_hide();
+        return;
+    }
+
+    int capacity = (sw - 24 - 2 * TB_PREVIEW_PAD + TB_PREVIEW_GAP) /
+                   (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
+    if (capacity > TB_PREVIEW_MAX)
+        capacity = TB_PREVIEW_MAX;
+    if (capacity < 1)
+        capacity = 1;
+    int count = s_btn[button].member_count < capacity
+        ? s_btn[button].member_count : capacity;
+
+    tb_preview_w = 2 * TB_PREVIEW_PAD +
+                   count * TB_PREVIEW_THUMB_W +
+                   (count - 1) * TB_PREVIEW_GAP;
+    tb_preview_h = 2 * TB_PREVIEW_PAD + TB_PREVIEW_THUMB_H +
+                   TB_PREVIEW_LABEL_H;
+    tb_preview_x = tb_x + s_btn[button].x + s_btn[button].w / 2 -
+                   tb_preview_w / 2;
+    if (tb_preview_x < 12)
+        tb_preview_x = 12;
+    if (tb_preview_x + tb_preview_w > sw - 12)
+        tb_preview_x = sw - 12 - tb_preview_w;
+    tb_preview_y = tb_home_y - tb_preview_h - TB_PREVIEW_BOTTOM_GAP;
+    if (tb_preview_y < panel_height() + 4)
+        tb_preview_y = panel_height() + 4;
+
+    bool same = count == s_preview_n;
+    for (int i = 0; same && i < count; i++)
+        same = s_preview_clients[i] == s_btn[button].members[i];
+    if (!same) {
+        taskbar_preview_clear();
+        s_preview_n = count;
+        for (int i = 0; i < count; i++) {
+            s_preview_clients[i] = s_btn[button].members[i];
+            s_preview_images[i] = compositor_window_preview(
+                s_preview_clients[i]->frame, TB_PREVIEW_THUMB_W,
+                TB_PREVIEW_THUMB_H);
+            if (!s_preview_images[i]) {
+                cairo_surface_t *fallback =
+                    load_client_icon(s_preview_clients[i]);
+                if (!fallback)
+                    fallback = s_btn[button].desktop_icon;
+                if (fallback)
+                    s_preview_images[i] = cairo_surface_reference(fallback);
+            }
+        }
+    }
+
+    if (!tb_preview_win) {
+        GalaxySurfaceDesc desc = {
+            .x = tb_preview_x,
+            .y = tb_preview_y,
+            .width = tb_preview_w,
+            .height = tb_preview_h,
+            .events = GEM_EXPOSE | GEM_PRESS | GEM_MOTION | GEM_LEAVE,
+            .glass = true,
+            .unmanaged = true,
+        };
+        tb_preview_win = backend_surface_create(&desc);
+        if (!tb_preview_win) {
+            taskbar_preview_clear();
+            return;
+        }
+    } else {
+        backend_surface_configure(tb_preview_win, tb_preview_x, tb_preview_y,
+                                  tb_preview_w, tb_preview_h);
+    }
+    taskbar_preview_paint();
+    backend_surface_map(tb_preview_win);
+    backend_surface_raise(tb_preview_win);
 }
 
 static void taskbar_fill_rounded(cairo_t *cr, GalaxyColor color,
@@ -560,6 +763,26 @@ static void draw_button(Window w, Client *c, bool launcher,
             gdraw_text(w, font, tx, ty, initial, theme_color(PAL_BG));
         }
     }
+    if (s_btn[index].member_count > 1) {
+        char count[8];
+        if (s_btn[index].member_count > 9)
+            snprintf(count, sizeof count, "9+");
+        else
+            snprintf(count, sizeof count, "%d", s_btn[index].member_count);
+        double badge_w = strlen(count) > 1 ? 20.0 : 15.0;
+        double badge_h = 15.0;
+        double badge_x = ix + icon_size - badge_w + 2.0;
+        double badge_y = iy - 2.0;
+        taskbar_fill_rounded(cr, theme_color(PAL_PRIMARY),
+                             badge_x, badge_y, badge_w, badge_h, badge_h / 2.0);
+        GFont *font = gfont_get(FONT_LAUNCH_TINY);
+        if (font) {
+            int text_w = gfont_text_width(font, count);
+            gdraw_text(w, font, (int)(badge_x + (badge_w - text_w) / 2.0),
+                       (int)(badge_y + 11.0), count,
+                       theme_color(PAL_ON_PRIMARY));
+        }
+    }
 }
 
 /*
@@ -573,8 +796,10 @@ void taskbar_update(void)
     Window w = tb_win;
     int dock_h = taskbar_height() - TB_BOTTOM_GAP;
 
-    Client *pinned_clients[TB_MAX_PINS] = { 0 };
+    Client *pinned_clients[TB_MAX_PINS][TB_MAX_CLIENTS] = {{0}};
+    int pinned_counts[TB_MAX_PINS] = {0};
     Client *list[TB_MAX_CLIENTS];
+    char group_ids[TB_MAX_CLIENTS][96] = {{0}};
     int n_clients = 0, n_pins = 0;
     for (int i = 0; i < s_pin_n; i++) {
         for (Client *c = g_clients; c; c = c->next) {
@@ -583,24 +808,43 @@ void taskbar_update(void)
             char id[96];
             if (taskbar_client_app_id(c, id, sizeof id) &&
                     strcmp(id, s_pins[i]) == 0) {
-                pinned_clients[i] = c;
-                break;
+                if (pinned_counts[i] < TB_MAX_CLIENTS)
+                    pinned_clients[i][pinned_counts[i]++] = c;
             }
         }
         if (launcher_app_info(s_pins[i], nullptr, 0))
             n_pins++;
     }
-    for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next)
-        if (c->ws == ws_current && !c->dock) {
-            bool represented = false;
-            for (int i = 0; i < s_pin_n; i++)
-                if (pinned_clients[i] == c) {
-                    represented = true;
+    for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next) {
+        if (c->ws != ws_current || c->dock || c->hidden)
+            continue;
+        char id[96] = "";
+        bool has_id = taskbar_client_app_id(c, id, sizeof id);
+        bool pinned = false;
+        for (int i = 0; i < s_pin_n; i++)
+            if (has_id && launcher_app_info(s_pins[i], nullptr, 0) &&
+                    strcmp(id, s_pins[i]) == 0) {
+                pinned = true;
+                break;
+            }
+        if (pinned)
+            continue;
+
+        int group = -1;
+        if (has_id) {
+            for (int i = 0; i < n_clients; i++)
+                if (group_ids[i][0] && strcmp(group_ids[i], id) == 0) {
+                    group = i;
                     break;
                 }
-            if (!represented)
-                list[n_clients++] = c;
         }
+        if (group < 0) {
+            group = n_clients++;
+            list[group] = c;
+            if (has_id)
+                snprintf(group_ids[group], sizeof group_ids[group], "%s", id);
+        }
+    }
 
     int item_count = n_clients + n_pins + 1;
     int max_width = sw - 24;
@@ -654,24 +898,60 @@ void taskbar_update(void)
     taskbar_set_button(0, nullptr, true, nullptr, false, x, cell);
     x += cell + tb_gap;
 
+    int index = 1;
     for (int i = 0; i < s_pin_n; i++) {
         if (!launcher_app_info(s_pins[i], nullptr, 0))
             continue;
-        int index = 1;
-        for (int prior = 0; prior < i; prior++)
-            if (launcher_app_info(s_pins[prior], nullptr, 0))
-                index++;
-        taskbar_set_button(index, pinned_clients[i], false,
+        taskbar_set_button(index, pinned_counts[i] ? pinned_clients[i][0] : nullptr,
+                           false,
                            s_pins[i], true, x, cell);
+        for (int member = 0; member < pinned_counts[i]; member++)
+            taskbar_button_add_member(index, pinned_clients[i][member]);
+        index++;
         x += cell + tb_gap;
     }
     for (int i = 0; i < n_clients; i++) {
-        int index = i + 1 + n_pins;
-        char app_id[96] = "";
-        taskbar_client_app_id(list[i], app_id, sizeof app_id);
+        char *app_id = group_ids[i];
         taskbar_set_button(index, list[i], false,
                            app_id[0] ? app_id : nullptr, false, x, cell);
+        if (app_id[0]) {
+            for (Client *c = g_clients; c; c = c->next) {
+                if (c->ws != ws_current || c->hidden || c->dock)
+                    continue;
+                char candidate[96];
+                if (!taskbar_client_app_id(c, candidate, sizeof candidate) ||
+                        strcmp(candidate, app_id) != 0)
+                    continue;
+                bool pinned = false;
+                for (int p = 0; p < s_pin_n; p++)
+                    if (launcher_app_info(s_pins[p], nullptr, 0) &&
+                            strcmp(candidate, s_pins[p]) == 0) {
+                        pinned = true;
+                        break;
+                    }
+                if (!pinned)
+                    taskbar_button_add_member(index, c);
+            }
+        } else {
+            taskbar_button_add_member(index, list[i]);
+        }
+        index++;
         x += cell + tb_gap;
+    }
+    s_hover_index = -1;
+    if (s_hover_frame != None) {
+        for (int i = 1; i < s_btn_n; i++)
+            for (int member = 0; member < s_btn[i].member_count; member++)
+                if (s_btn[i].members[member]->frame == s_hover_frame) {
+                    s_hover_index = i;
+                    break;
+                }
+        if (s_hover_index >= 1)
+            taskbar_preview_show(s_hover_index);
+        else {
+            s_hover_frame = None;
+            taskbar_preview_hide();
+        }
     }
     taskbar_update_targets();
     draw_button(w, nullptr, true, s_btn[0].x, s_btn[0].w, tb_h, 0);
@@ -691,6 +971,23 @@ void taskbar_click(XButtonEvent *ev)
 {
     if (ev->button != Button1 && ev->button != Button3)
         return;
+    if (ev->window == tb_preview_win) {
+        if (ev->button == Button1) {
+            int slot = (ev->x - TB_PREVIEW_PAD) /
+                       (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
+            int within = (ev->x - TB_PREVIEW_PAD) %
+                         (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
+            if (slot >= 0 && slot < s_preview_n &&
+                    within < TB_PREVIEW_THUMB_W) {
+                Client *previewed = s_preview_clients[slot];
+                if (previewed->minimized)
+                    wm_restore(previewed);
+                else
+                    wm_focus(previewed);
+            }
+        }
+        return;
+    }
     int x = ev->x;
     for (int i = 0; i < s_btn_n; i++) {
         if (x >= s_btn[i].x && x < s_btn[i].x + s_btn[i].w) {
@@ -710,6 +1007,21 @@ void taskbar_click(XButtonEvent *ev)
                     return;
                 }
                 taskbar_toggle_pin(id);
+                return;
+            }
+            if (s_btn[i].member_count > 1) {
+                int current = -1;
+                for (int member = 0; member < s_btn[i].member_count; member++)
+                    if (s_btn[i].members[member] == g_focused) {
+                        current = member;
+                        break;
+                    }
+                int next = (current + 1) % s_btn[i].member_count;
+                Client *candidate = s_btn[i].members[next];
+                if (candidate->minimized)
+                    wm_restore(candidate);
+                else
+                    wm_focus(candidate);
                 return;
             }
             Client *c = s_btn[i].c;
@@ -733,9 +1045,28 @@ void taskbar_motion(XMotionEvent *ev)
 {
     if (!ev)
         return;
+    if (ev->window == tb_preview_win)
+        return;
     s_pointer_x = ev->x;
     s_pointer_active = true;
     taskbar_update_targets();
+
+    int hovered = -1;
+    for (int i = 1; i < s_btn_n; i++)
+        if (ev->x >= s_btn[i].x && ev->x < s_btn[i].x + s_btn[i].w) {
+            hovered = i;
+            break;
+        }
+    if (hovered == s_hover_index)
+        return;
+    s_hover_index = hovered;
+    if (hovered > 0 && s_btn[hovered].member_count > 0) {
+        s_hover_frame = s_btn[hovered].members[0]->frame;
+        taskbar_preview_show(hovered);
+    } else {
+        s_hover_frame = None;
+        taskbar_preview_hide();
+    }
 }
 
 void taskbar_tick(void)
@@ -776,6 +1107,22 @@ void taskbar_tick(void)
     bool pointer_on_dock = pointer &&
         px >= tb_x && px < tb_x + tb_w &&
         py >= tb_home_y && py < tb_home_y + tb_h;
+    bool pointer_on_preview = pointer && tb_preview_win &&
+        s_preview_n > 0 && px >= tb_preview_x &&
+        px < tb_preview_x + tb_preview_w && py >= tb_preview_y &&
+        py < tb_preview_y + tb_preview_h;
+    if (pointer_on_preview) {
+        s_pointer_x = px - tb_x;
+        s_pointer_active = true;
+        taskbar_update_targets();
+    } else if (!pointer_on_dock && s_hover_index >= 0) {
+        s_hover_index = -1;
+        s_hover_frame = None;
+        s_pointer_active = false;
+        taskbar_preview_hide();
+        taskbar_update_targets();
+        taskbar_update();
+    }
 
     bool overlaps = false;
     bool animating = false;
@@ -795,7 +1142,7 @@ void taskbar_tick(void)
 
     bool shell_overlay = settings_is_open() || launcher_is_open();
     bool show = (!overlaps && !shell_overlay) || animating ||
-                reveal_edge || pointer_on_dock ||
+                reveal_edge || pointer_on_dock || pointer_on_preview ||
                 now < tb_force_visible_until;
     bool hidden = !show;
     if (hidden != tb_hidden) {
@@ -818,8 +1165,8 @@ void taskbar_tick(void)
 
 void taskbar_leave(void)
 {
-    s_pointer_active = false;
-    taskbar_update_targets();
+    /* taskbar_tick checks whether the pointer entered the preview strip
+     * before dismissing hover state. */
 }
 
 /*
@@ -830,14 +1177,15 @@ void taskbar_leave(void)
 bool taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h)
 {
     for (int i = 0; i < s_btn_n; i++) {
-        if (s_btn[i].c && s_btn[i].c->frame == frame) {
-            *x = tb_x + s_btn[i].x;
-            *w = s_btn[i].w;
-            *y = tb_home_y;
-            *h = tb_h;
-            tb_force_visible_until = now_ms() + 900;
-            return true;
-        }
+        for (int member = 0; member < s_btn[i].member_count; member++)
+            if (s_btn[i].members[member]->frame == frame) {
+                *x = tb_x + s_btn[i].x;
+                *w = s_btn[i].w;
+                *y = tb_home_y;
+                *h = tb_h;
+                tb_force_visible_until = now_ms() + 900;
+                return true;
+            }
     }
     return false;
 }

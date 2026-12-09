@@ -461,6 +461,7 @@ void  taskbar_motion(XMotionEvent *ev);
 void  taskbar_leave(void);
 void  taskbar_tick(void);
 Window taskbar_window(void);    /* dock window (None before init)         */
+Window taskbar_preview_window(void); /* hover preview strip, if created   */
 int   taskbar_height(void);     /* automatic dock extent from icon + padding */
 int   taskbar_corner_radius(void);
 int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
@@ -487,6 +488,8 @@ void compositor_track_unmap(Window w);
 void compositor_track_destroy(Window w);
 void compositor_track_geometry(Window w, int width, int height);
 void compositor_track_configure(Window w, int x, int y, int width, int height);
+cairo_surface_t *compositor_window_preview(Window frame, int max_width,
+                                           int max_height);
 void compositor_begin_move_snapshot(Window w);
 void compositor_end_move_snapshot(Window w);
 void compositor_layout_transition_begin(Window w);
