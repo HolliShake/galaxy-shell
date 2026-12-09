@@ -196,7 +196,8 @@ install: all
 
 # Remove build outputs and test artifacts.
 clean:
-	rm -f $(GALAXY_OBJ) tools/*.o galaxy $(TOOLS)
+	find . -type f -name '*.o' -not -path './.git/*' -delete
+	rm -f galaxy $(TOOLS)
 	rm -rf tests/artifacts
 
 # --- Cairo-only lint for panel surfaces -------------------------------

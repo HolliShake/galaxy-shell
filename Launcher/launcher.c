@@ -18,6 +18,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/draw.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -858,7 +859,7 @@ bool launcher_key(const GalaxyKeyEvent *e)
         launcher_paint();
         return true;
     case GALAXY_KEY_End:
-        sel = n_matches - 1;                 /* jump to the bottom */
+        sel = n_matches ? n_matches - 1 : 0; /* jump to the bottom */
         recompute_matches();
         launcher_paint();
         return true;
@@ -869,7 +870,8 @@ bool launcher_key(const GalaxyKeyEvent *e)
     /* Ctrl+1..3: run the selected app's n-th desktop action */
     if ((e->modifiers & GMOD_CONTROL) && e->unicode >= '1' && e->unicode <= '9') {
         int n = (int)(e->unicode - '1');
-        if (kinds[sel] == RK_APP && matches[sel]) {
+        if (n_matches && sel >= 0 && sel < n_matches &&
+                kinds[sel] == RK_APP && matches[sel]) {
             App *a = matches[sel];
             if (n < a->n_actions) {
                 launch_app(a, n);
@@ -896,6 +898,33 @@ bool launcher_key(const GalaxyKeyEvent *e)
     return true;                            /* swallowed: no WM shortcuts */
 }
 
+static int action_chip_at(App *a, int row_x, int row_y, int row_w,
+                          int pointer_x, int pointer_y)
+{
+    if (!a || !a->n_actions)
+        return -1;
+    XftFont *font = font_get(FONT_LAUNCH_TINY);
+    if (!font)
+        return -1;
+    int chip_y = row_y + (ROW_H - ACTION_CHIP_H) / 2;
+    if (pointer_y < chip_y || pointer_y >= chip_y + ACTION_CHIP_H)
+        return -1;
+
+    int cx = row_x + row_w - 12;
+    int ts = icon_size() + 12;
+    for (int i = a->n_actions - 1; i >= 0; i--) {
+        int chip_w = text_width(font, a->action_names[i]) +
+                     2 * ACTION_CHIP_PAD_X;
+        cx -= chip_w;
+        if (cx < row_x + 14 + ts + 16)
+            break;
+        if (pointer_x >= cx && pointer_x < cx + chip_w)
+            return i;
+        cx -= ACTION_CHIP_GAP;
+    }
+    return -1;
+}
+
 /*
  * launcher_button() — a click landed on the overlay (the overlay
  * window covers the whole screen, so every click while open arrives
@@ -915,10 +944,23 @@ void launcher_button(const GalaxyPointerEvent *ev)
 
     if (x >= X && x <= X + W && y >= Y && y <= Y + bh) {
         /* inside the dialog: which visible row was clicked? */
-        int row = (y - Y - HEAD_H) / ROW_H;
-        if (row >= 0 && row < MAX_VISIBLE && offset + row < n_matches) {
-            sel = offset + row;
-            launch_selection();
+        int row_y = y - Y - HEAD_H;
+        if (row_y >= 0 && row_y < MAX_VISIBLE * ROW_H) {
+            int row = row_y / ROW_H;
+            int index = offset + row;
+            if (index >= 0 && index < n_matches) {
+                if (index == sel && kinds[index] == RK_APP &&
+                        matches[index]) {
+                    int action = action_chip_at(matches[index], X + 12,
+                            Y + HEAD_H + row * ROW_H, W - 24, x, y);
+                    if (action >= 0) {
+                        launch_app(matches[index], action);
+                        return;
+                    }
+                }
+                sel = index;
+                launch_selection();
+            }
         }
         return;
     }
@@ -1191,6 +1233,24 @@ void launcher_init(void)
                                           GEM_EXPOSE | GEM_PRESS,
                                           true, true);
     lwin = backend_surface_create(&desc);
+}
+
+void launcher_shutdown(void)
+{
+    launcher_close();
+    for (int i = 0; i < n_apps; i++) {
+        if (apps[i].icon_image)
+            cairo_surface_destroy(apps[i].icon_image);
+        apps[i].icon_image = nullptr;
+    }
+    if (lwin != None) {
+        galaxy_cairo_forget(lwin);
+        gdraw_forget(lwin);
+        backend_surface_destroy(lwin);
+        lwin = None;
+    }
+    n_apps = 0;
+    n_matches = 0;
 }
 
 static App *app_find_id(const char *id)

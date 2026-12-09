@@ -120,6 +120,15 @@ sleep 1                                   # let the shell claim the WM role
 
 # Exercise the same session-bus notification protocol used by GTK/libnotify.
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    if dbus-send --session --print-reply \
+            --dest=org.galaxyshell.Control \
+            /org/galaxyshell/Control \
+            org.galaxyshell.Control.SwitchWorkspace >/dev/null 2>&1; then
+        fail "IPC arguments:   FAILED (SwitchWorkspace accepted no arguments)"
+    else
+        echo "IPC arguments:   OK (invalid workspace call rejected)"
+    fi
+
     DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-before.ppm"
     NOTIFY_REPLY=$(dbus-send --session --print-reply \
         --dest=org.freedesktop.Notifications \
@@ -166,6 +175,42 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
         "type='signal',interface='org.freedesktop.Notifications'" \
         >"$ART/.notify-monitor.log" 2>&1 &
     NOTIFY_MONPID=$!
+
+    # A no-deadline notification is suppressed in DND but must still
+    # close immediately instead of remaining active forever.
+    gdbus call --session --dest=org.galaxyshell.Control \
+        --object-path /org/galaxyshell/Control \
+        --method org.galaxyshell.Control.SetDnd true >/dev/null
+    DND_REPLY=$(dbus-send --session --print-reply \
+        --dest=org.freedesktop.Notifications \
+        /org/freedesktop/Notifications \
+        org.freedesktop.Notifications.Notify \
+        string:"DND Test" uint32:0 string:'' \
+        string:"Suppressed notification" string:"body" \
+        array:string:'' dict:string:variant:'' int32:-1)
+    DND_ID=$(printf '%s\n' "$DND_REPLY" |
+        sed -n "s/^   uint32 \\([0-9][0-9]*\\)$/\\1/p")
+    sleep 0.2
+    if [ -n "$DND_ID" ] && awk -v id="$DND_ID" '
+        /member=NotificationClosed/ { in_signal=1; have_id=0; next }
+        in_signal && /uint32/ {
+            if (!have_id && $2 == id)
+                have_id=1
+            else if (have_id) {
+                if ($2 == 1)
+                    found=1
+                in_signal=0
+            }
+        }
+        END { exit !found }
+    ' "$ART/.notify-monitor.log"; then
+        echo "DND expiry:       OK (no-deadline notification closed)"
+    else
+        fail "DND expiry:       FAILED (suppressed critical notification stayed active)"
+    fi
+    gdbus call --session --dest=org.galaxyshell.Control \
+        --object-path /org/galaxyshell/Control \
+        --method org.galaxyshell.Control.SetDnd false >/dev/null
 
     # capabilities must advertise exactly what the server implements
     CAPS=$(DISPLAY="$DISPLAY_ID" dbus-send --session --print-reply=literal \

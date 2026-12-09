@@ -594,6 +594,11 @@ void wm_unmanage(Client *c, bool destroyed)
     if (g_focused == c)
         g_focused = nullptr;
     client_unlink(c);
+    if (s_alttab_c == c) {
+        s_alttab_c = nullptr;
+        if (s_alttab_active)
+            osd_alt_tab_clear();
+    }
 
     compositor_warp_cancel(c->frame);          /* a dying genie lands now */
     taskbar_icon_free(c);                     /* its cached icon too */

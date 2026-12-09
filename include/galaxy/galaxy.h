@@ -669,6 +669,7 @@ extern const int g_panel_applet_count;
 /* ------------------------------------------------------------------ */
 
 void launcher_init(void);                    /* scan .desktop files         */
+void launcher_shutdown(void);                /* release overlay + icon cache */
 void launcher_toggle(void);
 bool launcher_is_open(void);
 bool launcher_is_window(GWindow w);

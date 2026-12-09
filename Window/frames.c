@@ -38,6 +38,9 @@ static struct {
     int     ox, oy, ow, oh;     /* geometry at grab start                */
 } drag;
 
+static Client *last_click_client;
+static unsigned last_click_time;
+
 static Cursor cursor_shape(int shape)
 {
     enum {
@@ -748,8 +751,11 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
 void frame_pointer_press(Client *c, XButtonEvent *ev)
 {
     wm_focus(c);
-    if (ev->button != 1 && ev->button != 3)
+    if (ev->button != 1 && ev->button != 3) {
+        last_click_client = nullptr;
+        last_click_time = 0;
         return;                                /* only left/right buttons */
+    }
 
     int x = ev->x, y = ev->y, W = c->w, H = c->h;
     bool left = frame_title_left();
@@ -761,34 +767,43 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
         int cx = left ? GALAXY_TITLE_H / 2 : CONTROL_CLOSE_X;
         int cy = left ? CONTROL_CLOSE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
+            last_click_client = nullptr;
+            last_click_time = 0;
             wm_close(c);
             return;
         }
         cx = left ? GALAXY_TITLE_H / 2 : CONTROL_MINIMIZE_X;
         cy = left ? CONTROL_MINIMIZE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
+            last_click_client = nullptr;
+            last_click_time = 0;
             wm_minimize(c);
             return;
         }
         cx = left ? GALAXY_TITLE_H / 2 : CONTROL_MAXIMIZE_X;
         cy = left ? CONTROL_MAXIMIZE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
+            last_click_client = nullptr;
+            last_click_time = 0;
             wm_set_maximized(c, !c->maximized);
             return;
         }
     }
 
     /* double click on the title bar toggles maximize */
-    static unsigned last_time = 0;            /* of the previous click  */
-    static Client *last_c = nullptr;          /* on the previous client */
     if (on_title && ev->button == 1) {
-        if (ev->time - last_time < 400 && last_c == c && last_time) {
+        if (ev->time - last_click_time < 400 &&
+                last_click_client == c && last_click_time) {
             wm_set_maximized(c, !c->maximized);
-            last_time = 0;                     /* swallow the triple-click too */
+            last_click_time = 0;              /* swallow the triple-click too */
+            last_click_client = nullptr;
             return;
         }
-        last_time = ev->time;                   /* remember this click */
-        last_c = c;
+        last_click_time = ev->time;           /* remember this click */
+        last_click_client = c;
+    } else {
+        last_click_time = 0;
+        last_click_client = nullptr;
     }
 
     if (c->fullscreen || c->maximized)
@@ -925,6 +940,10 @@ void frame_pointer_motion(XMotionEvent *m)
  */
 void frame_cancel_drag(Client *c)
 {
+    if (c && last_click_client == c) {
+        last_click_client = nullptr;
+        last_click_time = 0;
+    }
     if (!drag.c || (c && drag.c != c))
         return;
     if (drag.mode == DRAG_MOVE)

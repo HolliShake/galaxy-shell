@@ -312,6 +312,7 @@ static void shutdown_shell(void)
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
     taskbar_shutdown();
+    launcher_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
     compositor_shutdown();
     wallpaper_shutdown();                    /* free the backdrop */
