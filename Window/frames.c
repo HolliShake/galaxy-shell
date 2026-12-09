@@ -521,39 +521,30 @@ void frame_draw(Client *c)
                                   center_y[2] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
-        if (c->hovered_control == 2) {
-            int side = 6;
-            int x = center_x[2] - side / 2;
-            int y = center_y[2] - side / 2;
-            galaxy_cairo_stroke_rounded(canvas.context,
-                                        rc8(60, 56, 54, 255),
-                                        x, y, side, side, 0, 1);
+        if (c->hovered_control >= 0 && c->hovered_control < 3) {
+            cairo_t *cr = canvas.context;
+            double x = center_x[c->hovered_control];
+            double y = center_y[c->hovered_control];
+            galaxy_cairo_source(cr, rc8(60, 56, 54, 255));
+            cairo_set_line_width(cr, 1.4);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            if (c->hovered_control == 0) {
+                cairo_move_to(cr, x - 2.5, y - 2.5);
+                cairo_line_to(cr, x + 2.5, y + 2.5);
+                cairo_move_to(cr, x + 2.5, y - 2.5);
+                cairo_line_to(cr, x - 2.5, y + 2.5);
+            } else if (c->hovered_control == 1) {
+                cairo_move_to(cr, x - 3, y);
+                cairo_line_to(cr, x + 3, y);
+            } else {
+                cairo_rectangle(cr, x - 3, y - 3, 6, 6);
+            }
+            cairo_stroke(cr);
         }
         galaxy_cairo_end(&canvas);
     }
 
     XftFont *title_font = font_get(FONT_TITLE);
-    if (title_font) {
-        XRenderColor glyph_color = rc8(60, 56, 54, 255);
-        const char *glyphs[] = { "×", "−" };
-        int centers_x[] = { CONTROL_CLOSE_X, CONTROL_MINIMIZE_X,
-                            CONTROL_MAXIMIZE_X };
-        int centers_y[] = { T / 2, T / 2, T / 2 };
-        if (left) {
-            centers_x[0] = centers_x[1] = centers_x[2] = T / 2;
-            for (int i = 0; i < 3; i++)
-                centers_y[i] = CONTROL_CLOSE_X + i * 22;
-        }
-        for (int i = 0; i < 2; i++) {
-            if (c->hovered_control != i)
-                continue;
-            int gx = centers_x[i] - text_width(title_font, glyphs[i]) / 2;
-            int gy = centers_y[i] - title_font->height / 2 +
-                     title_font->ascent;
-            draw_text(f, title_font, gx, gy, glyphs[i], glyph_color);
-        }
-    }
-
     if (left) {
         int icon_size = 16;
         int icon_x = (T - icon_size) / 2;

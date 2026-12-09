@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=GalaxyShell Screenshot
+GenericName=Screenshot
+Comment=Capture the whole screen or the active window
+Exec=galaxy-screenshot
+TryExec=galaxy-screenshot
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=screenshot;screen;capture;
+StartupNotify=false

@@ -13,19 +13,13 @@ WARN      ?= -Wall -Wextra -Wno-unused-parameter
 PREFIX    ?= /usr/local
 DATADIR   ?= $(PREFIX)/share
 
-# xrandr and dbus-1 come from pkg-config when the -dev packages are
-# installed; otherwise the Makefile falls back to the self-contained
-# headers + link symlinks in vendor/ (see vendor/README.md), so the
-# tree builds in containers without root.
-BASE_PKGS  := x11 xrender xft xext cairo-xlib pangocairo
-VENDOR_PKGS:= $(shell for p in xrandr dbus-1; do pkg-config --exists $$p || echo $$p; done)
-ifeq ($(VENDOR_PKGS),)
-INCLUDES  := $(shell pkg-config --cflags x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo)
-LIBS      := $(shell pkg-config --libs x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo) -lfontconfig -lm -ldl
-else
-INCLUDES  := $(shell pkg-config --cflags $(BASE_PKGS)) -Ivendor
-LIBS      := $(shell pkg-config --libs $(BASE_PKGS)) -Lvendor/lib -lXrandr -ldbus-1 -lfontconfig -lm -ldl
-endif
+# These pkg-config modules cover every external development dependency
+# used by the shell and its tools. check-deps validates both their headers
+# and linkable libraries before any object is compiled.
+PKG_CONFIG ?= pkg-config
+PKG_MODULES := x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo fontconfig
+INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
+LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES) \
              -DGALAXY_DATA_DIR='"$(DATADIR)"'
 
@@ -96,14 +90,61 @@ GALAXY_SRC  := main.c \
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
 # Tools: xshot (screenshots), galaxy-test (remote control/test clients),
-# galaxy-settings (standalone opener for the Settings GUI), sni-test (a
+# galaxy-settings (standalone opener for the Settings GUI),
+# galaxy-screenshot (PNG screen/window capture), sni-test (a
 # StatusNotifierItem client for the tray smoke test).
 TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings \
+               tools/galaxy-screenshot \
                tools/sni-test tools/galaxyctl
 TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c \
-               tools/sni-test.c tools/galaxyctl.c
+               tools/galaxy-screenshot.c tools/sni-test.c tools/galaxyctl.c
 
-all: galaxy tools
+all: check-deps galaxy tools
+
+# Fail early with actionable diagnostics instead of partial compiler/linker
+# errors. The compile-and-link probe catches missing headers or libraries even
+# when pkg-config metadata is present but the development files are broken.
+check-deps:
+	@set -eu; \
+	if ! command -v $(firstword $(CC)) >/dev/null 2>&1; then \
+		echo "check-deps: C compiler not found: $(firstword $(CC))" >&2; \
+		exit 1; \
+	fi; \
+	if ! command -v "$(PKG_CONFIG)" >/dev/null 2>&1; then \
+		echo "check-deps: pkg-config is required to verify build dependencies" >&2; \
+		exit 1; \
+	fi; \
+	missing=0; \
+	for module in $(PKG_MODULES); do \
+		if ! "$(PKG_CONFIG)" --exists "$$module"; then \
+			echo "check-deps: missing pkg-config module: $$module" >&2; \
+			missing=1; \
+		fi; \
+	done; \
+	if [ "$$missing" -ne 0 ]; then \
+		echo "Install the development packages for the missing modules, then retry." >&2; \
+		exit 1; \
+	fi; \
+	tmpdir=$$(mktemp -d "$${TMPDIR:-/tmp}/galaxyshell-deps.XXXXXX"); \
+	trap 'rm -rf "$$tmpdir"' EXIT HUP INT TERM; \
+	printf '%s\n' \
+		'#include <X11/Xlib.h>' \
+		'#include <X11/extensions/Xrandr.h>' \
+		'#include <X11/extensions/shape.h>' \
+		'#include <X11/extensions/Xrender.h>' \
+		'#include <X11/Xft/Xft.h>' \
+		'#include <cairo/cairo-xlib.h>' \
+		'#include <pango/pangocairo.h>' \
+		'#include <dbus/dbus.h>' \
+		'#include <fontconfig/fontconfig.h>' \
+		'int main(void) { int a = 0, b = 0; (void)XRRQueryVersion(0, &a, &b); (void)XShapeQueryExtension(0, &a, &b); (void)XRenderQueryExtension(0, &a, &b); (void)XftInit(0); (void)cairo_xlib_surface_create(0, 0, 0, 1, 1); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); return 0; }' \
+		> "$$tmpdir/check.c"; \
+	if ! $(CC) $(CSTD) $(INCLUDES) "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
+		echo "check-deps: required development headers or linkable libraries are missing." >&2; \
+		echo "Install the development packages listed in README.md, then retry." >&2; \
+		exit 1; \
+	fi
+	@echo "check-deps: required modules, headers, and libraries are available"
 
 # The shell binary — one translation unit list, one link.
 galaxy: $(GALAXY_OBJ)
@@ -120,6 +161,9 @@ tools/galaxy-test: tools/galaxy-test.o
 tools/galaxy-settings: tools/galaxy-settings.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxy-settings.o $(LIBS)
 
+tools/galaxy-screenshot: tools/galaxy-screenshot.o
+	$(CC) $(CFLAGS) -o $@ tools/galaxy-screenshot.o $(LIBS)
+
 tools/sni-test: tools/sni-test.o
 	$(CC) $(CFLAGS) -o $@ tools/sni-test.o $(LIBS)
 
@@ -127,7 +171,7 @@ tools/galaxyctl: tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxyctl.o $(LIBS)
 
 # Every object rebuilds when the shared header changes.
-%.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h
+%.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 Settings/settings.o: include/galaxy/components.h include/galaxy/cairo_draw.h
@@ -135,7 +179,7 @@ Settings/settings.o: include/galaxy/components.h include/galaxy/cairo_draw.h
 Components/%.o: Components/%.c Components/components_internal.h \
                  include/galaxy/components.h include/galaxy/galaxy.h \
                  include/galaxy/cairo_draw.h \
-                 include/galaxy/default_config_value.h
+                 include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # --- AddressSanitizer build --------------------------------------------
@@ -172,12 +216,14 @@ install: all
 	install -m 755 tools/xshot $(DESTDIR)$(PREFIX)/bin/xshot
 	install -m 755 tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
 	install -m 755 tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
+	install -m 755 tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
 	install -m 755 tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
 	install -m 755 tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
 	install -d $(DESTDIR)$(DATADIR)/xsessions
 	install -m 644 data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
 	install -d $(DESTDIR)$(DATADIR)/applications
 	install -m 644 data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
+	install -m 644 data/galaxyshell-screenshot.desktop $(DESTDIR)$(DATADIR)/applications/
 	install -d $(DESTDIR)$(CONFDIR)/galaxyshell
 	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
 	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
@@ -211,4 +257,4 @@ check-cairo:
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo
+.PHONY: all clean tools test asan install check-cairo check-deps

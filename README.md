@@ -25,9 +25,9 @@ and the occasional shooting star.
    Common/       theme engine, config loader, easing curves, async system
                  poller, icon themes, utilities, state
    include/galaxy/  shared internal header (the module contract)
-   tools/        xshot (screenshots), galaxy-test (test clients + remote
-                 control), galaxy-settings (Settings GUI opener)
-   data/         freedesktop.org .desktop entries (X session, Settings)
+   tools/        xshot (test screenshots), galaxy-screenshot (PNG capture),
+                 galaxy-test (test clients + remote control), galaxy-settings
+   data/         freedesktop.org .desktop entries (X session, Settings, Screenshot)
    tests/        smoke.sh — full Xvfb run with screenshot verification
 ```
 
@@ -38,16 +38,18 @@ verified; it is the checklist to consult before changing anything.
 
 ## Build
 
-Requires X11 dev headers plus Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib,
-PangoCairo development headers and pkg-config. Cairo draws the reusable controls and
-procedural internal icons; other shell surfaces remain on XRender.
+Requires a C23-capable compiler, pkg-config, and development modules for
+X11, Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
+`make check-deps` verifies the modules, headers and linkable libraries before
+compilation. Cairo draws the reusable controls and procedural internal icons;
+other shell surfaces remain on XRender.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 `pactl` or `amixer` only when one exists).
 
 ```sh
-make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
+make            # builds galaxy and its utilities, including galaxy-screenshot
 ./galaxy        # run (set DISPLAY first)
 make install    # optional: /usr/local layout with session, cursor and GTK themes
 ```
@@ -274,6 +276,11 @@ undefined -fno-omit-frame-pointer` and reruns the same suite underneath;
 the current tree reports **no leaks and no undefined behavior**.
 
 `tools/xshot` dumps the root window to a PPM for quick manual checks.
+`GalaxyShell Screenshot` is available in the app launcher after installation.
+It captures the whole screen or active window and saves PNGs under
+`$XDG_PICTURES_DIR` (or the configured XDG Pictures directory, falling back
+to `~/Pictures`); it creates the directory when needed and adds a numeric
+suffix rather than overwriting a screenshot from the same day.
 
 ## Known limitations
 
