@@ -57,8 +57,12 @@ Gruvbox cursor themes. The `galaxy-session` entry selects the bundled
 **Gruvbox-Orange-Dark** GTK theme, **Gruvbox-Dark** icons, and
 **Gruvbox-Charcoal** cursor for the current user, using the active
 `xfconf-query` or `gsettings` service when available and GTK settings files
-as a fallback. Applications launched by GalaxyShell inherit its GTK and
-cursor theme environment. At session startup, GalaxyShell also links its
+as a fallback. It also sets the X11 and Galaxy desktop-session environment
+and fills missing account, PATH, and XDG directory defaults before importing
+the environment into D-Bus/systemd activation. Session-launched applications
+therefore inherit a usable user environment and the same display and desktop
+identifiers. Applications launched by GalaxyShell inherit its GTK and cursor
+theme environment. At session startup, GalaxyShell also links its
 GTK4 CSS/assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
 `~/.config/gtk-4.0`) for libadwaita apps. Initialize both bundled submodules
 with `git submodule update --init`.

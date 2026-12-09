@@ -9,18 +9,53 @@ warn() {
     printf 'galaxy-session: %s\n' "$*" >&2
 }
 
-if [[ -z "${HOME:-}" ]]; then
-    home=$(getent passwd "$(id -u)" 2>/dev/null | awk -F: 'NR == 1 { print $6 }')
-    if [[ -z "$home" || "$home" != /* ]]; then
-        warn "cannot determine the current user's home directory"
-        exit 1
-    fi
-    export HOME="$home"
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+
+uid=$(id -u)
+passwd_entry=$(getent passwd "$uid" 2>/dev/null) || {
+    warn "cannot look up the current user"
+    exit 1
+}
+IFS=: read -r username _ _ _ _ passwd_home passwd_shell <<<"$passwd_entry"
+if [[ -z "$username" || "$passwd_home" != /* ]]; then
+    warn "cannot determine the current user's account and home directory"
+    exit 1
 fi
+
+if [[ "${HOME:-}" != /* ]]; then
+    export HOME="$passwd_home"
+fi
+export USER="${USER:-$username}"
+export LOGNAME="${LOGNAME:-$username}"
+if [[ "${SHELL:-}" != /* ]]; then
+    export SHELL="${passwd_shell:-/bin/sh}"
+fi
+[[ "${XDG_CONFIG_HOME:-}" == /* ]] || export XDG_CONFIG_HOME="$HOME/.config"
+[[ "${XDG_DATA_HOME:-}" == /* ]] || export XDG_DATA_HOME="$HOME/.local/share"
+[[ "${XDG_CACHE_HOME:-}" == /* ]] || export XDG_CACHE_HOME="$HOME/.cache"
 
 export GALAXY_SESSION=1
 export GTK_THEME="$gtk_theme"
 export XCURSOR_THEME="$cursor_theme"
+export XDG_CURRENT_DESKTOP="Galaxy:GNOME"
+export XDG_SESSION_DESKTOP="galaxyshell"
+export DESKTOP_SESSION="galaxyshell"
+export XDG_SESSION_TYPE="x11"
+
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    if ! dbus-update-activation-environment --systemd --all; then
+        warn "could not import the session environment into D-Bus/systemd"
+    fi
+elif command -v systemctl >/dev/null 2>&1; then
+    if ! systemctl --user import-environment \
+            DISPLAY XAUTHORITY GALAXY_SESSION GTK_THEME XCURSOR_THEME \
+            XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
+            XDG_SESSION_TYPE; then
+        warn "could not import the session environment into systemd"
+    fi
+else
+    warn "no D-Bus/systemd environment importer is available"
+fi
 
 set_xfconf_theme() {
     command -v xfconf-query >/dev/null 2>&1 || return 127
@@ -63,10 +98,7 @@ case "$desktop" in
         ;;
 esac
 
-config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-if [[ "$config_home" != /* ]]; then
-    config_home="$HOME/.config"
-fi
+config_home="$XDG_CONFIG_HOME"
 
 update_gtk_settings() {
     local file="$1"

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -eu
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/dbus-update-activation-environment" <<'MOCK_DBUS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$GALAXY_TEST_ACTIVATION_ARGS"
+printf '%s\n' \
+    "$GALAXY_SESSION" "$GTK_THEME" "$XCURSOR_THEME" \
+    "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
+    "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" "$DISPLAY" \
+    "$HOME" "$USER" "$LOGNAME" "$SHELL" "$PATH" \
+    "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" \
+    >"$GALAXY_TEST_ACTIVATION_ENV"
+MOCK_DBUS
+cat >"$TMP/bin/xfconf-query" <<'MOCK_XFCONF'
+#!/usr/bin/env bash
+exit 1
+MOCK_XFCONF
+cat >"$TMP/bin/gsettings" <<'MOCK_GSETTINGS'
+#!/usr/bin/env bash
+exit 0
+MOCK_GSETTINGS
+cat >"$TMP/bin/galaxy" <<'MOCK_GALAXY'
+#!/usr/bin/env bash
+printf '%s\n' \
+    "$GALAXY_SESSION" "$GTK_THEME" "$XCURSOR_THEME" \
+    "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
+    "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" \
+    "$HOME" "$USER" "$LOGNAME" "$SHELL" "$PATH" \
+    "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" \
+    >"$GALAXY_TEST_SHELL_ENV"
+MOCK_GALAXY
+chmod +x "$TMP/bin/"*
+
+IFS=: read -r expected_user _ _ _ _ expected_home expected_shell \
+    <<<"$(getent passwd "$(id -u)")"
+test_path="$TMP/bin:/usr/bin:/bin"
+env -i \
+    PATH="$test_path" \
+    DISPLAY=":95" \
+    XDG_CONFIG_HOME="$TMP/config" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$TMP/mock-bus" \
+    GALAXY_TEST_ACTIVATION_ARGS="$TMP/activation-args" \
+    GALAXY_TEST_ACTIVATION_ENV="$TMP/activation-env" \
+    GALAXY_TEST_SHELL_ENV="$TMP/shell-env" \
+    /bin/bash "$ROOT/tools/galaxy-session"
+
+grep -qx -- '--systemd --all' "$TMP/activation-args"
+printf '%s\n' \
+    1 \
+    Gruvbox-Orange-Dark \
+    Gruvbox-Charcoal \
+    Galaxy:GNOME \
+    galaxyshell \
+    galaxyshell \
+    x11 \
+    :95 \
+    "$expected_home" \
+    "$expected_user" \
+    "$expected_user" \
+    "$expected_shell" \
+    "$test_path" \
+    "$TMP/config" \
+    "$expected_home/.local/share" \
+    "$expected_home/.cache" >"$TMP/expected-activation-env"
+diff -u "$TMP/expected-activation-env" "$TMP/activation-env"
+cp "$TMP/shell-env" "$TMP/actual-shell-env"
+{
+    head -n 7 "$TMP/expected-activation-env"
+    tail -n 8 "$TMP/expected-activation-env"
+} >"$TMP/expected-shell-env"
+diff -u "$TMP/expected-shell-env" "$TMP/actual-shell-env"
+
+echo "session environment: OK"

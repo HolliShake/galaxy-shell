@@ -156,6 +156,7 @@ asan:
 # --- End-to-end test ---------------------------------------------------
 # Builds everything, then drives the shell in Xvfb.
 test: galaxy tools
+	bash ./tests/session-environment.sh
 	dbus-run-session -- ./tests/smoke.sh
 
 # --- Install (freedesktop.org layout) -----------------------------------
