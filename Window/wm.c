@@ -957,8 +957,7 @@ void wm_set_fullscreen(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;   /* remember where we were */
         c->save_w = c->w; c->save_h = c->h;
         c->fullscreen = true;
-        frame_set_geometry(c, 0, panel_height(), sw,
-                           sh - panel_height() - taskbar_workarea_height());
+        frame_set_geometry(c, 0, 0, sw, sh);
         XRaiseWindow(dpy, c->frame);          /* above everything */
         wm_restack_panel();
     } else {

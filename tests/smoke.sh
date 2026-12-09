@@ -557,6 +557,20 @@ else
     fail "snap left half:  FAILED (no active window geometry)"
 fi
 
+# --- fullscreen geometry (section 7) ---------------------------------
+# Fullscreen bypasses size hints and fills the entire screen, rather than
+# reserving panel/taskbar work areas and leaving rounded frame edges exposed.
+FULL=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+f \
+    && sleep 0.3 \
+    && DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --active-geometry)
+if [ "$FULL" = "0 0 1280 800" ]; then
+    echo "fullscreen:      OK (frame at ${FULL})"
+else
+    fail "fullscreen:      FAILED (frame at '${FULL}', expected 0 0 1280 800)"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+f
+sleep 0.3
+
 # --- per-window opacity (section 7) ---------------------------------
 # A transset-style 30% _NET_WM_WINDOW_OPACITY on the active client
 # must visibly dim its tile in the next frame.

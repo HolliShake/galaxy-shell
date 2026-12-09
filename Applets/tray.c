@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/prctl.h>
 
 #define TRAY_ICON_SIZE 22
 #define TRAY_ICON_GAP   4
@@ -31,14 +32,19 @@ typedef struct {
     bool mapped;
 } TrayIcon;
 
+typedef struct {
+    pid_t pid;
+    unsigned long long start_time;
+} TrayAppletProcess;
+
 static Window s_traywin;
 static Atom s_selection, s_manager, s_opcode, s_orientation;
 static Atom s_visual, s_xembed, s_xembed_info;
 static TrayIcon s_icons[TRAY_MAX_ICONS];
 static int s_icon_count;
 static bool s_selection_owned;
-static pid_t s_applet_pids[2];
-static size_t s_applet_pid_count;
+static TrayAppletProcess s_applet_processes[2];
+static size_t s_applet_process_count;
 
 /* Screen x of the host window, assigned by the panel layout (the
  * applet's draw hook).  Kept so tray_layout() can re-position after
@@ -169,18 +175,63 @@ static bool executable_in_path(const char *name)
     return found;
 }
 
+static bool tray_process_start_time(pid_t pid, unsigned long long *start_time)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/stat", (long)pid);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+
+    char *line = nullptr;
+    size_t capacity = 0;
+    bool found = false;
+    if (getline(&line, &capacity, f) >= 0) {
+        char *cursor = strrchr(line, ')');
+        if (cursor && cursor[1] == ' ') {
+            cursor += 2;
+            for (int field = 3; field <= 22; field++) {
+                while (*cursor == ' ')
+                    cursor++;
+                char *token = cursor;
+                while (*cursor && *cursor != ' ' && *cursor != '\n')
+                    cursor++;
+                char delimiter = *cursor;
+                *cursor = '\0';
+                if (field == 22) {
+                    errno = 0;
+                    char *end = nullptr;
+                    unsigned long long value = strtoull(token, &end, 10);
+                    found = errno == 0 && end != token && *end == '\0';
+                    if (found)
+                        *start_time = value;
+                }
+                *cursor = delimiter;
+                if (!delimiter)
+                    break;
+            }
+        }
+    }
+    free(line);
+    fclose(f);
+    return found;
+}
+
 static void tray_launch_applet(const char *name, bool use_dbus_session)
 {
+    pid_t parent_pid = getpid();
     pid_t pid = fork();
     if (pid < 0) {
         perror(GALAXY_NAME ": could not start tray applet");
         return;
     }
     if (pid == 0) {
-        if (setpgid(0, 0) < 0) {
-            perror(GALAXY_NAME ": could not create tray applet process group");
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0) {
+            perror(GALAXY_NAME ": could not set tray applet exit signal");
             _exit(126);
         }
+        if (getppid() != parent_pid)
+            _exit(0);
         const char *display = DisplayString(dpy);
         if (!display || setenv("DISPLAY", display, 1) != 0 ||
                 setenv("XDG_SESSION_TYPE", "x11", 1) != 0 ||
@@ -213,8 +264,13 @@ static void tray_launch_applet(const char *name, bool use_dbus_session)
         perror(GALAXY_NAME ": could not execute tray applet");
         _exit(127);
     }
-    if (s_applet_pid_count < sizeof s_applet_pids / sizeof s_applet_pids[0])
-        s_applet_pids[s_applet_pid_count++] = pid;
+    if (s_applet_process_count <
+            sizeof s_applet_processes / sizeof s_applet_processes[0]) {
+        unsigned long long start_time;
+        if (tray_process_start_time(pid, &start_time))
+            s_applet_processes[s_applet_process_count++] =
+                (TrayAppletProcess){ .pid = pid, .start_time = start_time };
+    }
 }
 
 static void tray_start_applet(const char *name, const char *role)
@@ -244,11 +300,17 @@ static void tray_start_applet(const char *name, const char *role)
 
 static void tray_stop_applets(void)
 {
-    for (size_t i = 0; i < s_applet_pid_count; i++) {
-        if (kill(-s_applet_pids[i], SIGTERM) < 0 && errno != ESRCH)
+    for (size_t i = 0; i < s_applet_process_count; i++) {
+        TrayAppletProcess *process = &s_applet_processes[i];
+        unsigned long long start_time;
+        if (!tray_process_start_time(process->pid, &start_time) ||
+                start_time != process->start_time ||
+                getpgid(process->pid) != process->pid)
+            continue;
+        if (kill(-process->pid, SIGTERM) < 0 && errno != ESRCH)
             perror(GALAXY_NAME ": could not stop tray applet");
     }
-    s_applet_pid_count = 0;
+    s_applet_process_count = 0;
 }
 
 static TrayIcon *tray_find_icon(Window w)
@@ -690,8 +752,9 @@ void tray_dispatch(XEvent *e)
 }
 
 /*
- * tray_shutdown() — release the tray selection, return externally-owned
- * icon windows to the root, and stop applets launched by this shell.
+ * tray_shutdown() — release the tray selection and return externally-owned
+ * icon windows to the root. Launched applets receive SIGTERM when this
+ * shell process exits.
  */
 void tray_shutdown(void)
 {
