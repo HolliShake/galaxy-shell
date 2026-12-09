@@ -682,10 +682,12 @@ void panel_click(const GalaxyPointerEvent *ev)
         popover_toggle(r->action == SEG_LEFT ? SEG_LEFT : SEG_RIGHT);
         return;
     }
-    s_last_action = r->action;
-    s_pressed[r->applet] = true;              /* press feedback          */
-    paint_dirty(r->applet, -1);
-    g_panel_applets[r->applet].click();
+    int applet = r->applet;
+    int action = r->action;
+    s_last_action = action;
+    s_pressed[applet] = true;                 /* press feedback          */
+    paint_dirty(applet, -1);
+    g_panel_applets[applet].click();
 }
 
 /*

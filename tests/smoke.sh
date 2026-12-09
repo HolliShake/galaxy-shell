@@ -810,6 +810,31 @@ else
     fail "popover close:   FAILED (strip still open below the bar)"
 fi
 
+# A hidden popover retains its old hit regions until it is repainted.
+# Clicking the pinned session applet must still route to that applet
+# after the panel refreshes its hit-region table.
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel 609 18
+sleep 0.2
+DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/.session-after-popover.ppm"
+if python3 - "$ART/13-popover-closed.ppm" "$ART/.session-after-popover.ppm" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+box = (390, 36, 640, 205)
+pa = a.crop(box).tobytes()
+pb = b.crop(box).tobytes()
+diff = sum(abs(x - y) for x, y in zip(pa, pb)) / len(pa)
+sys.exit(0 if diff > 3.0 else 1)
+PY
+then
+    echo "panel click route: OK (session applet survives hidden popover regions)"
+else
+    fail "panel click route: FAILED (session applet click was misrouted)"
+fi
+DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel 609 18
+rm -f "$ART/.session-after-popover.ppm"
+
 kill "$TEST_PID" 2>/dev/null              # end of the narrow run
 kill "$GALAXY_PID" 2>/dev/null
 wait "$TEST_PID" 2>/dev/null
