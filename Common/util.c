@@ -158,7 +158,6 @@ void spawn(const char *cmd)
                 if (devnull > 2)
                     close(devnull);
             }
-            putenv((char *)"SHELL=/bin/sh");  /* some apps check this */
             execl("/bin/sh", "sh", "-c", cmd, (char *)nullptr);
             _exit(127);                       /* exec failed */
         }
