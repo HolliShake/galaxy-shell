@@ -14,6 +14,7 @@
  * updates appear on the next frame.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/draw.h"
 #include <cairo/cairo.h>
 #include <dlfcn.h>
 #include <X11/extensions/Xrandr.h>
@@ -812,6 +813,16 @@ cairo_surface_t *compositor_window_preview(Window frame, int max_width,
         return nullptr;
     }
 
+    GalaxyColor background = theme_color(PAL_BG);
+    XRenderColor opaque_background = {
+        .red = (unsigned short)lround(background.r * 65535.0),
+        .green = (unsigned short)lround(background.g * 65535.0),
+        .blue = (unsigned short)lround(background.b * 65535.0),
+        .alpha = 0xffff,
+    };
+    XRenderFillRectangle(dpy, PictOpSrc, picture, &opaque_background,
+                         0, 0, (unsigned)width, (unsigned)height);
+
     XTransform transform = {{
         { XDoubleToFixed((double)t->wd / width), 0, 0 },
         { 0, XDoubleToFixed((double)t->ht / height), 0 },
@@ -819,7 +830,7 @@ cairo_surface_t *compositor_window_preview(Window frame, int max_width,
     }};
     XRenderSetPictureFilter(dpy, t->pic, FilterBest, nullptr, 0);
     XRenderSetPictureTransform(dpy, t->pic, &transform);
-    XRenderComposite(dpy, PictOpSrc, t->pic, None, picture,
+    XRenderComposite(dpy, PictOpOver, t->pic, None, picture,
                      0, 0, 0, 0, 0, 0, (unsigned)width, (unsigned)height);
     XTransform identity = {{
         { XDoubleToFixed(1), 0, 0 },
