@@ -1,19 +1,20 @@
 /*
- * session_menu.c — the panel dropdown for sleep, logout and shutdown.
+ * session_menu.c — the panel dropdown for session actions.
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
 #include "../Icons/internal/icons.h"
 
 #define SESSION_MENU_W 228
-#define SESSION_MENU_H 156
+#define SESSION_MENU_H 192
 #define SESSION_STATUS_MARKER "\n__GALAXY_SESSION_STATUS="
 
 typedef enum {
     SESSION_ACTION_NONE,
     SESSION_ACTION_SLEEP,
     SESSION_ACTION_LOGOUT,
-    SESSION_ACTION_SHUTDOWN
+    SESSION_ACTION_SHUTDOWN,
+    SESSION_ACTION_RESTART
 } SessionAction;
 
 static Window s_window;
@@ -26,6 +27,7 @@ static const char *action_label(SessionAction action)
     case SESSION_ACTION_SLEEP: return "Sleep";
     case SESSION_ACTION_LOGOUT: return "Log out";
     case SESSION_ACTION_SHUTDOWN: return "Shut down";
+    case SESSION_ACTION_RESTART: return "Restart";
     default: return "";
     }
 }
@@ -42,6 +44,9 @@ static void draw_action_icon(Window w, SessionAction action, int x, int y,
         break;
     case SESSION_ACTION_SHUTDOWN:
         icon_shutdown_draw(w, x, y, size, color);
+        break;
+    case SESSION_ACTION_RESTART:
+        icon_restart_draw(w, x, y, size, color);
         break;
     default:
         break;
@@ -84,9 +89,9 @@ static void session_menu_paint(void)
                    theme_color(PAL_TEXT));
         const SessionAction actions[] = {
             SESSION_ACTION_SLEEP, SESSION_ACTION_LOGOUT,
-            SESSION_ACTION_SHUTDOWN
+            SESSION_ACTION_SHUTDOWN, SESSION_ACTION_RESTART
         };
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             int y = 37 + i * 36;
             GalaxyColor accent = actions[i] == SESSION_ACTION_SHUTDOWN
                 ? theme_color_alpha(PAL_DANGER, 0x20)
@@ -180,6 +185,8 @@ static void run_action(SessionAction action)
         command = "systemctl suspend";
     } else if (action == SESSION_ACTION_SHUTDOWN) {
         command = "systemctl poweroff";
+    } else if (action == SESSION_ACTION_RESTART) {
+        command = "systemctl reboot";
     } else if (action == SESSION_ACTION_LOGOUT) {
         const char *session_id = getenv("XDG_SESSION_ID");
         if (!session_id || !*session_id) {
@@ -280,10 +287,10 @@ void session_menu_button(const GalaxyPointerEvent *event)
         return;
     }
 
-    if (event->y < 37 || event->y >= 145)
+    if (event->y < 37 || event->y >= 181)
         return;
     int row = (event->y - 37) / 36;
-    if (row < 0 || row > 2)
+    if (row < 0 || row > 3)
         return;
     SessionAction action = (SessionAction)(SESSION_ACTION_SLEEP + row);
     if (action == SESSION_ACTION_SLEEP) {

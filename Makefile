@@ -54,6 +54,7 @@ GALAXY_SRC  := main.c \
              Icons/internal/sleep.icon.c \
              Icons/internal/logout.icon.c \
              Icons/internal/shutdown.icon.c \
+             Icons/internal/restart.icon.c \
              Compositor/compositor.c \
              Compositor/tech_wallpaper.c \
              Compositor/wallpaper.c \

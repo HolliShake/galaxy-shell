@@ -653,6 +653,21 @@ else
     fail "session action:   FAILED (request did not start)"
 fi
 
+# Restart requires confirmation and runs systemctl reboot.
+: >"$FAKE_SYSTEMCTL_STATE"
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+sleep 0.2
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 200
+sleep 0.2
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 130
+sleep 0.5
+if [ -s "$FAKE_SYSTEMCTL_STATE" ] &&
+        grep -q '^reboot$' "$FAKE_SYSTEMCTL_STATE"; then
+    echo "session restart:  OK (confirmed systemctl reboot request)"
+else
+    fail "session restart:  FAILED (request did not start)"
+fi
+
 # --- settings GUI (opened by the standalone galaxy-settings app) -------
 # The .desktop entry runs tools/galaxy-settings, which asks the shell
 # over the _GALAXY_COMMAND root ClientMessage to open the dialog (the
