@@ -206,6 +206,8 @@ int gfont_text_width(GFont *f, const char *utf8)
 {
     if (!f || !f->layout || !utf8 || !*utf8)
         return 0;
+    pango_layout_set_width(f->layout, -1);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
     pango_layout_set_text(f->layout, utf8, -1);
     int w = 0, h = 0;
     pango_layout_get_pixel_size(f->layout, &w, &h);
@@ -220,11 +222,29 @@ int gfont_text_width_markup(GFont *f, const char *markup)
 {
     if (!f || !f->layout || !markup || !*markup)
         return 0;
+    pango_layout_set_width(f->layout, -1);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
     pango_layout_set_markup(f->layout, markup, -1);
     int w = 0, h = 0;
     pango_layout_get_pixel_size(f->layout, &w, &h);
     pango_layout_set_text(f->layout, "", -1);    /* reset for next user */
     return w;
+}
+
+int gfont_text_markup_height(GFont *f, int max_width, const char *markup)
+{
+    if (!f || !f->layout || max_width < 1 || !markup || !*markup)
+        return 0;
+    pango_layout_set_markup(f->layout, markup, -1);
+    pango_layout_set_width(f->layout, max_width * PANGO_SCALE);
+    pango_layout_set_wrap(f->layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
+    int width = 0, height = 0;
+    pango_layout_get_pixel_size(f->layout, &width, &height);
+    pango_layout_set_width(f->layout, -1);
+    pango_layout_set_ellipsize(f->layout, PANGO_ELLIPSIZE_NONE);
+    pango_layout_set_text(f->layout, "", -1);
+    return height;
 }
 
 int gfont_ascent(GFont *f)
@@ -661,6 +681,8 @@ static void text_prepare(Window w, GFont *f, int x, int y, const char *utf8,
     if (max_w > 0) {
         pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_END);
         pango_layout_set_width(pl, max_w * PANGO_SCALE);
+        if (allow_empty)
+            pango_layout_set_wrap(pl, PANGO_WRAP_WORD_CHAR);
     } else {
         pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_NONE);
         pango_layout_set_width(pl, -1);

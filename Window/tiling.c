@@ -55,6 +55,9 @@ void wm_arrange(void)
     if (aw < 60 || ah < 60)              /* too small to bother */
         return;
 
+    for (int i = 0; i < n; i++)
+        compositor_layout_transition_begin(list[i]->frame);
+
     /* the focused window is the master */
     Client *master = nullptr;
     if (g_focused && tileable(g_focused)) {
@@ -74,6 +77,8 @@ void wm_arrange(void)
 
     if (n == 1) {                        /* a single window takes it all */
         frame_set_geometry(master, ax, ay, aw, ah);
+        compositor_layout_transition_end(master->frame, master->x,
+                                         master->y, master->w, master->h);
         return;
     }
 
@@ -93,4 +98,8 @@ void wm_arrange(void)
         frame_set_geometry(list[i], sx, y, swd, each);
         y += each + GALAXY_GAP;
     }
+
+    for (int i = 0; i < n; i++)
+        compositor_layout_transition_end(list[i]->frame, list[i]->x,
+                                         list[i]->y, list[i]->w, list[i]->h);
 }

@@ -51,6 +51,11 @@ typedef struct Top {
     Pixmap   move_pm;       /* stable snapshot while a frame is moved     */
     Picture  move_pic;
     int      move_w, move_h;
+    int      layout_x, layout_y, layout_w, layout_h;
+    int      layout_to_x, layout_to_y, layout_to_w, layout_to_h;
+    double   layout_t0;
+    bool     layout_pending;
+    bool     layout_animating;
     Picture  clip_pic;      /* scene destination with this window's clip  */
     Pixmap   fade_pm;       /* scratch buffer for alpha multiplication    */
     Picture  fade_pic;
@@ -85,6 +90,7 @@ static unsigned long long frame_interval_us = 16667;
 static bool refresh_rate_detected;
 static bool clip_picture_warned;
 static bool rounded_mask_warned;
+static double scene_time;
 
 /*
  * top_find() — look up the Top of window <w>, nullptr if untracked.
@@ -815,6 +821,61 @@ void compositor_end_move_snapshot(Window w)
     t->move_pic = None;
     t->move_pm = None;
     t->move_w = t->move_h = 0;
+    t->layout_pending = false;
+    t->layout_animating = false;
+}
+
+void compositor_layout_transition_begin(Window w)
+{
+    Top *t = top_find(w);
+    if (!t || !anim_on() || t->layout_pending)
+        return;
+
+    if (t->layout_animating) {
+        double duration = fade_seconds();
+        double p = duration > 0.0
+            ? anim_in_out_cubic((scene_time - t->layout_t0) / duration)
+            : 1.0;
+        t->layout_x = (int)lround(t->layout_x +
+                                  (t->layout_to_x - t->layout_x) * p);
+        t->layout_y = (int)lround(t->layout_y +
+                                  (t->layout_to_y - t->layout_y) * p);
+        t->layout_w = (int)lround(t->layout_w +
+                                  (t->layout_to_w - t->layout_w) * p);
+        t->layout_h = (int)lround(t->layout_h +
+                                  (t->layout_to_h - t->layout_h) * p);
+        t->layout_animating = false;
+    } else {
+        compositor_begin_move_snapshot(w);
+        if (!t->move_pic)
+            return;
+        t->layout_x = t->x;
+        t->layout_y = t->y;
+        t->layout_w = t->wd;
+        t->layout_h = t->ht;
+    }
+
+    t->layout_pending = t->move_pic != None;
+}
+
+void compositor_layout_transition_end(Window w, int x, int y,
+                                      int width, int height)
+{
+    Top *t = top_find(w);
+    if (!t || !t->layout_pending)
+        return;
+    t->layout_pending = false;
+    if (t->layout_w == width && t->layout_h == height &&
+            t->layout_x == x && t->layout_y == y) {
+        compositor_end_move_snapshot(w);
+        return;
+    }
+    t->layout_to_x = x;
+    t->layout_to_y = y;
+    t->layout_to_w = width;
+    t->layout_to_h = height;
+    t->layout_t0 = scene_time;
+    t->layout_animating = true;
 }
 
 /*
@@ -1094,13 +1155,21 @@ static void warp_advance(double t)
     }
 }
 
+static double warp_band_eased(const Warp *w, double v)
+{
+    double p = w->t * (0.85 + 0.30 * v);
+    if (p > 1.0)
+        p = 1.0;
+    return p * p * (3.0 - 2.0 * p);
+}
+
 /*
  * warp_draw() — paint one warped frame: WARP_STRIPS horizontal strips
  * of its picture, each with its own width, center and height.
  *
- * The per-band progress gives the bottom a slight lead; every source
- * band is scaled into its destination rectangle so adjacent bands do
- * not leave gaps during the funnel.
+ * The per-band progress gives the bottom a slight lead. Shared,
+ * continuously mapped band boundaries keep independently filtered
+ * strips from leaving horizontal seams during the funnel.
  */
 static void warp_draw(Warp *w, Top *tp)
 {
@@ -1115,21 +1184,26 @@ static void warp_draw(Warp *w, Top *tp)
     }};
     for (int i = 0; i < N; i++) {
         int src_y = i * w->fh / N;
-        int src_h = (i + 1) * w->fh / N - src_y;
+        int src_bottom = (i + 1) * w->fh / N;
+        int src_h = src_bottom - src_y;
         double v = (src_y + src_h * 0.5) / w->fh;
-        double p = w->t * (0.85 + 0.30 * v);
-        if (p > 1.0) p = 1.0;
-        double e = p * p * (3.0 - 2.0 * p);
+        double e = warp_band_eased(w, v);
         double bw = (double)w->fw * (1.0 - e) + 4.0 * e;
         double cx = (w->fx + w->fw / 2.0) * (1.0 - e) + w->tx * e;
-        double source_center_y = src_y + src_h * 0.5;
-        double screen_center_y = w->fy + source_center_y;
-        double cy = screen_center_y * (1.0 - e) + w->ty * e;
-        double bh = fmax(1.0, src_h * (1.0 - e));
         int dest_w = (int)lround(bw);
-        int dest_h = (int)lround(bh);
         if (dest_w < 1) dest_w = 1;
-        if (dest_h < 1) dest_h = 1;
+
+        double top_e = warp_band_eased(w, (double)src_y / w->fh);
+        double bottom_e = warp_band_eased(w, (double)src_bottom / w->fh);
+        double mapped_top = (w->fy + src_y) * (1.0 - top_e) +
+                            w->ty * top_e;
+        double mapped_bottom = (w->fy + src_bottom) * (1.0 - bottom_e) +
+                               w->ty * bottom_e;
+        int dest_y = (int)lround(mapped_top);
+        int dest_bottom = (int)lround(mapped_bottom);
+        int dest_h = dest_bottom - dest_y;
+        if (dest_h < 1)
+            continue;
 
         XTransform scale = identity;
         scale.matrix[0][0] = XDoubleToFixed((double)w->fw / dest_w);
@@ -1138,8 +1212,7 @@ static void warp_draw(Warp *w, Top *tp)
         XRenderSetPictureTransform(dpy, tp->pic, &scale);
         XRenderComposite(dpy, PictOpOver, tp->pic, None, root_pic,
                          0, 0, 0, 0,
-                         (int)lround(cx - dest_w / 2.0),
-                         (int)lround(cy - dest_h / 2.0),
+                         (int)lround(cx - dest_w / 2.0), dest_y,
                          (unsigned)dest_w, (unsigned)dest_h);
         XRenderSetPictureTransform(dpy, tp->pic, &identity);
     }
@@ -1269,6 +1342,26 @@ static void draw_top(Top *t)
     }
     t->no_pic = false;
     int x = t->x, y = t->y, w = t->wd, h = t->ht;
+    if (t->layout_animating) {
+        double duration = fade_seconds();
+        double raw = duration > 0.0
+            ? (scene_time - t->layout_t0) / duration : 1.0;
+        if (raw >= 1.0) {
+            compositor_end_move_snapshot(t->w);
+        } else {
+            double p = anim_in_out_cubic(raw);
+            x = (int)lround(t->layout_x +
+                            (t->layout_to_x - t->layout_x) * p);
+            y = (int)lround(t->layout_y +
+                            (t->layout_to_y - t->layout_y) * p);
+            w = (int)lround(t->layout_w +
+                            (t->layout_to_w - t->layout_w) * p);
+            h = (int)lround(t->layout_h +
+                            (t->layout_to_h - t->layout_h) * p);
+            if (w < 1) w = 1;
+            if (h < 1) h = 1;
+        }
+    }
     XRenderPictFormat *fmt = nullptr;
     if (!t->pic) {
         t->pm = f_name_window_pixmap(dpy, t->w);
@@ -1478,6 +1571,7 @@ void compositor_paint(double t)
 {
     if (!g_composite || !root_pic || !screen_pic)
         return;
+    scene_time = t;
 
     static double previous_paint;
     double elapsed = previous_paint > 0.0

@@ -490,6 +490,9 @@ void compositor_track_geometry(Window w, int width, int height);
 void compositor_track_configure(Window w, int x, int y, int width, int height);
 void compositor_begin_move_snapshot(Window w);
 void compositor_end_move_snapshot(Window w);
+void compositor_layout_transition_begin(Window w);
+void compositor_layout_transition_end(Window w, int x, int y,
+                                      int width, int height);
 cairo_surface_t *tech_wallpaper_render(double t);
 void compositor_set_alpha(Window w, double target, bool animate);
 /* Per-window opacity from _NET_WM_WINDOW_OPACITY (0..1), multiplied

@@ -1189,7 +1189,9 @@ void wm_snap(Client *c, int zone)
                   w = aw - aw / 2; h = ah - ah / 2; break;
     default: return;
     }
+    compositor_layout_transition_begin(c->frame);
     frame_set_geometry(c, x, y, w, h);
+    compositor_layout_transition_end(c->frame, c->x, c->y, c->w, c->h);
     frame_draw(c);
 }
 

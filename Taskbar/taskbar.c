@@ -516,9 +516,9 @@ static void draw_button(Window w, Client *c, bool launcher,
 
     double inset = fmax(3.0, icon_size / 8.0);
     double inner_size = fmax(1.0, icon_size - 2.0 * inset);
-    cairo_surface_t *image = s_btn[index].desktop_icon;
-    if (!image && c)
-        image = load_client_icon(c);
+    cairo_surface_t *image = c ? load_client_icon(c) : nullptr;
+    if (!image)
+        image = s_btn[index].desktop_icon;
     bool drawn = image != nullptr;
     if (drawn)
         paint_icon_surface(cr, image, ix + inset, iy + inset, inner_size);

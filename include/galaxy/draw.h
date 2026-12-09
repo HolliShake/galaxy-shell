@@ -133,6 +133,7 @@ void gdraw_text_ellipsis(Window w, GFont *f, int x, int y, int max_w,
 void gdraw_text_markup(Window w, GFont *f, int x, int y, int max_w,
                       const char *markup, GalaxyColor c);
 int  gfont_text_width_markup(GFont *f, const char *markup);
+int  gfont_text_markup_height(GFont *f, int max_width, const char *markup);
 
 /* Erase the whole buffer to transparent — the first step of every
  * rounded-corner surface (a transparent gdraw_fill paints nothing). */
