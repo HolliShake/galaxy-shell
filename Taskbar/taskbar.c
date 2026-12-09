@@ -582,7 +582,10 @@ void taskbar_update(void)
     }
     for (int i = 0; i < n_clients; i++) {
         int index = i + 1 + n_pins;
-        taskbar_set_button(index, list[i], false, nullptr, false, x, cell);
+        char app_id[96] = "";
+        launcher_app_id_for_client(list[i], app_id, sizeof app_id);
+        taskbar_set_button(index, list[i], false,
+                           app_id[0] ? app_id : nullptr, false, x, cell);
         x += cell + tb_gap;
     }
     taskbar_update_targets();

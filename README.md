@@ -149,7 +149,8 @@ factory values.
   minimize / restore, automatic height. Right-click a running desktop
   application to pin it persistently; right-click a pinned item to remove it.
   Pins are stored in the user's XDG config and running/pinned items prefer the
-  icon declared by their desktop entry, with `_NET_WM_ICON` as fallback.
+  icon declared by their desktop entry, matched through `StartupWMClass` or
+  the window's WM_CLASS, with `_NET_WM_ICON` as fallback.
 - **Top panel — three segments, no collisions**: the bar is laid out as
   left (launcher button, workspace pills), center (focused-window title)
   and right (status group) segments, each packed into its own box with a
