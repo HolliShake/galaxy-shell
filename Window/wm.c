@@ -1168,11 +1168,13 @@ void wm_snap(Client *c, int zone)
         wm_set_maximized(c, false);
     c->floating = true;                       /* a snapped window floats */
 
-    const int ax = GALAXY_GAP;
-    const int ay = panel_height() + GALAXY_GAP;
-    const int aw = sw - 2 * GALAXY_GAP;
+    int outer_gap = cfg_int("tiling.outer_gap",
+                            DEFAULT_CONFIG_TILING_OUTER_GAP, 0, 40);
+    const int ax = outer_gap;
+    const int ay = panel_height() + outer_gap;
+    const int aw = sw - 2 * outer_gap;
     const int ah = sh - panel_height() - taskbar_workarea_height() -
-                   2 * GALAXY_GAP;
+                   2 * outer_gap;
     if (aw < 60 || ah < 60)
         return;
 

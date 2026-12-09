@@ -44,6 +44,12 @@ size = 24
 # size and its padding.
 icon_size = 44
 
+[tiling]
+# Spacing between tiled windows and between tiles and the screen edges,
+# in pixels. Set either value to 0 for no gaps.
+inner_gap = 8
+outer_gap = 8
+
 [wallpaper]
 # Static backdrop: tech (the Gruvbox technical line-art wallpaper),
 # nebula (the full galaxy), gradient (deep-space gradient only), or

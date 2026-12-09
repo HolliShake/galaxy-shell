@@ -78,7 +78,6 @@ typedef struct _cairo_surface cairo_surface_t;
  * through panel_height() (Common/theme.c) — no fixed constant. */
 #define GALAXY_TITLE_H    30        /* frame title-bar height                 */
 #define GALAXY_BORDER     8         /* frame resize hit area / border width     */
-#define GALAXY_GAP        8         /* tiling gap                             */
 #define GALAXY_RESIZE_EDGE 8        /* pointer proximity for resize grabbing  */
 
 /* ------------------------------------------------------------------ */
