@@ -73,6 +73,7 @@ static unsigned long tb_last_tick, tb_force_visible_until;
 static bool tb_hidden;
 static cairo_surface_t *s_preview_images[TB_MAX_CLIENTS];
 static Client *s_preview_clients[TB_MAX_CLIENTS];
+static bool s_preview_retry[TB_MAX_CLIENTS];
 static int s_preview_n;
 static int s_preview_offset;
 static char s_pins[TB_MAX_PINS][96];
@@ -494,6 +495,7 @@ static void taskbar_preview_clear(void)
             cairo_surface_destroy(s_preview_images[i]);
         s_preview_images[i] = nullptr;
         s_preview_clients[i] = nullptr;
+        s_preview_retry[i] = false;
     }
     s_preview_n = 0;
     s_preview_offset = 0;
@@ -598,12 +600,28 @@ static void taskbar_preview_show(int button)
                 s_preview_clients[i]->frame, TB_PREVIEW_THUMB_W,
                 TB_PREVIEW_THUMB_H);
             if (!s_preview_images[i]) {
+                s_preview_retry[i] = true;
                 cairo_surface_t *fallback =
                     load_client_icon(s_preview_clients[i]);
                 if (!fallback)
                     fallback = s_btn[button].desktop_icon;
-                if (fallback)
+                if (fallback) {
                     s_preview_images[i] = cairo_surface_reference(fallback);
+                }
+            }
+        }
+    } else {
+        for (int i = 0; i < count; i++) {
+            if (!s_preview_retry[i])
+                continue;
+            cairo_surface_t *preview = compositor_window_preview(
+                s_preview_clients[i]->frame, TB_PREVIEW_THUMB_W,
+                TB_PREVIEW_THUMB_H);
+            if (preview) {
+                if (s_preview_images[i])
+                    cairo_surface_destroy(s_preview_images[i]);
+                s_preview_images[i] = preview;
+                s_preview_retry[i] = false;
             }
         }
     }
@@ -649,6 +667,8 @@ static void taskbar_preview_show(int button)
     } else {
         backend_surface_configure(tb_preview_win, tb_preview_x, tb_preview_y,
                                   tb_preview_w, tb_preview_h);
+        gdraw_resize(tb_preview_win, tb_preview_w, tb_preview_h);
+        galaxy_cairo_resize(tb_preview_win, tb_preview_w, tb_preview_h);
     }
     taskbar_preview_paint();
     backend_surface_map(tb_preview_win);
