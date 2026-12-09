@@ -113,9 +113,8 @@ factory values.
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
 | `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
 
-The single top panel stays above managed application windows. Windows may
-extend underneath it; the panel overlays the window area rather than reserving
-space in the tiling or maximize geometry.
+The single top panel stays above managed application windows. The usable
+window area starts below the panel, so windows cannot overlap it.
 
 ## Features
 

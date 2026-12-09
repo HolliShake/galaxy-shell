@@ -508,8 +508,8 @@ fi
 
 # --- window snapping (section 7) ------------------------------------
 # Super+Left must snap the focused window to the left half of the work
-# area (x=8, y=8, width ~= half; panel overlays the top) — asserted
-# through the active client's frame geometry. Super+shift+left then snaps the
+# area below the panel (x=8, y=panel+8, width ~= half) — asserted through
+# the active client's frame geometry. Super+shift+left then snaps the
 # bottom-left quarter; Super+Alt+Left nudge stays fine-grained.
 GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+left \
     && sleep 0.4 \
@@ -518,7 +518,7 @@ if [ -n "$GEO" ]; then
     SGX=$(echo "$GEO" | cut -d' ' -f1)
     SGY=$(echo "$GEO" | cut -d' ' -f2)
     SGW=$(echo "$GEO" | cut -d' ' -f3)
-    if [ "$SGX" -le 16 ] && [ "$SGY" -le 16 ] &&
+    if [ "$SGX" -le 16 ] && [ "$SGY" -ge 36 ] && [ "$SGY" -le 52 ] &&
        [ "$SGW" -ge 600 ] && [ "$SGW" -le 680 ]; then
         echo "snap left half:  OK (frame at ${GEO})"
     else
@@ -532,11 +532,11 @@ if [ -n "$GEO" ]; then
             --active-geometry)
     QW=$(echo "$QUARTER" | cut -d' ' -f3)
     QH=$(echo "$QUARTER" | cut -d' ' -f4)
-    if [ "$QW" -ge 600 ] && [ "$QW" -le 680 ] && [ "$QH" -ge 380 ] \
-            && [ "$QH" -le 410 ]; then
+    if [ "$QW" -ge 600 ] && [ "$QW" -le 680 ] && [ "$QH" -ge 360 ] \
+            && [ "$QH" -le 390 ]; then
         echo "snap quarter:    OK (${QUARTER})"
     else
-        fail "snap quarter:    FAILED (${QUARTER}, expected ~632x392)"
+        fail "snap quarter:    FAILED (${QUARTER}, expected ~632x374)"
     fi
 
     # The frame's visible lower-right border is itself a real resize hit
@@ -567,8 +567,8 @@ DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.op-after.ppm"
 if python3 - "$ART/.op-before.ppm" "$ART/.op-after.ppm" <<'PY'
 import sys
 from PIL import Image
-before = Image.open(sys.argv[1]).convert("RGB").crop((10, 440, 620, 780))
-after = Image.open(sys.argv[2]).convert("RGB").crop((10, 440, 620, 780))
+before = Image.open(sys.argv[1]).convert("RGB").crop((10, 50, 620, 420))
+after = Image.open(sys.argv[2]).convert("RGB").crop((10, 50, 620, 420))
 darkened = sum(1 for pb, pa in zip(before.getdata(), after.getdata())
                if sum(pa) < sum(pb) - 45)
 raise SystemExit(0 if darkened > 3000 else 1)

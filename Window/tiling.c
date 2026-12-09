@@ -50,11 +50,12 @@ void wm_arrange(void)
     int inner_gap = cfg_int("tiling.inner_gap",
                             DEFAULT_CONFIG_TILING_INNER_GAP, 0, 40);
 
-    /* The panel overlays the work area; only the dock may reserve space. */
+    /* The usable work area starts below the panel. */
     const int ax = outer_gap;
-    const int ay = outer_gap;
+    const int ay = panel_height() + outer_gap;
     const int aw = sw - 2 * outer_gap;
-    const int ah = sh - taskbar_workarea_height() - 2 * outer_gap;
+    const int ah = sh - panel_height() - taskbar_workarea_height() -
+                   2 * outer_gap;
     if (aw < 60 || ah < 60)              /* too small to bother */
         return;
     if (inner_gap >= aw)
