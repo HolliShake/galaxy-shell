@@ -172,6 +172,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Persistent dock pinning; pinned/running items prefer their desktop-entry icon
 - [x] App identity matching through `StartupWMClass`, class hints and desktop id
 - [x] Theme/cursor integration: bundled Gruvbox cursor and GTK dark themes
+- [x] Force GTK theme discovery with `GTK_THEME_PATH` in the session, D-Bus/systemd activation, and GalaxyShell-launched children
 - [x] Activate GTK4/libadwaita theme files in the current user's `gtk-4.0`
 - [ ] File search row and recent files
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering

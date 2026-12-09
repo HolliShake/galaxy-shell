@@ -36,6 +36,17 @@ fi
 
 export GALAXY_SESSION=1
 export GTK_THEME="$gtk_theme"
+gtk_theme_path=""
+IFS=: read -r -a xdg_data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+for data_dir in "${xdg_data_dirs[@]}"; do
+    [[ -n "$data_dir" ]] || continue
+    gtk_theme_path+="${gtk_theme_path:+:}$data_dir/themes"
+done
+gtk_theme_path+="${gtk_theme_path:+:}/usr/local/share/themes:/usr/share/themes:$XDG_DATA_HOME/themes"
+if [[ -n "${GTK_THEME_PATH:-}" ]]; then
+    gtk_theme_path+=":$GTK_THEME_PATH"
+fi
+export GTK_THEME_PATH="$gtk_theme_path"
 export XCURSOR_THEME="$cursor_theme"
 export XDG_CURRENT_DESKTOP="Galaxy:GNOME"
 export XDG_SESSION_DESKTOP="galaxyshell"
@@ -48,7 +59,8 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     fi
 elif command -v systemctl >/dev/null 2>&1; then
     if ! systemctl --user import-environment \
-            DISPLAY XAUTHORITY GALAXY_SESSION GTK_THEME XCURSOR_THEME \
+            DISPLAY XAUTHORITY GALAXY_SESSION GTK_THEME GTK_THEME_PATH \
+            XCURSOR_THEME \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
             XDG_SESSION_TYPE; then
         warn "could not import the session environment into systemd"

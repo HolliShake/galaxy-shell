@@ -64,10 +64,13 @@ as a fallback. It also sets the X11 and Galaxy desktop-session environment
 and fills missing account, PATH, and XDG directory defaults before importing
 the environment into D-Bus/systemd activation. Session-launched applications
 therefore inherit a usable user environment and the same display and desktop
-identifiers. Applications launched by GalaxyShell inherit its GTK and cursor
-theme environment. At startup, GalaxyShell links the GTK4 dark stylesheet
-and optional assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
-`~/.config/gtk-4.0`) and applies the theme's libadwaita override as `gtk.css`.
+identifiers. The session sets `GTK_THEME` and `GTK_THEME_PATH`, and imports
+them into D-Bus/systemd activation so GTK can find the bundled theme. Before
+launching child applications, GalaxyShell prepends its compiled theme
+directory to `GTK_THEME_PATH` and sets the GTK and cursor theme variables.
+At startup it also links the GTK4 dark stylesheet and optional assets into
+the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or `~/.config/gtk-4.0`) and
+applies the theme's libadwaita override as `gtk.css`.
 Initialize both bundled submodules with `git submodule update --init`.
 
 ## Run

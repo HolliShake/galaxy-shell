@@ -11,7 +11,7 @@ cat >"$TMP/bin/dbus-update-activation-environment" <<'MOCK_DBUS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$GALAXY_TEST_ACTIVATION_ARGS"
 printf '%s\n' \
-    "$GALAXY_SESSION" "$GTK_THEME" "$XCURSOR_THEME" \
+    "$GALAXY_SESSION" "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
     "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
     "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" "$DISPLAY" \
     "$HOME" "$USER" "$LOGNAME" "$SHELL" "$PATH" \
@@ -29,7 +29,7 @@ MOCK_GSETTINGS
 cat >"$TMP/bin/galaxy" <<'MOCK_GALAXY'
 #!/usr/bin/env bash
 printf '%s\n' \
-    "$GALAXY_SESSION" "$GTK_THEME" "$XCURSOR_THEME" \
+    "$GALAXY_SESSION" "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
     "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
     "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" \
     "$HOME" "$USER" "$LOGNAME" "$SHELL" "$PATH" \
@@ -55,6 +55,7 @@ grep -qx -- '--systemd --all' "$TMP/activation-args"
 printf '%s\n' \
     1 \
     Gruvbox-Orange-Dark \
+    "/usr/local/share/themes:/usr/share/themes:/usr/local/share/themes:/usr/share/themes:$expected_home/.local/share/themes" \
     Gruvbox-Charcoal \
     Galaxy:GNOME \
     galaxyshell \
@@ -72,7 +73,7 @@ printf '%s\n' \
 diff -u "$TMP/expected-activation-env" "$TMP/activation-env"
 cp "$TMP/shell-env" "$TMP/actual-shell-env"
 {
-    head -n 7 "$TMP/expected-activation-env"
+    head -n 8 "$TMP/expected-activation-env"
     tail -n 8 "$TMP/expected-activation-env"
 } >"$TMP/expected-shell-env"
 diff -u "$TMP/expected-shell-env" "$TMP/actual-shell-env"

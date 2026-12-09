@@ -134,6 +134,22 @@ static void x11_cursor_theme_init(void)
      * should inherit the same cursor selection. */
     setenv("XCURSOR_THEME", GALAXY_CURSOR_THEME_NAME, 1);
     setenv("GTK_THEME", GALAXY_GTK_THEME_NAME, 1);
+    char gtk_theme_path[2048];
+    const char *existing_theme_path = getenv("GTK_THEME_PATH");
+    int theme_path_length = snprintf(
+        gtk_theme_path, sizeof gtk_theme_path, "%s/themes%s%s",
+        GALAXY_DATA_DIR,
+        existing_theme_path && *existing_theme_path ? ":" : "",
+        existing_theme_path && *existing_theme_path ? existing_theme_path : "");
+    if (theme_path_length < 0 ||
+        (size_t)theme_path_length >= sizeof gtk_theme_path) {
+        fprintf(stderr, GALAXY_NAME
+                ": GTK theme search path is too long\n");
+    } else if (setenv("GTK_THEME_PATH", gtk_theme_path, 1) != 0) {
+        fprintf(stderr, GALAXY_NAME
+                ": could not set GTK theme search path: %s\n",
+                strerror(errno));
+    }
     char gtk2_rc[1024];
     snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/%s/gtk-2.0/gtkrc",
              GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME);
