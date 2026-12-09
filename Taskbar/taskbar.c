@@ -31,12 +31,13 @@
 #define TB_MAX_CLIENTS 128
 #define TB_MAX_PINS 32
 #define TB_MAX_BUTTONS (TB_MAX_CLIENTS + TB_MAX_PINS + 1)
-#define TB_PREVIEW_MAX 5
+#define TB_PREVIEW_VISIBLE_MAX 5
 #define TB_PREVIEW_THUMB_W 150
 #define TB_PREVIEW_THUMB_H 84
 #define TB_PREVIEW_GAP 8
 #define TB_PREVIEW_PAD 8
 #define TB_PREVIEW_LABEL_H 20
+#define TB_PREVIEW_FOOTER_H 16
 #define TB_PREVIEW_BOTTOM_GAP 8
 
 /*
@@ -70,9 +71,10 @@ static int tb_gap = TB_GAP;
 static double tb_slide;
 static unsigned long tb_last_tick, tb_force_visible_until;
 static bool tb_hidden;
-static cairo_surface_t *s_preview_images[TB_PREVIEW_MAX];
-static Client *s_preview_clients[TB_PREVIEW_MAX];
+static cairo_surface_t *s_preview_images[TB_MAX_CLIENTS];
+static Client *s_preview_clients[TB_MAX_CLIENTS];
 static int s_preview_n;
+static int s_preview_offset;
 static char s_pins[TB_MAX_PINS][96];
 static int s_pin_n;
 static cairo_user_data_key_t s_client_icon_data_key;
@@ -487,13 +489,14 @@ static void taskbar_fill_rounded(cairo_t *cr, GalaxyColor color,
 
 static void taskbar_preview_clear(void)
 {
-    for (int i = 0; i < TB_PREVIEW_MAX; i++) {
+    for (int i = 0; i < TB_MAX_CLIENTS; i++) {
         if (s_preview_images[i])
             cairo_surface_destroy(s_preview_images[i]);
         s_preview_images[i] = nullptr;
         s_preview_clients[i] = nullptr;
     }
     s_preview_n = 0;
+    s_preview_offset = 0;
 }
 
 static void taskbar_preview_hide(void)
@@ -502,6 +505,15 @@ static void taskbar_preview_hide(void)
         backend_surface_unmap(tb_preview_win);
     taskbar_preview_clear();
     tb_preview_w = tb_preview_h = 0;
+}
+
+static int taskbar_preview_capacity(void)
+{
+    int capacity = (sw - 24 - 2 * TB_PREVIEW_PAD + TB_PREVIEW_GAP) /
+                   (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
+    if (capacity > TB_PREVIEW_VISIBLE_MAX)
+        capacity = TB_PREVIEW_VISIBLE_MAX;
+    return capacity < 1 ? 1 : capacity;
 }
 
 static void taskbar_preview_paint(void)
@@ -517,13 +529,18 @@ static void taskbar_preview_paint(void)
     if (!cr)
         return;
     GFont *font = gfont_get(FONT_LAUNCH_TINY);
-    for (int i = 0; i < s_preview_n; i++) {
+    int visible = s_preview_n - s_preview_offset;
+    int capacity = taskbar_preview_capacity();
+    if (visible > capacity)
+        visible = capacity;
+    for (int i = 0; i < visible; i++) {
+        int member = s_preview_offset + i;
         double x = TB_PREVIEW_PAD + i * (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
         taskbar_fill_rounded(cr, theme_color(PAL_BG), x, TB_PREVIEW_PAD,
                              TB_PREVIEW_THUMB_W, TB_PREVIEW_THUMB_H, 8);
-        if (s_preview_images[i]) {
-            int iw = cairo_image_surface_get_width(s_preview_images[i]);
-            int ih = cairo_image_surface_get_height(s_preview_images[i]);
+        if (s_preview_images[member]) {
+            int iw = cairo_image_surface_get_width(s_preview_images[member]);
+            int ih = cairo_image_surface_get_height(s_preview_images[member]);
             double scale = fmin((double)TB_PREVIEW_THUMB_W / iw,
                                 (double)TB_PREVIEW_THUMB_H / ih);
             double dw = iw * scale, dh = ih * scale;
@@ -535,16 +552,24 @@ static void taskbar_preview_paint(void)
             cairo_clip(cr);
             cairo_translate(cr, dx, dy);
             cairo_scale(cr, scale, scale);
-            cairo_set_source_surface(cr, s_preview_images[i], 0, 0);
+            cairo_set_source_surface(cr, s_preview_images[member], 0, 0);
             cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
             cairo_paint(cr);
             cairo_restore(cr);
         }
         gdraw_text_ellipsis(tb_preview_win, font, (int)x,
                             TB_PREVIEW_PAD + TB_PREVIEW_THUMB_H + 15,
-                            TB_PREVIEW_THUMB_W, s_preview_clients[i]->name,
+                            TB_PREVIEW_THUMB_W, s_preview_clients[member]->name,
                             theme_color(PAL_TEXT));
     }
+    char status[48];
+    snprintf(status, sizeof status, "Windows %d-%d of %d - scroll",
+             s_preview_offset + 1, s_preview_offset + visible, s_preview_n);
+    gdraw_text_ellipsis(tb_preview_win, font, TB_PREVIEW_PAD,
+                        TB_PREVIEW_PAD + TB_PREVIEW_THUMB_H +
+                            TB_PREVIEW_LABEL_H + 12,
+                        tb_preview_w - 2 * TB_PREVIEW_PAD, status,
+                        theme_color(PAL_TEXT_DIM));
     gdraw_flush(tb_preview_win);
 }
 
@@ -556,29 +581,10 @@ static void taskbar_preview_show(int button)
         return;
     }
 
-    int capacity = (sw - 24 - 2 * TB_PREVIEW_PAD + TB_PREVIEW_GAP) /
-                   (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
-    if (capacity > TB_PREVIEW_MAX)
-        capacity = TB_PREVIEW_MAX;
-    if (capacity < 1)
-        capacity = 1;
-    int count = s_btn[button].member_count < capacity
-        ? s_btn[button].member_count : capacity;
-
-    tb_preview_w = 2 * TB_PREVIEW_PAD +
-                   count * TB_PREVIEW_THUMB_W +
-                   (count - 1) * TB_PREVIEW_GAP;
-    tb_preview_h = 2 * TB_PREVIEW_PAD + TB_PREVIEW_THUMB_H +
-                   TB_PREVIEW_LABEL_H;
-    tb_preview_x = tb_x + s_btn[button].x + s_btn[button].w / 2 -
-                   tb_preview_w / 2;
-    if (tb_preview_x < 12)
-        tb_preview_x = 12;
-    if (tb_preview_x + tb_preview_w > sw - 12)
-        tb_preview_x = sw - 12 - tb_preview_w;
-    tb_preview_y = tb_home_y - tb_preview_h - TB_PREVIEW_BOTTOM_GAP;
-    if (tb_preview_y < panel_height() + 4)
-        tb_preview_y = panel_height() + 4;
+    int capacity = taskbar_preview_capacity();
+    int count = s_btn[button].member_count;
+    if (count > TB_MAX_CLIENTS)
+        count = TB_MAX_CLIENTS;
 
     bool same = count == s_preview_n;
     for (int i = 0; same && i < count; i++)
@@ -601,6 +607,29 @@ static void taskbar_preview_show(int button)
             }
         }
     }
+    int max_offset = count - capacity;
+    if (max_offset < 0)
+        max_offset = 0;
+    if (s_preview_offset > max_offset)
+        s_preview_offset = max_offset;
+    int visible = count - s_preview_offset;
+    if (visible > capacity)
+        visible = capacity;
+
+    tb_preview_w = 2 * TB_PREVIEW_PAD +
+                   visible * TB_PREVIEW_THUMB_W +
+                   (visible - 1) * TB_PREVIEW_GAP;
+    tb_preview_h = 2 * TB_PREVIEW_PAD + TB_PREVIEW_THUMB_H +
+                   TB_PREVIEW_LABEL_H + TB_PREVIEW_FOOTER_H;
+    tb_preview_x = tb_x + s_btn[button].x + s_btn[button].w / 2 -
+                   tb_preview_w / 2;
+    if (tb_preview_x < 12)
+        tb_preview_x = 12;
+    if (tb_preview_x + tb_preview_w > sw - 12)
+        tb_preview_x = sw - 12 - tb_preview_w;
+    tb_preview_y = tb_home_y - tb_preview_h - TB_PREVIEW_BOTTOM_GAP;
+    if (tb_preview_y < panel_height() + 4)
+        tb_preview_y = panel_height() + 4;
 
     if (!tb_preview_win) {
         GalaxySurfaceDesc desc = {
@@ -969,17 +998,37 @@ void taskbar_update(void)
  */
 void taskbar_click(XButtonEvent *ev)
 {
-    if (ev->button != Button1 && ev->button != Button3)
-        return;
     if (ev->window == tb_preview_win) {
+        if (ev->button == Button4 || ev->button == Button5) {
+            if (s_hover_index > 0) {
+                int step = ev->button == Button4 ? -1 : 1;
+                int max_offset = s_preview_n - taskbar_preview_capacity();
+                if (max_offset < 0)
+                    max_offset = 0;
+                s_preview_offset += step;
+                if (s_preview_offset < 0)
+                    s_preview_offset = 0;
+                if (s_preview_offset > max_offset)
+                    s_preview_offset = max_offset;
+                taskbar_preview_show(s_hover_index);
+            }
+            return;
+        }
+        if (ev->button != Button1)
+            return;
         if (ev->button == Button1) {
+            if (ev->x < TB_PREVIEW_PAD)
+                return;
             int slot = (ev->x - TB_PREVIEW_PAD) /
                        (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
             int within = (ev->x - TB_PREVIEW_PAD) %
                          (TB_PREVIEW_THUMB_W + TB_PREVIEW_GAP);
-            if (slot >= 0 && slot < s_preview_n &&
+            int visible = s_preview_n - s_preview_offset;
+            if (visible > TB_PREVIEW_VISIBLE_MAX)
+                visible = TB_PREVIEW_VISIBLE_MAX;
+            if (slot >= 0 && slot < visible &&
                     within < TB_PREVIEW_THUMB_W) {
-                Client *previewed = s_preview_clients[slot];
+                Client *previewed = s_preview_clients[s_preview_offset + slot];
                 if (previewed->minimized)
                     wm_restore(previewed);
                 else
@@ -988,6 +1037,8 @@ void taskbar_click(XButtonEvent *ev)
         }
         return;
     }
+    if (ev->button != Button1 && ev->button != Button3)
+        return;
     int x = ev->x;
     for (int i = 0; i < s_btn_n; i++) {
         if (x >= s_btn[i].x && x < s_btn[i].x + s_btn[i].w) {

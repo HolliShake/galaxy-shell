@@ -422,6 +422,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
 void frame_show(Client *c);                  /* map frame (fade-in)        */
 void frame_hide(Client *c);                  /* unmap frame, ICCCM iconic  */
+void frame_iconify(Client *c);               /* unmap only the frame       */
 void frame_pointer_hover(Client *c, int x, int y);
 void frame_pointer_press(Client *c, XButtonEvent *b);
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root);

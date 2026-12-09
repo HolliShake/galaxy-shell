@@ -68,9 +68,11 @@ identifiers. The session sets `GTK_THEME` and `GTK_THEME_PATH`, and imports
 them into D-Bus/systemd activation so GTK can find the bundled theme. Before
 launching child applications, GalaxyShell prepends its compiled theme
 directory to `GTK_THEME_PATH` and sets the GTK and cursor theme variables.
-At startup it also links the GTK4 dark stylesheet and optional assets into
-the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or `~/.config/gtk-4.0`) and
-applies the theme's libadwaita override as `gtk.css`.
+At startup it links the bundled GTK3 `gtk.css` and `gtk-dark.css` into the
+current user's `$XDG_CONFIG_HOME/gtk-3.0` (or `~/.config/gtk-3.0`). It also
+links the GTK4 dark stylesheet and optional assets into `$XDG_CONFIG_HOME/gtk-4.0`
+and applies the theme's libadwaita override as `gtk.css`. These links keep
+the user GTK configuration synchronized with the installed bundled theme.
 Initialize both bundled submodules with `git submodule update --init`.
 
 ## Run

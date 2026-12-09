@@ -34,6 +34,7 @@ fi
 [[ "${XDG_DATA_HOME:-}" == /* ]] || export XDG_DATA_HOME="$HOME/.local/share"
 [[ "${XDG_CACHE_HOME:-}" == /* ]] || export XDG_CACHE_HOME="$HOME/.cache"
 
+session_desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-${XDG_SESSION_DESKTOP:-}}}"
 export GALAXY_SESSION=1
 export GTK_THEME="$gtk_theme"
 gtk_theme_path=""
@@ -86,8 +87,7 @@ set_gsettings_theme() {
         gsettings set org.gnome.desktop.interface cursor-theme "$cursor_theme"
 }
 
-desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-}}"
-desktop=${desktop,,}
+desktop=${session_desktop,,}
 configured=false
 case "$desktop" in
     *xfce*)

@@ -750,7 +750,7 @@ void wm_focus(Client *c)
 static void wm_minimize_finish(Client *c)
 {
     c->minimized = true;
-    frame_hide(c);                            /* unmap + ICCCM IconicState */
+    frame_iconify(c);                         /* unmap frame, keep child mapped */
     ewmh_set_client_states(c);
 
     Client *next = first_on_ws(ws_current);   /* focus falls to a survivor */

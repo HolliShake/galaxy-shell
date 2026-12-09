@@ -331,6 +331,21 @@ void frame_hide(Client *c)
     icccm_set_state(c, IconicState);     /* IconicState == 3 */
 }
 
+/*
+ * frame_iconify() — minimize without unmapping the client child.
+ *
+ * Keeping the child mapped avoids a stale client UnmapNotify being
+ * mistaken for an application withdrawal if the window is restored
+ * before that event is dispatched.
+ */
+void frame_iconify(Client *c)
+{
+    frame_cancel_drag(c);
+    c->hovered_control = -1;
+    XUnmapWindow(dpy, c->frame);
+    icccm_set_state(c, IconicState);
+}
+
 /* ------------------------------------------------------------------ */
 /* Geometry                                                             */
 /* ------------------------------------------------------------------ */

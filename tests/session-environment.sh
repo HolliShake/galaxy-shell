@@ -20,10 +20,12 @@ printf '%s\n' \
 MOCK_DBUS
 cat >"$TMP/bin/xfconf-query" <<'MOCK_XFCONF'
 #!/usr/bin/env bash
-exit 1
+printf '%s\n' "$*" >>"$GALAXY_TEST_XFCONF_ARGS"
+exit "${GALAXY_TEST_XFCONF_STATUS:-1}"
 MOCK_XFCONF
 cat >"$TMP/bin/gsettings" <<'MOCK_GSETTINGS'
 #!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GALAXY_TEST_GSETTINGS_ARGS"
 exit 0
 MOCK_GSETTINGS
 cat >"$TMP/bin/galaxy" <<'MOCK_GALAXY'
@@ -45,7 +47,11 @@ env -i \
     PATH="$test_path" \
     DISPLAY=":95" \
     XDG_CONFIG_HOME="$TMP/config" \
+    XDG_CURRENT_DESKTOP="XFCE" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$TMP/mock-bus" \
+    GALAXY_TEST_XFCONF_ARGS="$TMP/xfconf-args" \
+    GALAXY_TEST_XFCONF_STATUS=0 \
+    GALAXY_TEST_GSETTINGS_ARGS="$TMP/gsettings-args" \
     GALAXY_TEST_ACTIVATION_ARGS="$TMP/activation-args" \
     GALAXY_TEST_ACTIVATION_ENV="$TMP/activation-env" \
     GALAXY_TEST_SHELL_ENV="$TMP/shell-env" \
@@ -77,6 +83,9 @@ cp "$TMP/shell-env" "$TMP/actual-shell-env"
     tail -n 8 "$TMP/expected-activation-env"
 } >"$TMP/expected-shell-env"
 diff -u "$TMP/expected-shell-env" "$TMP/actual-shell-env"
+grep -qx -- '-c xsettings -p /Net/ThemeName --create -t string -s Gruvbox-Orange-Dark' \
+    "$TMP/xfconf-args"
+test ! -s "$TMP/gsettings-args"
 
 for gtk_version in gtk-3.0 gtk-4.0; do
     settings="$TMP/config/$gtk_version/settings.ini"
