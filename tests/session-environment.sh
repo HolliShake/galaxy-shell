@@ -77,4 +77,10 @@ cp "$TMP/shell-env" "$TMP/actual-shell-env"
 } >"$TMP/expected-shell-env"
 diff -u "$TMP/expected-shell-env" "$TMP/actual-shell-env"
 
+for gtk_version in gtk-3.0 gtk-4.0; do
+    settings="$TMP/config/$gtk_version/settings.ini"
+    grep -qx 'gtk-theme-name=Gruvbox-Orange-Dark' "$settings"
+    grep -qx 'gtk-application-prefer-dark-theme=true' "$settings"
+done
+
 echo "session environment: OK"

@@ -39,6 +39,9 @@
 #define GALAXY_DATA_DIR "/usr/local/share"
 #endif
 
+#define GALAXY_GTK_THEME_NAME "Gruvbox-Orange-Dark"
+#define GALAXY_CURSOR_THEME_NAME "Gruvbox-Charcoal"
+
 /* ------------------------------------------------------------------ */
 /* Connection                                                          */
 /* ------------------------------------------------------------------ */
@@ -94,28 +97,46 @@ static void x11_gtk4_theme_init(void)
     if (mkdir(gtk4, 0755) != 0 && errno != EEXIST)
         return;
 
-    const char *files[] = { "assets", "gtk.css", "gtk-dark.css" };
+    const char *files[] = { "gtk-dark.css", "assets" };
     char source[1200], destination[1300];
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        snprintf(source, sizeof source, "%s/themes/Gruvbox-Orange-Dark/"
-                 "gtk-4.0/%s", GALAXY_DATA_DIR, files[i]);
+        snprintf(source, sizeof source, "%s/themes/%s/gtk-4.0/%s",
+                 GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME, files[i]);
         struct stat st;
-        if (lstat(source, &st) != 0)
-            return;                    /* theme was not installed */
+        if (lstat(source, &st) != 0) {
+            if (errno != ENOENT)
+                fprintf(stderr, GALAXY_NAME
+                        ": could not inspect GTK4 theme file %s: %s\n",
+                        source, strerror(errno));
+            continue;                  /* assets are optional */
+        }
         snprintf(destination, sizeof destination, "%s/%s", gtk4, files[i]);
         gtk4_link(destination, source);
     }
+
+    snprintf(source, sizeof source, "%s/themes/%s/gtk-4.0/"
+             "adwaita-gtk4-override.css", GALAXY_DATA_DIR,
+             GALAXY_GTK_THEME_NAME);
+    struct stat st;
+    if (lstat(source, &st) != 0) {
+        fprintf(stderr, GALAXY_NAME
+                ": libadwaita GTK4 override is unavailable at %s: %s\n",
+                source, strerror(errno));
+        return;
+    }
+    snprintf(destination, sizeof destination, "%s/gtk.css", gtk4);
+    gtk4_link(destination, source);
 }
 
 static void x11_cursor_theme_init(void)
 {
     /* GalaxyShell owns the session, so applications launched from it
      * should inherit the same cursor selection. */
-    setenv("XCURSOR_THEME", "Gruvbox-Charcoal", 1);
-    setenv("GTK_THEME", "Gruvbox-Orange-Dark", 1);
+    setenv("XCURSOR_THEME", GALAXY_CURSOR_THEME_NAME, 1);
+    setenv("GTK_THEME", GALAXY_GTK_THEME_NAME, 1);
     char gtk2_rc[1024];
-    snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/"
-             "Gruvbox-Orange-Dark/gtk-2.0/gtkrc", GALAXY_DATA_DIR);
+    snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/%s/gtk-2.0/gtkrc",
+             GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME);
     setenv("GTK2_RC_FILES", gtk2_rc, 1);
     x11_gtk4_theme_init();
     if (!getenv("XCURSOR_PATH")) {

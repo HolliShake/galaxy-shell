@@ -32,6 +32,9 @@
 
 /* Up to this many desktop-entry actions (Actions=) render on a row. */
 #define MAX_ACTIONS 3
+#define ACTION_CHIP_H 24
+#define ACTION_CHIP_PAD_X 10
+#define ACTION_CHIP_GAP 6
 
 /*
  * App — one parsed .desktop entry (only the fields the launcher uses).
@@ -130,12 +133,15 @@ static void parse_desktop_file(const char *path)
             if (!in_main && strncmp(line, "[Desktop Entry]", 15) == 0) {
                 in_main = true;               /* the group we want */
             } else if (in_main &&
-                       strncmp(line, "[Desktop Action ", 16) == 0 &&
-                       n_action_ids < MAX_ACTIONS) {
-                /* remember the group id; map it to a slot below */
-                sscanf(line + 16, "%95[^]]", action_ids[n_action_ids]);
-                n_action_ids++;
-                action_slot = n_action_ids - 1;
+                       strncmp(line, "[Desktop Action ", 16) == 0) {
+                char group_id[96];
+                action_slot = -1;
+                if (sscanf(line + 16, "%95[^]]", group_id) == 1)
+                    for (int i = 0; i < n_action_ids; i++)
+                        if (strcmp(action_ids[i], group_id) == 0) {
+                            action_slot = i;
+                            break;
+                        }
             } else if (in_main) {
                 action_slot = -1;             /* unrelated section */
                 if (line[0] != '[')
@@ -187,7 +193,13 @@ static void parse_desktop_file(const char *path)
                 for (char *tok = strtok_r(ids, ",;", &save);
                         tok && n_action_ids < MAX_ACTIONS;
                         tok = strtok_r(nullptr, ",;", &save)) {
-                    while (*tok == ' ') tok++;
+                    while (*tok && isspace((unsigned char)*tok))
+                        tok++;
+                    size_t id_len = strlen(tok);
+                    while (id_len && isspace((unsigned char)tok[id_len - 1]))
+                        tok[--id_len] = '\0';
+                    if (!*tok)
+                        continue;
                     snprintf(action_ids[n_action_ids],
                              sizeof action_ids[n_action_ids], "%s", tok);
                     n_action_ids++;
@@ -197,12 +209,20 @@ static void parse_desktop_file(const char *path)
     }
     fclose(f);
 
-    /* Only keep action groups whose group id was listed in Actions=
-     * AND that carry an Exec= — the spec requires both. */
+    /* Compact valid, declared actions so a missing group cannot leave
+     * an empty chip between real actions. */
     a.n_actions = 0;
-    for (int i = 0; i < n_action_ids; i++)
-        if (a.action_execs[i][0] && a.action_names[i][0])
-            a.n_actions = i + 1;
+    for (int i = 0; i < n_action_ids; i++) {
+        if (!a.action_execs[i][0] || !a.action_names[i][0])
+            continue;
+        if (a.n_actions != i) {
+            memcpy(a.action_names[a.n_actions], a.action_names[i],
+                   sizeof a.action_names[0]);
+            memcpy(a.action_execs[a.n_actions], a.action_execs[i],
+                   sizeof a.action_execs[0]);
+        }
+        a.n_actions++;
+    }
 
     /* keep only usable, visible applications */
     int existing = -1;
@@ -1017,18 +1037,25 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
      * runs them (section 8) */
     if (is_sel && kind == RK_APP && a && a->n_actions) {
         XftFont *ff = font_get(FONT_LAUNCH_TINY);
-        int cx = x + width - 12;
-        for (int i = a->n_actions - 1; i >= 0; i--) {
-            int cw = text_width(ff, a->action_names[i]) + 18;
-            cx -= cw;
-            if (cx < x + 14 + ts + 16)
-                break;                         /* no room: skip the rest */
-            win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xc0),
-                        pal_alpha(PAL_FRAME, 0xa0),
-                        cx, y + (ROW_H - 26) / 2, cw, 22, 8);
-            draw_text(w, ff, cx + 9, y + ROW_H / 2 - 2, a->action_names[i],
-                      pal(PAL_TEXT_DIM));
-            cx -= 6;
+        if (ff) {
+            int cx = x + width - 12;
+            for (int i = a->n_actions - 1; i >= 0; i--) {
+                int label_w = text_width(ff, a->action_names[i]);
+                int cw = label_w + 2 * ACTION_CHIP_PAD_X;
+                cx -= cw;
+                if (cx < x + 14 + ts + 16)
+                    break;                     /* no room: skip the rest */
+                int chip_y = y + (ROW_H - ACTION_CHIP_H) / 2;
+                win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xc0),
+                            pal_alpha(PAL_FRAME, 0xa0),
+                            cx, chip_y, cw, ACTION_CHIP_H, ACTION_CHIP_H / 2);
+                int text_y = chip_y +
+                             (ACTION_CHIP_H - ff->ascent - ff->descent) / 2 +
+                             ff->ascent;
+                draw_text(w, ff, cx + (cw - label_w) / 2, text_y,
+                          a->action_names[i], pal(PAL_TEXT));
+                cx -= ACTION_CHIP_GAP;
+            }
         }
     }
 }

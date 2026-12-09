@@ -182,21 +182,17 @@ install: all
 	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
 	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
 		{ echo "cursor submodule missing; run: git submodule update --init" >&2; exit 1; }
-	@test -f Themes/Gruvbox-GTK-Theme/icons/Gruvbox-Dark/index.theme || \
-		{ echo "Gruvbox icon submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/icons
 	cp -a Icons/gruvbox-cursors/Gruvbox-Charcoal \
 		Icons/gruvbox-cursors/Gruvbox-Cream $(DESTDIR)$(DATADIR)/icons/
-	cp -a Themes/Gruvbox-GTK-Theme/icons/Gruvbox-Dark \
-		$(DESTDIR)$(DATADIR)/icons/
-	@test -f Themes/Gruvbox-GTK-Theme/themes/install.sh || \
+	@test -f Themes/gruvbox-theme-lite/index.theme || \
 		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }
-	install -d $(DESTDIR)$(DATADIR)/themes
-	@tmp=$$(mktemp -d); \
-		cp -a Themes/Gruvbox-GTK-Theme/themes "$$tmp/themes"; \
-		bash "$$tmp/themes/install.sh" -d $(DESTDIR)$(DATADIR)/themes \
-			-n Gruvbox -t orange -c dark -s standard; \
-		status=$$?; rm -rf "$$tmp"; exit $$status
+	install -d $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark
+	cp -a Themes/gruvbox-theme-lite/gtk-2.0 \
+		Themes/gruvbox-theme-lite/gtk-3.0 \
+		Themes/gruvbox-theme-lite/gtk-4.0 \
+		Themes/gruvbox-theme-lite/index.theme \
+		$(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark/
 
 # Remove build outputs and test artifacts.
 clean:

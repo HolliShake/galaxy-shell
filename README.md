@@ -17,7 +17,7 @@ and the occasional shooting star.
                  audio, battery, tray, clock, session (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
    Icons/internal/ Cairo icon renderers + the Gruvbox cursor submodule
-   Themes/       Gruvbox GTK theme submodule installed by `make install`
+   Themes/       Gruvbox Theme Lite submodule installed by `make install`
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
    Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
    Components/   reusable Material controls, one source file per component
@@ -49,23 +49,24 @@ dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 ```sh
 make            # builds galaxy + tools/xshot + tools/galaxy-test + tools/galaxy-settings
 ./galaxy        # run (set DISPLAY first)
-make install    # optional: /usr/local layout with session, icon, cursor and GTK themes
+make install    # optional: /usr/local layout with session, cursor and GTK themes
 ```
 
-`make install` also installs the bundled **Gruvbox-Dark** icon theme and
-Gruvbox cursor themes. The `galaxy-session` entry selects the bundled
-**Gruvbox-Orange-Dark** GTK theme, **Gruvbox-Dark** icons, and
-**Gruvbox-Charcoal** cursor for the current user, using the active
+`make install` also installs the bundled Gruvbox cursor themes and the
+**Gruvbox-Orange-Dark** GTK theme. The `galaxy-session` entry selects that
+GTK theme, requests the **Gruvbox-Dark** icon theme (if installed
+separately), and selects the **Gruvbox-Charcoal** cursor for the current
+user, using the active
 `xfconf-query` or `gsettings` service when available and GTK settings files
 as a fallback. It also sets the X11 and Galaxy desktop-session environment
 and fills missing account, PATH, and XDG directory defaults before importing
 the environment into D-Bus/systemd activation. Session-launched applications
 therefore inherit a usable user environment and the same display and desktop
 identifiers. Applications launched by GalaxyShell inherit its GTK and cursor
-theme environment. At session startup, GalaxyShell also links its
-GTK4 CSS/assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
-`~/.config/gtk-4.0`) for libadwaita apps. Initialize both bundled submodules
-with `git submodule update --init`.
+theme environment. At startup, GalaxyShell links the GTK4 dark stylesheet
+and optional assets into the current user's `$XDG_CONFIG_HOME/gtk-4.0` (or
+`~/.config/gtk-4.0`) and applies the theme's libadwaita override as `gtk.css`.
+Initialize both bundled submodules with `git submodule update --init`.
 
 ## Run
 
