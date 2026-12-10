@@ -100,21 +100,24 @@ factory values.
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
 | `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
 | `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
-| `[panel] height` | `36` | top panel height, 28..56 px |
+| `[panel] height` / `fullscreen_show` | `36` / `true` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden) |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
 | `[wallpaper] mode` / `color` | `tech` / `#28323f` | static `tech`, `nebula`, `gradient` or `solid` backdrop + its flat color |
 | `[wallpaper] aurora` / `stars` | `true` / `170` | static aurora curtains and star count 0..400 |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, window open and close duration 60..600 ms |
-| `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
+| `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows (the panel casts a minimal, square Material shadow) |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
 | `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
 
 The single top panel stays above managed application windows. The usable
-window area starts below the panel, so windows cannot overlap it.
+window area starts below the panel, so windows cannot overlap it. The
+bar is a full-bleed, square-cornered strip (never rounded) that casts only
+a minimal Material shadow — a tight few-pixel falloff below it, like a
+Material app bar lifting off the content scrolling underneath.
 
 ### Animation
 
@@ -210,7 +213,11 @@ skips, damage events and per-section timings.
   decorated regardless of client decoration hints.  A fullscreen window —
   whether it asks by ClientMessage, gets Super+F, or maps with
   `_NET_WM_STATE_FULLSCREEN` already set, as video players and games do —
-  covers the whole screen with neither a border nor a corner radius.
+  covers the whole screen with neither a border nor a corner radius.  In
+  composited mode the top panel stays above the fullscreen window
+  (i3-style, `[panel] fullscreen_show`); set it to `false` to let a
+  fullscreen window cover the panel completely and bypass composition
+  (the lower-GPU unredirect fast path).
 - **Robust by design**: a client that dies without the WM ever seeing its
   destruction notification is caught by the X error handler and unmanaged
   automatically; the harness (`--state`) tolerates dead windows; children

@@ -454,7 +454,10 @@ static void paint(void)
     Window w = g_panel_win;
     int H = panel_height();
 
-    /* solid surface prevents content behind the panel showing through */
+    /* Solid surface prevents content behind the panel showing through.
+     * The bar is deliberately square and full-bleed: no rounded corners,
+     * no side margins — any elevation comes from the compositor's
+     * minimal Material shadow, not from the bar's own shape. */
     gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, sw, H);
 
     /* applets at their animated positions; each draw hook registers

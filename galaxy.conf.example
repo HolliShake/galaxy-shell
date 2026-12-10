@@ -30,6 +30,10 @@ corner_radius = 16
 [panel]
 # Top panel height in pixels, 28..56.
 height = 36
+# Keep the top panel (clock, CPU/RAM status, tray) visible above a
+# fullscreen window, like i3's bar. false = a fullscreen window covers
+# the panel completely and skips composition (lower GPU use).
+fullscreen_show = true
 
 [icons]
 # Icon theme name per the Icon Theme Specification. The bundled

@@ -536,8 +536,15 @@ static Top *top_get(Window w)
 static void top_release_buffers(Top *t)
 {
     if (t->glx_pix) {
-        if (t->gl_bound && glx_release_texture)
+        if (t->gl_bound && glx_release_texture) {
+            /* glXReleaseTexImageEXT detaches the pixmap from the
+             * CURRENTLY BOUND texture object — bind ours first, or the
+             * release (and every later rebind in gl_top_texture) would
+             * hit whichever texture the previous draw left bound,
+             * cross-wiring this window's pixels into another window. */
+            glBindTexture(GL_TEXTURE_2D, t->gl_texture);
             glx_release_texture(dpy, t->glx_pix, GLX_FRONT_LEFT_EXT);
+        }
         glXDestroyGLXPixmap(dpy, t->glx_pix);
         t->glx_pix = None;
         t->gl_bound = false;
@@ -557,8 +564,12 @@ static void top_release_buffers(Top *t)
     t->blur_texture = 0;
     t->blur_valid = false;
     if (t->shadow_glx_pix) {
-        if (glx_release_texture)
+        if (glx_release_texture) {
+            /* same rule as the window pixmap above: release from OUR
+             * texture object, not from whatever is currently bound */
+            glBindTexture(GL_TEXTURE_2D, t->shadow_gl_texture);
             glx_release_texture(dpy, t->shadow_glx_pix, GLX_FRONT_LEFT_EXT);
+        }
         if (t->shadow_gl_texture)
             glDeleteTextures(1, &t->shadow_gl_texture);
         glXDestroyGLXPixmap(dpy, t->shadow_glx_pix);
@@ -702,9 +713,23 @@ static bool top_rounded_mask_create(Top *t, int w, int h, int radius)
     return true;
 }
 
+/*
+ * top_is_panel() — is this tracked toplevel the top panel bar?
+ * (Defined in the Painting section; forward-declared here for the
+ * shadow helpers.)
+ */
+static bool top_is_panel(Top *t);
+
+/*
+ * top_shadow_margin() — how far the shadow canvas extends past the
+ * window. Ordinary windows and the dock get the wide, airy gaussian;
+ * the panel gets a tight Material elevation: only a few pixels of
+ * falloff, mostly reading as a thin line under the bar.
+ */
 static int top_shadow_margin(Top *t)
 {
-    (void)t;
+    if (top_is_panel(t))
+        return 6;                     /* panel: minimal Material shadow */
     return 14;
 }
 
@@ -712,18 +737,23 @@ static bool top_shadow_create(Top *t, int w, int h)
 {
     enum { scale = 2 };
     bool dock = t->w == taskbar_window();
+    bool panel = top_is_panel(t);
     int margin = top_shadow_margin(t);
     Client *framed_client = wm_find_frame(t->w);
     int radius = dock ? taskbar_corner_radius()
         : frame_client_corner_radius(framed_client);
+    if (panel)
+        radius = 0;        /* the panel bar is square, never rounded */
     if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h &&
             t->shadow_radius == radius)
         return true;
     if (t->shadow_pic || t->shadow_pm) {
         if (t->shadow_glx_pix) {
-            if (glx_release_texture)
+            if (glx_release_texture) {
+                glBindTexture(GL_TEXTURE_2D, t->shadow_gl_texture);
                 glx_release_texture(dpy, t->shadow_glx_pix,
                                     GLX_FRONT_LEFT_EXT);
+            }
             if (t->shadow_gl_texture)
                 glDeleteTextures(1, &t->shadow_gl_texture);
             glXDestroyGLXPixmap(dpy, t->shadow_glx_pix);
@@ -760,8 +790,12 @@ static bool top_shadow_create(Top *t, int w, int h)
         radius = max_radius;
     double cx = margin + 1.0 + w / 2.0;
     double cy = margin + 2.0 + h / 2.0;
-    double sigma = 4.0;
-    double strength = dock ? 0.12 : 0.08;
+    double sigma = panel ? 2.0 : 4.0;
+    /* The panel reads as Material elevation 2: a tight, low-opacity
+     * falloff (sigma 2) that fades within a few pixels below the bar.
+     * Windows keep the wider, softer cast; the dock sits on the mid
+     * value it always had. */
+    double strength = panel ? 0.28 : (dock ? 0.12 : 0.08);
     for (int sy = 0; sy < src_h; sy++) {
         double py = ((double)sy + 0.5) * canvas_h / src_h;
         for (int sx = 0; sx < src_w; sx++) {
@@ -1005,8 +1039,12 @@ void compositor_release_wallpaper_texture(void)
     if (!gl_ready)
         return;
     if (wallpaper_glx) {
-        if (glx_release_texture)
+        if (glx_release_texture) {
+            /* release from the wallpaper's own texture object —
+             * glXReleaseTexImageEXT acts on the currently bound one */
+            glBindTexture(GL_TEXTURE_2D, wallpaper_texture);
             glx_release_texture(dpy, wallpaper_glx, GLX_FRONT_LEFT_EXT);
+        }
         if (wallpaper_texture)
             glDeleteTextures(1, &wallpaper_texture);
         glXDestroyGLXPixmap(dpy, wallpaper_glx);
@@ -1257,26 +1295,18 @@ static void gl_draw_textured_rounded(GLuint texture, int x, int y, int w, int h,
 {
     if (!texture || w <= 0 || h <= 0 || alpha <= 0.0)
         return;
-    glUseProgram(textured_program);
-    glUniform1i(glGetUniformLocation(textured_program, "tex"), 0);
-    glUniform4f(glGetUniformLocation(textured_program, "rect"),
-                (float)x, (float)y, (float)w, (float)h);
-    glUniform4f(glGetUniformLocation(textured_program, "tex_rect"),
-                (float)tx0, (float)ty0, (float)tx1, (float)ty1);
-    glUniform2f(glGetUniformLocation(textured_program, "screen_size"),
-                (float)sw, (float)sh);
-    glUniform1f(glGetUniformLocation(textured_program, "opacity"),
-                (float)alpha);
-    glUniform1f(glGetUniformLocation(textured_program, "radius"),
-                (float)fmin(radius, fmin(w, h) * 0.5));
-    glUniform2f(glGetUniformLocation(textured_program, "rect_size"),
-                (float)w, (float)h);
+    (void)radius;
+    glUseProgram(0);
+    glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    glBindVertexArray(blur_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
-    glUseProgram(0);
+    glColor4d(alpha, alpha, alpha, alpha);
+    glBegin(GL_QUADS);
+    glTexCoord2d(tx0, ty0); glVertex2i(x, y);
+    glTexCoord2d(tx1, ty0); glVertex2i(x + w, y);
+    glTexCoord2d(tx1, ty1); glVertex2i(x + w, y + h);
+    glTexCoord2d(tx0, ty1); glVertex2i(x, y + h);
+    glEnd();
 }
 
 static void gl_draw_textured(GLuint texture, int x, int y, int w, int h,
@@ -1285,32 +1315,6 @@ static void gl_draw_textured(GLuint texture, int x, int y, int w, int h,
 {
     gl_draw_textured_rounded(texture, x, y, w, h, alpha,
                              tx0, ty0, tx1, ty1, 0.0);
-}
-
-static void gl_draw_shadow(int x, int y, int w, int h, int margin, int radius)
-{
-    if (w <= 0 || h <= 0)
-        return;
-    glUseProgram(shadow_program);
-    glUniform4f(glGetUniformLocation(shadow_program, "rect"),
-                (float)(x - margin), (float)(y - margin),
-                (float)(w + 2 * margin), (float)(h + 2 * margin));
-    glUniform4f(glGetUniformLocation(shadow_program, "tex_rect"),
-                0.0f, 0.0f, 1.0f, 1.0f);
-    glUniform2f(glGetUniformLocation(shadow_program, "screen_size"),
-                (float)sw, (float)sh);
-    glUniform2f(glGetUniformLocation(shadow_program, "window_size"),
-                (float)w, (float)h);
-    glUniform2f(glGetUniformLocation(shadow_program, "shadow_margin"),
-                (float)margin, (float)margin);
-    glUniform1f(glGetUniformLocation(shadow_program, "radius"),
-                (float)fmin(radius, fmin(w, h) * 0.5));
-    glUniform1f(glGetUniformLocation(shadow_program, "sigma"), 6.0f);
-    glUniform1f(glGetUniformLocation(shadow_program, "shadow_opacity"), 0.36f);
-    glBindVertexArray(blur_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    glBindVertexArray(0);
-    glUseProgram(0);
 }
 
 static void gl_blur_storage(int width, int height)
@@ -1487,6 +1491,13 @@ static bool gl_top_texture(Top *t)
         /* A submitted scene frame was caused by damage. Rebinding here
          * publishes that pixmap's latest server-side contents without
          * recreating the GLXPixmap or touching client memory. */
+        /* glXBindTexImageEXT attaches the pixmap to the CURRENTLY
+         * BOUND texture object.  Without binding t->gl_texture first,
+         * the damage of ANY window would splice its pixels into the
+         * texture of whichever window was drawn last — every window
+         * then showed a stranger's content, resampled to its own
+         * rectangle (the "stretched display"). */
+        glBindTexture(GL_TEXTURE_2D, t->gl_texture);
         if (t->gl_bound)
             glx_release_texture(dpy, t->glx_pix, GLX_FRONT_LEFT_EXT);
         glx_bind_texture(dpy, t->glx_pix, GLX_FRONT_LEFT_EXT, nullptr);
@@ -2756,10 +2767,26 @@ static void warp_draw(Warp *w, Top *tp)
 /* ------------------------------------------------------------------ */
 
 /*
+ * top_is_panel() — is this tracked toplevel the top panel bar?
+ * The panel is a full-width strip pinned to the very top of the
+ * screen; it is the one surface that gets the special square,
+ * minimal-Material shadow treatment below.
+ */
+static bool top_is_panel(Top *t)
+{
+    return t->w == g_panel_win;
+}
+
+/*
  * want_shadow() — should this window cast a soft shadow?
- * No shadow resource or nearly transparent windows: no. The panel,
- * full-screen covers (launcher, fully maximized clients) and windows
- * mid-genie-warp sit flush or morph, so their shadow would smear.
+ * No shadow resource or nearly transparent windows: no. Full-screen
+ * covers (launcher, fully maximized clients) and windows mid-genie-warp
+ * sit flush or morph, so their shadow would smear.
+ *
+ * The panel is the exception: it always casts its own dedicated,
+ * minimal Material shadow (tight margin, low strength, square corners —
+ * see top_shadow_margin()/top_shadow_create()), the way a Material app
+ * bar separates from the content scrolling under it.
  */
 static bool want_shadow(Top *t, int x, int y, int w, int h)
 {
@@ -2776,7 +2803,9 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;
     if (osd_is_window(t->w))
         return false;
-    if (h <= panel_height() + 4 && y <= 2)          /* the panel             */
+    if (top_is_panel(t))                 /* the panel: its own minimal  */
+        return true;                     /* Material shadow (below)     */
+    if (h <= panel_height() + 4 && y <= 2)   /* other top strips: flush */
         return false;
     if (w >= sw - 4 && h >= sh - 4)                /* launcher / fullscreen */
         return false;
@@ -3097,6 +3126,8 @@ static void draw_top(Top *t)
     XRectangle clip_rects[49];
     Client *framed_client = wm_find_frame(t->w);
     int radius = frame_client_corner_radius(framed_client);
+    if (top_is_panel(t))
+        radius = 0;             /* the panel bar is never rounded */
     int clip_count = !t->move_pic && framed_client && radius > 0
         ? frame_shape_rectangles(w, h, clip_rects, 49) : 0;
     Picture destination = root_pic;
@@ -3277,13 +3308,25 @@ static void gl_draw_top(Top *t)
     int x = t->x, y = t->y, w = t->wd, h = t->ht;
     bool fullscreen = wm_find_frame(t->w) != nullptr &&
                       x == 0 && y == 0 && w == sw && h == sh;
-    if (fullscreen && !t->unredirected) {
+    /*
+     * i3-style fullscreen: the top panel stays visible above a
+     * fullscreen window (panel.fullscreen_show, default true).  The
+     * unredirect fast path below draws the window straight to the
+     * display and hides the composite overlay — the overlay is what
+     * carries the panel's pixels — so it is only taken when the
+     * config lets fullscreen windows cover the panel completely.
+     * With the panel kept, the window is composited normally and the
+     * panel (higher in the X stack) paints on top of it.
+     */
+    bool covers_panel = !cfg_bool("panel.fullscreen_show",
+                                  DEFAULT_CONFIG_PANEL_FULLSCREEN_SHOW);
+    if (fullscreen && !t->unredirected && covers_panel) {
         f_unredirect_window(dpy, t->w, COMPOSITE_REDIRECT_MANUAL);
         t->unredirected = true;
         gl_set_overlay_visible(false);
         return;
     }
-    if (t->unredirected && !fullscreen) {
+    if (t->unredirected && (!fullscreen || !covers_panel)) {
         f_redirect_window(dpy, t->w, COMPOSITE_REDIRECT_MANUAL);
         t->unredirected = false;
         gl_set_overlay_visible(true);
@@ -3362,12 +3405,14 @@ static void gl_draw_top(Top *t)
         gl_draw_warp(warp, t);
         return;
     }
-    if (want_shadow(t, x, y, w, h)) {
+    if (want_shadow(t, x, y, w, h) && top_shadow_create(t, w, h)) {
         int margin = top_shadow_margin(t);
-        Client *client = wm_find_frame(t->w);
-        int radius = t->w == taskbar_window()
-            ? taskbar_corner_radius() : frame_client_corner_radius(client);
-        gl_draw_shadow(x, y, w, h, margin, radius);
+        if (!t->shadow_glx_pix)
+            gl_texture_from_pixmap(t->shadow_pm, true, &t->shadow_glx_pix,
+                                   &t->shadow_gl_texture);
+        gl_draw_textured(t->shadow_gl_texture, x - margin, y - margin,
+                         w + 2 * margin, h + 2 * margin, 1.0,
+                         0.0, 0.0, 1.0, 1.0);
     }
     double alpha = t->alpha * t->opacity;
     if (blur_enabled() && t->gl_has_alpha && alpha > 0.01) {
@@ -3382,6 +3427,8 @@ static void gl_draw_top(Top *t)
         }
     }
     int radius = frame_client_corner_radius(wm_find_frame(t->w));
+    if (top_is_panel(t))
+        radius = 0;             /* the panel bar is never rounded */
     GLuint texture = t->move_gl_texture
         ? t->move_gl_texture : t->gl_texture;
     gl_draw_textured_rounded(texture, x, y, pop_w, pop_h,
