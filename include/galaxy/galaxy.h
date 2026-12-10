@@ -6,7 +6,7 @@
  * process, one X connection, one event loop.  The visual identity is
  * **Gruvbox colors with Material-inspired surfaces**: fixed dark
  * palette, typography and shapes, frosted-glass blur, plus the procedural
- * nebula wallpaper and drifting aurora curtains.
+ * static nebula wallpaper and aurora curtains.
  *
  * Configuration (galaxy.conf, XDG paths — see Common/config.c and
  * galaxy.conf.example) controls the fonts, color scheme, blur and window
@@ -503,6 +503,7 @@ bool compositor_active(void);
 unsigned long long compositor_frame_interval_us(void);
 int  compositor_refresh_rate_hz(void);
 int  compositor_render_fps(void);          /* measured compositor tick FPS */
+bool compositor_needs_paint(void);         /* damage or live animation   */
 void compositor_handle_event(XEvent *e);
 void compositor_paint(double t);             /* full-scene repaint        */
 void compositor_track_create(Window w, bool override_redirect);
@@ -545,7 +546,6 @@ void compositor_warp_cancel(Window frame);
 
 /* Wallpaper (Compositor/wallpaper.c)                                    */
 void wallpaper_init(void);
-void wallpaper_advance(double t);    /* tick the backdrop clock + damage */
 void wallpaper_paint(Picture onto);        /* draw at the ticked time    */
 void wallpaper_install_root_background(void);  /* software-fallback path   */
 void wallpaper_reapply(void);                  /* Settings changed a key   */
@@ -575,6 +575,7 @@ void panel_motion(const GalaxyPointerEvent *m); /* hover tracking           */
 void panel_leave(void);                      /* pointer left the bar        */
 void panel_release(const GalaxyPointerEvent *b); /* press feedback ends     */
 void panel_expose(int x, int y, int w, int h); /* dirty-region repaint       */
+void panel_refresh_fps(void);                  /* repaint only the FPS cell  */
 
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i);

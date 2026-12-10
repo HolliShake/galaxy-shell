@@ -1,7 +1,6 @@
 /*
  * wallpaper.c — the galaxy backdrop (Compositor/): a procedurally
- * generated scene rendered once into a software buffer, plus live
- * animated layers painted every frame with XRender.
+ * generated scene rendered once into a software buffer.
  *
  * [wallpaper] mode picks the static base:
  *   tech     supplied Gruvbox technical line-art wallpaper
@@ -10,49 +9,31 @@
  *   gradient just the deep-space gradient, for very slow machines
  *   solid    a single flat color from [wallpaper] color (#rrggbb)
  *
- * [wallpaper] aurora toggles the two drifting aurora curtains,
- * [wallpaper] stars (0..400) sizes the twinkling starfield (0 = none),
- * [wallpaper] shooting adds occasional shooting stars that streak
- * across the sky every few seconds.  Every parameter is live: the
+ * [wallpaper] aurora toggles two static aurora curtains and
+ * [wallpaper] stars (0..400) sizes the static starfield. Every parameter is live: the
  * Settings GUI calls wallpaper_reapply() and the next frame shows it.
  *
  * The static part is generated once at startup (or on reapply) and
- * uploaded as a pixmap; the animated parts stay cheap enough to
- * repaint at the compositor's frame rate.
+ * uploaded as a pixmap; no wallpaper layer advances over time.
  */
 #include "galaxy/galaxy.h"
 #include <ctype.h>
 #include <cairo/cairo.h>
 
 /*
- * Star — one twinkling star of the live starfield.  Brightness swings
- * between base−amp and base+amp with a per-star phase and speed; tint
+ * Star — one star of the static starfield. Phase gives it a fixed
+ * deterministic brightness; tint
  * picks one of three colors (ice / white / pink).
  */
 typedef struct Star {
     int    x, y;          /* position in screen pixels            */
     int    size;          /* 1-3 px squares                        */
-    int    base, amp;      /* twinkle brightness in 0..255         */
-    double phase, speed;  /* animation phase and rate              */
+    int    base, amp;      /* fixed brightness in 0..255            */
+    double phase, speed;  /* deterministic phase; retained for ABI  */
     int    tint;            /* 0 = ice blue, 1 = white, 2 = pink   */
 } Star;
 
-/*
- * Shooter — one shooting star: a bright head with a fading tail,
- * launched from a random edge point, living ~0.8 s.  At most two are
- * in flight at once; a new one is drawn (from the PRNG) roughly every
- * 4 s so the sky stays calm.
- */
-typedef struct Shooter {
-    double x, y;          /* head position, px                    */
-    double vx, vy;        /* velocity, px/s                       */
-    double t0;            /* paint clock at spawn (s)             */
-    double life;          /* total lifetime (s)                   */
-    bool   live;
-} Shooter;
-
 #define MAX_STARS   400
-#define MAX_SHOOTERS 2
 
 static uint8_t  *neb          = nullptr;   /* BGRA scanlines */
 static int       neb_w, neb_h;             /* buffer size     */
@@ -60,11 +41,8 @@ static Pixmap    neb_pix     = None;       /* uploaded base   */
 static Picture   neb_pic     = None;       /* render source   */
 static Star     *stars       = nullptr;    /* the starfield   */
 static int       n_stars     = 0;          /* stars in use    */
-static Shooter   shooters[MAX_SHOOTERS];
 /* perf counters shared with the compositor (GALAXY_PERF_DEBUG=1) */
 extern unsigned long long dbg_ticks;
-
-static double    cur_t;                    /* tick time currently on screen */
 
 /* deterministic PRNG so the galaxy is the same every launch */
 static uint32_t rs = 0x6d2b79f5;
@@ -111,11 +89,6 @@ static bool aurora_enabled(void)
 static int star_count(void)
 {
     return cfg_int("wallpaper.stars", DEFAULT_CONFIG_WALLPAPER_STARS, 0, 400);
-}
-
-static bool shooting_enabled(void)
-{
-    return cfg_bool("wallpaper.shooting", DEFAULT_CONFIG_WALLPAPER_SHOOTING);
 }
 
 /* ------------------------------------------------------------------ */
@@ -326,7 +299,7 @@ static void roll_starfield(void)
         s->y = (int)(frand() * neb_h);
         s->size = frand() < 0.80 ? 1 : (frand() < 0.7 ? 2 : 3);
         s->base = 90 + (int)(frand() * 100);  /* mid brightness   */
-        s->amp = 50 + (int)(frand() * 70);    /* twinkle swing    */
+        s->amp = 50 + (int)(frand() * 70);    /* fixed variance   */
         s->phase = frand() * M_PI * 2.0;
         s->speed = 0.6 + frand() * 2.2;
         s->tint = (int)(frand() * 3.0);
@@ -392,6 +365,8 @@ static void upload(int depth, Visual *visual, Pixmap *pm_out, Picture *pic_out)
     *pm_out = pm;
 }
 
+static void bake_static_overlays(void);
+
 /*
  * release_static() — free the current static base and its uploads.
  */
@@ -405,8 +380,6 @@ static void release_static(void)
     neb_pix = None;
     free(neb);
     neb = nullptr;
-    for (int i = 0; i < MAX_SHOOTERS; i++)
-        shooters[i].live = false;
 }
 
 /*
@@ -426,6 +399,7 @@ static void build_static(void)
 
     if (g_composite) {
         upload(32, g_argb_visual, &neb_pix, &neb_pic);
+        bake_static_overlays();
         /* a fresh backdrop means every pixel on screen is wrong */
         compositor_damage_rect(0, 0, sw, sh);
     }
@@ -470,12 +444,12 @@ void wallpaper_install_root_background(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Animated paint: curtains, twinkling stars, shooting stars            */
+/* Static overlays: curtains and stars                                  */
 /* ------------------------------------------------------------------ */
 
 /*
  * curtain() — draw one aurora ribbon: a wavy horizontal band whose top
- * edge undulates (two sine waves drifting with time) and whose color
+ * edge undulates (two fixed sine waves) and whose color
  * lerps from (r0,g0,b0) to (r1,g1,b1) across the screen.  Drawn as 4 px
  * wide slices, PictOpOver the backdrop, alpha <alpha> breathing with a
  * slow sine.  Called twice by wallpaper_paint: violet/pink behind,
@@ -508,154 +482,39 @@ static void curtain(Picture onto, double t, double ybase, double band,
     }
 }
 
-/*
- * maybe_spawn_shooter() — with a gentle probability, launch one
- * shooting star from the upper third of the sky heading down-right
- * (mirrored sometimes for lefties).  Called once per wallpaper tick;
- * the chance scales with the tick rate so a new one leaves roughly
- * every four seconds whatever fps the backdrop runs at.
- */
-static void maybe_spawn_shooter(double t, int fps)
+static void bake_static_overlays(void)
 {
-    if (!shooting_enabled() || !sw)
+    if (!neb_pic || wallpaper_mode() == 3)
         return;
-    /* one new shooter per ~4 s at most MAX_SHOOTERS in flight */
-    if (frand() > 1.0 / (4.0 * (double)fps))
-        return;
-    for (int i = 0; i < MAX_SHOOTERS; i++) {
-        Shooter *s = &shooters[i];
-        if (s->live)
-            continue;
-        bool leftward = frand() < 0.35;
-        s->x = leftward ? sw * (0.55 + frand() * 0.4)
-                        : sw * (0.05 + frand() * 0.4);
-        s->y = sh * (0.05 + frand() * 0.25);
-        double speed = 550 + frand() * 350;          /* px/s           */
-        double angle = (18 + frand() * 14) * (M_PI / 180.0);
-        s->vx = leftward ? -speed * cos(angle) : speed * cos(angle);
-        s->vy = speed * sin(angle);
-        s->t0 = t;
-        s->life = 0.55 + frand() * 0.35;
-        s->live = true;
-        return;                                     /* one per frame */
-    }
-}
-
-/*
- * draw_shooters() — paint every live shooting star as a gradient tail
- * of small segments behind a bright head, fading with its remaining
- * life.  Dead ones are dropped.
- */
-static void draw_shooters(Picture onto, double t)
-{
-    for (int i = 0; i < MAX_SHOOTERS; i++) {
-        Shooter *s = &shooters[i];
-        if (!s->live)
-            continue;
-        double age = t - s->t0;
-        if (age < 0.0 || age >= s->life) {
-            s->live = false;
-            continue;
-        }
-        double k = age / s->life;                    /* 0..1          */
-        double fade = (1.0 - k) * (1.0 - k);         /* ease-out fade */
-        double hx = s->x + s->vx * age;
-        double hy = s->y + s->vy * age;
-
-        /* tail: 7 segments trailing the head, each dimmer */
-        for (int seg = 0; seg < 7; seg++) {
-            double st = age - seg * 0.030;           /* when it was here */
-            if (st < 0.0)
-                continue;
-            double px = s->x + s->vx * st;
-            double py = s->y + s->vy * st;
-            int a = (int)(210 * fade * (1.0 - seg / 7.0));
-            if (a < 12)
-                continue;
-            XRenderColor c = rc8(0xd8, 0xee, 0xff, a);
-            int sz = seg == 0 ? 3 : 2;
-            XRenderFillRectangle(dpy, PictOpOver, onto, &c,
-                                  (int)px, (int)py, sz, sz);
-        }
-        /* the head: one bright 3 px blob where "now" is */
-        XRenderColor head = rc8(0xf5, 0xfb, 0xff, (int)(235 * fade));
-        XRenderFillRectangle(dpy, PictOpOver, onto, &head,
-                              (int)hx, (int)hy, 3, 3);
-    }
-}
-
-/*
- * wallpaper_advance() — decide whether the animated backdrop moves this
- * frame, and if so mark what changes.  Called by the compositor before
- * it decides what to repaint.
- *
- * The backdrop animates on its own clock, quantized to [wallpaper] fps
- * (30 by default): between ticks every twinkle, ribbon and shooting
- * star is pixel-for-pixel identical, so the scene needs no work at all
- * — the wallpaper simply contributes no damage and the compositor can
- * skip the frame entirely.  A tick damages the curtain bands, every
- * twinkling star and both ends of each shooting star.
- */
-void wallpaper_advance(double t)
-{
-    if (!g_composite)
-        return;
-
-    /* Tech mode is authored into one image and uploaded once.  The image
-     * is then composited by XRender, allowing the X server's GPU-backed
-     * RENDER implementation to handle it without rerasterizing on the CPU
-     * on every animation tick. */
-    if (wallpaper_mode() == 3)
-        return;
-
-    int fps = cfg_int("wallpaper.fps", DEFAULT_CONFIG_WALLPAPER_FPS, 10, 60);
-    double q = floor(t * (double)fps + 1e-9) / (double)fps;
-    static bool started;
-    if (started && q == cur_t)
-        return;                         /* between ticks: nothing moves */
-    dbg_ticks++;
-    double prev_t = started ? cur_t : q;
-    cur_t = q;
-    started = true;
-
     if (aurora_enabled()) {
-        /* the two curtain bands, amplitude and thickness included */
-        compositor_damage_rect(0, (int)(sh * 0.24) - 64, sw,
-                              130 + 30 + 64 + 64);
-        compositor_damage_rect(0, (int)(sh * 0.13) - 80, sw,
-                              95 + 30 + 80 + 80);
+        curtain(neb_pic, 0.0, sh * 0.24, 130,
+                34, 0.0089, 0.55, 22, 0.0041, 0.33,
+                0x7b, 0x4d, 0xff, 0xff, 0x4d, 0x9d, 34);
+        curtain(neb_pic, 0.0, sh * 0.13, 95,
+                46, 0.0072, 0.71, 28, 0.0053, 0.47,
+                0x00, 0xd4, 0xff, 0x7b, 0x4d, 0xff, 46);
     }
-    for (int i = 0; i < n_stars; i++) {       /* every twinkle */
+    for (int i = 0; i < n_stars; i++) {
         Star *s = &stars[i];
-        compositor_damage_rect(s->x - 1, s->y - 1, s->size + 2, s->size + 2);
-    }
-    for (int i = 0; i < MAX_SHOOTERS; i++) {   /* old and new head */
-        Shooter *s = &shooters[i];
-        if (!s->live)
+        int br = s->base + (int)(s->amp * sin(s->phase));
+        if (br <= 24)
             continue;
-        /* the head at both tick times, padded by the whole tail span:
-         * speeds reach ~900 px/s and tails reach 0.21 s back */
-        double ax = s->x + s->vx * (cur_t - s->t0);
-        double ay = s->y + s->vy * (cur_t - s->t0);
-        double bx = s->x + s->vx * (prev_t - s->t0);
-        double by = s->y + s->vy * (prev_t - s->t0);
-        int x0 = (int)floor(fmin(ax, bx)) - 200;
-        int y0 = (int)floor(fmin(ay, by)) - 200;
-        int x1 = (int)ceil(fmax(ax, bx)) + 200;
-        int y1 = (int)ceil(fmax(ay, by)) + 200;
-        compositor_damage_rect(x0, y0, x1 - x0, y1 - y0);
+        int r, g, b;
+        switch (s->tint) {
+        case 0:  r = br * 0.78; g = br * 0.90; b = br;        break;
+        case 2:  r = br;        g = br * 0.78; b = br * 0.92; break;
+        default: r = br;        g = br;        b = br;         break;
+        }
+        XRenderColor c = rc8(r, g, b, br);
+        XRenderFillRectangle(dpy, PictOpOver, neb_pic, &c,
+                             s->x, s->y, (unsigned)s->size,
+                             (unsigned)s->size);
     }
-    maybe_spawn_shooter(cur_t, fps);
+    XFlush(dpy);
 }
 
 /*
- * wallpaper_paint() — one animated frame of the backdrop onto the
- * scene picture <onto> at the tick time latched by wallpaper_advance()
- * (seconds): the static base, the aurora ribbons (if enabled), every
- * twinkling star and the shooting stars.  Called by the compositor on
- * every frame that repaints anything; drawing is confined to the
- * damaged region by the destination clip, which also restores the
- * backdrop under a window that just moved.
+ * wallpaper_paint() — redraw the static backdrop into damaged regions.
  */
 void wallpaper_paint(Picture onto)
 {
@@ -663,38 +522,6 @@ void wallpaper_paint(Picture onto)
         XRenderComposite(dpy, PictOpSrc, neb_pic, None, onto,
                           0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
     }
-
-    if (wallpaper_mode() == 3) {
-        return;
-    }
-
-    if (aurora_enabled()) {
-        /* two drifting ribbons: violet->pink behind, cyan->violet front */
-        curtain(onto, cur_t, sh * 0.24, 130,
-                34, 0.0089, 0.55, 22, 0.0041, 0.33,
-                0x7b, 0x4d, 0xff, 0xff, 0x4d, 0x9d, 34);
-        curtain(onto, cur_t, sh * 0.13, 95,
-                46, 0.0072, 0.71, 28, 0.0053, 0.47,
-                0x00, 0xd4, 0xff, 0x7b, 0x4d, 0xff, 46);
-    }
-
-    for (int i = 0; i < n_stars; i++) {       /* every star, every frame */
-        Star *s = &stars[i];
-        int br = s->base + (int)(s->amp * sin(cur_t * s->speed + s->phase));
-        if (br <= 24)
-            continue;                         /* below visibility floor */
-        int r, g, b;
-        switch (s->tint) {                    /* pick the star color */
-        case 0:  r = br * 0.78; g = br * 0.90; b = br;        break; /* ice  */
-        case 2:  r = br;        g = br * 0.78; b = br * 0.92; break; /* pink */
-        default: r = br;        g = br;        b = br;        break; /* white*/
-        }
-        XRenderColor c = rc8(r, g, b, br);
-        XRenderFillRectangle(dpy, PictOpOver, onto, &c,
-                              s->x, s->y, (unsigned)s->size, (unsigned)s->size);
-    }
-
-    draw_shooters(onto, cur_t);
 }
 
 /*

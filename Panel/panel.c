@@ -100,6 +100,7 @@ static int    s_region_applet;
 
 /* Animation clock for the glide and the hover easing. */
 static unsigned long s_last_tick;
+static int s_displayed_fps = -1;
 
 /* Per-applet interactive state (hover glow / press feedback), eased by
  * panel_tick and repainted only over the applet's dirty rectangle. */
@@ -598,6 +599,20 @@ void panel_expose(int x, int y, int w, int h)
     gdraw_clip_push(g_panel_win, x, y, w, h);
     paint();
     gdraw_clip_pop(g_panel_win);
+}
+
+void panel_refresh_fps(void)
+{
+    int fps = compositor_render_fps();
+    if (fps == s_displayed_fps)
+        return;
+    s_displayed_fps = fps;
+    for (int i = 0; i < napplets(); i++) {
+        if (strcmp(g_panel_applets[i].name, "fps") != 0)
+            continue;
+        paint_dirty(i, -1);
+        return;
+    }
 }
 
 /*

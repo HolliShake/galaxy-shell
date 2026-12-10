@@ -4,13 +4,12 @@ GalaxyShell is a complete desktop-environment shell written **from scratch** in
 C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
 process, one X connection, one event loop. The visual identity pairs a
 **Gruvbox palette and Material-inspired glass surfaces** with a procedurally
-generated nebula wallpaper, drifting aurora curtains, a twinkling starfield
-and the occasional shooting star.
+generated nebula wallpaper, static aurora curtains and a static starfield.
 
 ![GalaxyShell desktop screenshot](docs/sample.png)
 
 ```
-   Compositor/   XComposite-based compositor (runtime-loaded) + animated galaxy wallpaper
+   Compositor/   XComposite-based compositor (runtime-loaded) + static galaxy wallpaper
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
@@ -104,9 +103,8 @@ factory values.
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
-| `[wallpaper] mode` / `color` | `tech` / `#28323f` | backdrop: animated `tech`, `nebula`, `gradient` or `solid` + its flat color |
-| `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
-| `[wallpaper] fps` | `30` | backdrop animation rate, 10..60 fps (windows and effects always run at the display rate) |
+| `[wallpaper] mode` / `color` | `tech` / `#28323f` | static `tech`, `nebula`, `gradient` or `solid` backdrop + its flat color |
+| `[wallpaper] aurora` / `stars` | `true` / `170` | static aurora curtains and star count 0..400 |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, window open and close duration 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
@@ -157,10 +155,8 @@ mid-flight, and a 5-second frame.
 ### Performance
 
 The compositor is damage-tracked.  Window content changes arrive as
-XDamage reports, geometry and animation changes are tracked in the shell,
-and the animated backdrop advances on its own clock — quantized to
-`[wallpaper] fps` (30 by default), because between ticks not one pixel of
-the sky differs.  A frame with nothing damaged draws nothing and copies
+XDamage reports, geometry and window animation changes are tracked in the shell.
+The wallpaper is fully static. A frame with nothing damaged draws nothing and copies
 nothing: that is the common idle case.  Frames that do repaint are
 clipped to the damaged rectangles on the scene picture, and only those
 rectangles are copied to the screen.  Stacking-order changes, screen
@@ -221,13 +217,10 @@ skips, damage events and per-section timings.
   zoom from a snapshot of the window's last painted pixels (see
   *Animation*), soft shadows, frosted blur, rounded antialiased corners, and
   an optional repaint-rate cap.
-- **Animated galaxy wallpaper**: the default Gruvbox technical line-art
-  wallpaper with rotating gears, moving packets along commit/branch paths,
-  breathing status lights and blinking terminal cursors, or a procedural
-  nebula / plain gradient / solid color.
-  The galaxy mode adds two drifting aurora curtains, a twinkling starfield of up
-  to 400 stars, and shooting stars that streak by every few seconds — all
-  refresh-rate-paced and live-configurable.
+- **Static galaxy wallpaper**: the default Gruvbox technical line-art
+  wallpaper, or a procedural nebula / plain gradient / solid color.
+  The galaxy mode adds two static aurora curtains and a static starfield of up
+  to 400 stars. All wallpaper settings are live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running
   indicators, spring-driven subpixel hover magnification, intellihide, click to
   focus / minimize / restore, automatic height, and grouped app buttons.

@@ -397,6 +397,7 @@ int main(void)
 
     unsigned long long last_paint_us = 0;      /* monotonic frame timestamp */
     unsigned long next_second = now_ms() + 1000;   /* next panel clock tick */
+    unsigned long next_fps = now_ms() + 250;
     int xfd = backend->fd();                  /* the bus socket for select() */
 
     while (g_running) {
@@ -458,15 +459,13 @@ int main(void)
         taskbar_tick();                        /* intellihide + slide animation */
         panel_tick();                          /* applet glide + popover slide */
 
-        /* Cap scene paints at the detected display refresh rate — during
-         * pointer drags too: the damage-tracked compositor only repaints
-         * what moved, so an uncapped paint per motion event just burned
-         * CPU without making the drag any smoother than the refresh. */
+        /* Paint only when damage or an animation needs a frame. Damage is
+         * submitted immediately after the event queue is drained, while
+         * compositor_needs_paint() keeps running animations on the display
+         * refresh interval via the select timeout below. */
         unsigned long long frame_now_us = now_us();
         unsigned long long frame_interval = compositor_frame_interval_us();
-        if (g_composite &&
-                (!last_paint_us ||
-                 frame_now_us - last_paint_us >= frame_interval)) {
+        if (g_composite && compositor_needs_paint()) {
             compositor_paint((double)frame_now_us / 1000000.0);
             last_paint_us = frame_now_us;
         }
@@ -477,12 +476,15 @@ int main(void)
             panel_update();
             next_second = now + 1000;
         }
+        if (now >= next_fps) {
+            panel_refresh_fps();
+            next_fps = now + 250;
+        }
 
         /* Sleep until the next frame, X event or panel second tick.
          * The select() below also wakes on syspoll pipes (maxfd+1). */
-        unsigned long long wait_us = g_composite
-            ? frame_interval : 200000ULL;
-        if (g_composite) {
+        unsigned long long wait_us = 200000ULL;
+        if (g_composite && compositor_needs_paint()) {
             unsigned long long elapsed = now_us() - last_paint_us;
             wait_us = elapsed < frame_interval ? frame_interval - elapsed : 1000ULL;
         }
@@ -491,6 +493,12 @@ int main(void)
                 (unsigned long long)(next_second - now) * 1000ULL;
             if (clock_wait < wait_us)
                 wait_us = clock_wait;
+        }
+        if (next_fps > now) {
+            unsigned long long fps_wait =
+                (unsigned long long)(next_fps - now) * 1000ULL;
+            if (fps_wait < wait_us)
+                wait_us = fps_wait;
         }
         if (!g_composite && wait_us > 16000ULL)
             wait_us = 16000ULL;               /* smooth dock motion without a compositor */

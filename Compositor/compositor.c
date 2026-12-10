@@ -3,7 +3,7 @@
  *
  * Loads libXcomposite and libXdamage at runtime (no dev headers
  * needed), redirects all root subwindows to MANUAL mode and repaints
- * the scene itself: animated galaxy wallpaper (wallpaper.c), soft
+ * the scene itself: a static galaxy wallpaper (wallpaper.c), soft
  * shadows, and alpha fade-ins.  Repaints are damage-tracked — a frame
  * in which nothing changed draws nothing (see compositor_paint).  The
  * X server continues to draw its hardware cursor.  When the COMPOSITE
@@ -76,9 +76,8 @@ static FN_DamageDestroy        f_damage_destroy;
 static FN_DamageSubtract       f_damage_subtract;
 static int damage_event_base = -1;
 static bool damage_available;
-static unsigned fps_frames;
-static double fps_sample_at;
-static int fps_measured;
+static double fps_previous_frame;
+static double fps_measured;
 
 /* ------------------------------------------------------------------ */
 /* Damage list: what has to be repainted on the next frame              */
@@ -125,11 +124,24 @@ static void damage_add(int x, int y, int w, int h)
     damage_n++;
 }
 
-/*
- * compositor_damage_rect() — the wallpaper module reports the animated
- * parts of the backdrop this way (curtain bands, twinkling stars,
- * shooting stars) during wallpaper_advance().
- */
+static bool damage_intersects(int x, int y, int w, int h)
+{
+    if (damage_full)
+        return true;
+    if (w <= 0 || h <= 0)
+        return false;
+    for (int i = 0; i < damage_n; i++) {
+        const XRectangle *r = &damage_rects[i];
+        if (x < (int)r->x + (int)r->width &&
+                x + w > (int)r->x &&
+                y < (int)r->y + (int)r->height &&
+                y + h > (int)r->y)
+            return true;
+    }
+    return false;
+}
+
+/* compositor_damage_rect() — mark a backdrop region as changed. */
 void compositor_damage_rect(int x, int y, int w, int h)
 {
     damage_add(x, y, w, h);
@@ -756,22 +768,24 @@ int compositor_refresh_rate_hz(void)
 
 int compositor_render_fps(void)
 {
-    return fps_measured;
+    if (fps_previous_frame > 0.0 &&
+            (double)now_us() / 1000000.0 - fps_previous_frame > 1.0)
+        return 0;
+    return (int)(fps_measured + 0.5);
 }
 
 static void compositor_note_frame(double t)
 {
-    fps_frames++;
-    if (fps_sample_at == 0.0) {
-        fps_sample_at = t;
+    if (fps_previous_frame == 0.0) {
+        fps_previous_frame = t;
         return;
     }
-    double elapsed = t - fps_sample_at;
-    if (elapsed < 1.0)
+    double elapsed = t - fps_previous_frame;
+    fps_previous_frame = t;
+    if (elapsed <= 0.0 || elapsed > 0.25)
         return;
-    fps_measured = (int)((double)fps_frames / elapsed + 0.5);
-    fps_frames = 0;
-    fps_sample_at = t;
+    double instantaneous = 1.0 / elapsed;
+    fps_measured += (instantaneous - fps_measured) * 0.35;
 }
 
 void compositor_handle_event(XEvent *e)
@@ -1547,6 +1561,21 @@ typedef struct Warp {
 
 static Warp *warps = nullptr;            /* active genie animations      */
 
+bool compositor_needs_paint(void)
+{
+    if (tree_dirty || damage_n > 0 || damage_full || ghosts || warps)
+        return true;
+    for (Top *t = tops; t; t = t->next) {
+        if (!t->mapped || t->no_pic)
+            continue;
+        if (t->alpha != t->target || !t->pop_done || t->layout_animating ||
+                t->move_pic || t->x != t->dx || t->y != t->dy ||
+                t->wd != t->dw || t->ht != t->dh)
+            return true;
+    }
+    return false;
+}
+
 /*
  * warp_find() — the animation tracking <frame>, or nullptr.
  */
@@ -1817,24 +1846,19 @@ static void draw_top(Top *t)
     if (blur_enabled()) {
         if (t->w == taskbar_window()) {
             int x, y, w, h;
-            if (taskbar_geometry(&x, &y, &w, &h))
+            if (taskbar_geometry(&x, &y, &w, &h) &&
+                    damage_intersects(x, y, w, h))
                 blur_region(x, y, w, h);
         } else if (t->w == launcher_window()) {
             int dx, dy, dw, dh;
             launcher_dialog_rect(&dx, &dy, &dw, &dh);
-            blur_region(dx - 8, dy - 8, dw + 16, dh + 16);
-        } else if (popover_is_window(t->w)) {
-            XWindowAttributes pop_wa;
-            if (XGetWindowAttributes(dpy, t->w, &pop_wa) &&
-                    pop_wa.class == InputOutput)
-                blur_region(pop_wa.x - 8, pop_wa.y - 8,
-                            pop_wa.width + 16, pop_wa.height + 16);
-        } else if (osd_is_window(t->w)) {
-            XWindowAttributes osd_wa;
-            if (XGetWindowAttributes(dpy, t->w, &osd_wa) &&
-                    osd_wa.class == InputOutput)
-                blur_region(osd_wa.x - 8, osd_wa.y - 8,
-                            osd_wa.width + 16, osd_wa.height + 16);
+            if (damage_intersects(dx - 8, dy - 8, dw + 16, dh + 16))
+                blur_region(dx - 8, dy - 8, dw + 16, dh + 16);
+        } else if (popover_is_window(t->w) || osd_is_window(t->w)) {
+            if (damage_intersects(t->x - 8, t->y - 8,
+                                  t->wd + 16, t->ht + 16))
+                blur_region(t->x - 8, t->y - 8,
+                            t->wd + 16, t->ht + 16);
         }
     }
 
@@ -2226,14 +2250,14 @@ static void ghost_paint(unsigned at)
  *
  * Damage-aware: everything that changed since the last painted frame is
  * collected first (window content via XDamage, window geometry and
- * animations here, the animated wallpaper from wallpaper_advance()).
+ * animations here).
  * Nothing changed — the common idle case — skips drawing and the
  * screen copy entirely.  Otherwise the scene is repainted with the
  * destination clipped to the damaged rectangles, and only those are
  * copied to the visible root window.  A full repaint still happens when
  * the damage covers the screen (or XDamage is unavailable).
  *
- * Order: the animated wallpaper first (bottom of the scene), then
+ * Order: the static wallpaper first (bottom of the scene), then
  * every current toplevel in stacking order (bottom-to-top, each
  * preceded by the closing snapshots (ghosts) that used to occupy its
  * stacking slot).  Tops that did not appear in the tree this frame are
@@ -2244,7 +2268,6 @@ void compositor_paint(double t)
 {
     if (!g_composite || !root_pic || !screen_pic)
         return;
-    compositor_note_frame(t);
     scene_time = t;
 
     static double previous_paint;
@@ -2293,24 +2316,6 @@ void compositor_paint(double t)
             damage_add(tp->dx - m, tp->dy - m, tp->dw + 2 * m, tp->dh + 2 * m);
             damage_add(tp->x - m, tp->y - m, tp->wd + 2 * m, tp->ht + 2 * m);
         }
-        /* Glass surfaces: their blurred backdrop is rewritten in place
-         * each frame, so the region always counts as damaged. */
-        if (blur_enabled() && tp->mapped &&
-                (tp->w == taskbar_window() || tp->w == launcher_window() ||
-                 popover_is_window(tp->w) || osd_is_window(tp->w))) {
-            if (tp->w == taskbar_window()) {
-                int bx, by, bw, bh;
-                if (taskbar_geometry(&bx, &by, &bw, &bh))
-                    damage_add(bx, by, bw, bh);
-            } else if (tp->w == launcher_window()) {
-                int dx, dy, dw, dh;
-                launcher_dialog_rect(&dx, &dy, &dw, &dh);
-                damage_add(dx - 8, dy - 8, dw + 16, dh + 16);
-            } else {
-                damage_add(tp->x - 8, tp->y - 8,
-                           tp->wd + 16, tp->ht + 16);
-            }
-        }
     }
     for (Top *g = ghosts; g; g = g->next)  /* ghosts fade every frame */
         damage_add(g->gx - 4, g->gy - 4, g->wd + 8, g->ht + 8);
@@ -2329,8 +2334,7 @@ void compositor_paint(double t)
         damage_full = true;      /* the rounded clip path can't be region-limited */
 
     unsigned long long T0 = dbg_us();
-    wallpaper_advance(t);        /* animated backdrop: adds its own damage */
-    unsigned long long T1 = dbg_us();
+    unsigned long long T1 = T0;   /* wallpaper is fully static */
 
     /* Forget windows that left the tree (their pixels return to the
      * backdrop), and reset the survivors' seen flags. */
@@ -2376,7 +2380,7 @@ void compositor_paint(double t)
                 XRenderSetPictureClipRectangles(dpy, tc->clip_pic, 0, 0,
                                                 damage_rects, damage_n);
     }
-    wallpaper_paint(root_pic);               /* animated galaxy backdrop */
+    wallpaper_paint(root_pic);               /* static galaxy backdrop   */
     unsigned long long T2 = dbg_us();
 
     for (unsigned i = 0; i < n; i++) {      /* bottom → top */
@@ -2422,6 +2426,7 @@ void compositor_paint(double t)
     /* Submit the frame without waiting on a server round trip. Requests
      * on this connection are ordered, and blocking here adds latency to
      * every animation and pointer update. */
+    compositor_note_frame(t);
     XFlush(dpy);
     damage_reset();
 }
