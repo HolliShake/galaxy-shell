@@ -3275,7 +3275,8 @@ static void gl_draw_top(Top *t)
         return;
 
     int x = t->x, y = t->y, w = t->wd, h = t->ht;
-    bool fullscreen = x == 0 && y == 0 && w == sw && h == sh;
+    bool fullscreen = wm_find_frame(t->w) != nullptr &&
+                      x == 0 && y == 0 && w == sw && h == sh;
     if (fullscreen && !t->unredirected) {
         f_unredirect_window(dpy, t->w, COMPOSITE_REDIRECT_MANUAL);
         t->unredirected = true;
