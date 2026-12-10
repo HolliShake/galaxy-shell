@@ -1,15 +1,16 @@
 /*
  * compositor.c — GalaxyShell's compositor (Compositor/).
  *
- * Loads libXcomposite at runtime (no dev headers needed),
- * redirects all root subwindows to MANUAL mode and repaints the whole
- * scene itself: animated galaxy wallpaper (wallpaper.c), soft shadows,
- * and alpha fade-ins. The X server continues to draw its hardware cursor.
- * When the COMPOSITE extension is
- * missing (or GALAXY_NO_COMPOSITE=1) the shell falls back to classic
- * server-side rendering.
+ * Loads libXcomposite and libXdamage at runtime (no dev headers
+ * needed), redirects all root subwindows to MANUAL mode and repaints
+ * the scene itself: animated galaxy wallpaper (wallpaper.c), soft
+ * shadows, and alpha fade-ins.  Repaints are damage-tracked — a frame
+ * in which nothing changed draws nothing (see compositor_paint).  The
+ * X server continues to draw its hardware cursor.  When the COMPOSITE
+ * extension is missing (or GALAXY_NO_COMPOSITE=1) the shell falls back
+ * to classic server-side rendering.
  *
- * The compositor repaints at the shell's animation rate (see main.c);
+ * The compositor paints at the shell's animation rate (see main.c);
  * named-window pixmaps alias the server-side window buffers, so client
  * updates appear on the next frame.
  */
@@ -34,6 +35,191 @@ typedef Pixmap (*FN_NameWindowPixmap)(Display *, Window);
 static FN_RedirectSubwindows   f_redirect_subwindows;
 static FN_UnredirectSubwindows f_unredirect_subwindows;
 static FN_NameWindowPixmap     f_name_window_pixmap;
+
+/* ------------------------------------------------------------------ */
+/* Runtime-loaded XDamage entry points                                   */
+/* ------------------------------------------------------------------ */
+
+/* Damage reports window-content changes.  Only when the extension (and
+ * its library) exists can the compositor paint just what changed; with-
+ * out it every frame is a full repaint, exactly as before. */
+typedef unsigned long GalaxyDamage;         /* XID of a Damage object  */
+typedef unsigned long GalaxyXRegion;         /* XID of an XFixes region */
+
+typedef int  (*FN_DamageQueryExtension)(Display *, int *, int *);
+typedef GalaxyDamage (*FN_DamageCreate)(Display *, Drawable, int);
+typedef void (*FN_DamageDestroy)(Display *, GalaxyDamage);
+typedef void (*FN_DamageSubtract)(Display *, GalaxyDamage,
+                                  GalaxyXRegion, GalaxyXRegion);
+
+#define GALAXY_DAMAGE_REPORT_RAW_RECTANGLES 0
+#define GALAXY_DAMAGE_NOTIFY 0               /* first XDamage event    */
+
+/* XDamageNotifyEvent, as the wire protocol defines it (no header). */
+typedef struct {
+    int type;
+    unsigned long serial;
+    Bool send_event;
+    Display *display;
+    int level;
+    Bool more;
+    GalaxyDamage damage;
+    GalaxyXRegion area;
+    Drawable drawable;
+    short x, y;
+    unsigned short width, height;
+} GalaxyDamageNotifyEvent;
+
+static FN_DamageQueryExtension f_damage_query_extension;
+static FN_DamageCreate         f_damage_create;
+static FN_DamageDestroy        f_damage_destroy;
+static FN_DamageSubtract       f_damage_subtract;
+static int damage_event_base = -1;
+static bool damage_available;
+
+/* ------------------------------------------------------------------ */
+/* Damage list: what has to be repainted on the next frame              */
+/* ------------------------------------------------------------------ */
+
+enum { DAMAGE_MAX = 512 };
+static XRectangle damage_rects[DAMAGE_MAX];
+static int damage_n;
+static bool damage_full;                     /* full-screen repaint    */
+
+static void damage_reset(void)
+{
+    damage_n = 0;
+    damage_full = !damage_available;          /* no XDamage: repaint all */
+}
+
+/*
+ * damage_add() — mark a screen rectangle as changed.  Clips to the
+ * screen; a rectangle that covers everything, or a list that overflows,
+ * degrades to a single full repaint (still correct, just less cheap).
+ */
+static void damage_add(int x, int y, int w, int h)
+{
+    if (damage_full || w <= 0 || h <= 0)
+        return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > sw) w = sw - x;
+    if (y + h > sh) h = sh - y;
+    if (w <= 0 || h <= 0)
+        return;
+    if (x == 0 && y == 0 && w >= sw && h >= sh) {
+        damage_full = true;                    /* everything: skip clip   */
+        return;
+    }
+    if (damage_n == DAMAGE_MAX) {
+        damage_full = true;                    /* too many pieces        */
+        return;
+    }
+    damage_rects[damage_n].x = (short)x;
+    damage_rects[damage_n].y = (short)y;
+    damage_rects[damage_n].width = (unsigned short)w;
+    damage_rects[damage_n].height = (unsigned short)h;
+    damage_n++;
+}
+
+/*
+ * compositor_damage_rect() — the wallpaper module reports the animated
+ * parts of the backdrop this way (curtain bands, twinkling stars,
+ * shooting stars) during wallpaper_advance().
+ */
+void compositor_damage_rect(int x, int y, int w, int h)
+{
+    damage_add(x, y, w, h);
+}
+
+/* ------------------------------------------------------------------ */
+/* Root tree cache                                                       */
+/* ------------------------------------------------------------------ */
+
+/* compositor_paint() needs the root children in stacking order, but a
+ * fresh XQueryTree is a synchronous round trip every frame.  The cached
+ * copy is refetched only after an event that can have changed it (see
+ * compositor_handle_event); a frame where nothing happened costs no
+ * server communication at all. */
+static Window *tree_children;
+static unsigned tree_n;
+static bool tree_dirty = true;
+
+/* perf counters (GALAXY_PERF_DEBUG=1), reported by dbg_note() below */
+static unsigned long long dbg_paints, dbg_skips, dbg_fulls, dbg_events;
+static unsigned long long dbg_tree_refetch, dbg_rects;
+unsigned long long dbg_ticks;              /* set by wallpaper.c */
+
+static bool tree_query(Window **children, unsigned *n)
+{
+    if (!tree_dirty) {
+        *children = tree_children;
+        *n = tree_n;
+        return true;
+    }
+    Window r, p, *c;
+    unsigned cn;
+    dbg_tree_refetch++;
+    if (!XQueryTree(dpy, root, &r, &p, &c, &cn))
+        return false;
+    XFree(tree_children);                     /* the previous array    */
+    tree_children = c;
+    tree_n = cn;
+    tree_dirty = false;
+    *children = c;
+    *n = cn;
+    return true;
+}
+
+static void tree_invalidate(void)
+{
+    tree_dirty = true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Debug counters (GALAXY_PERF_DEBUG=1): what the compositor did        */
+/* ------------------------------------------------------------------ */
+
+static double dbg_last_report;
+static unsigned long long dbg_ms_pre, dbg_ms_adv, dbg_ms_paint;
+static unsigned long long dbg_ms_tops, dbg_ms_copy, dbg_ms_forget;
+
+static bool dbg_on(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("GALAXY_PERF_DEBUG") != nullptr;
+    return enabled != 0;
+}
+
+/* one monotonic clock read helper, µs */
+static unsigned long long dbg_us(void)
+{
+    return now_us();
+}
+
+static void dbg_note(double t){
+    if (!dbg_on())
+        return;
+    if (dbg_last_report == 0.0) {
+        dbg_last_report = t;
+        return;
+    }
+    if (t - dbg_last_report < 5.0)
+        return;
+    fprintf(stderr, GALAXY_NAME " perf: %.0fs paints=%llu skips=%llu "
+            "full=%llu ticks=%llu events=%llu treeq=%llu rects=%llu | "
+            "ms: pre=%.1f adv=%.1f paint=%.1f tops=%.1f copy=%.1f forget=%.1f\n",
+            t - dbg_last_report, dbg_paints, dbg_skips, dbg_fulls,
+            dbg_ticks, dbg_events, dbg_tree_refetch, dbg_rects,
+            dbg_ms_pre / 1000.0, dbg_ms_adv / 1000.0, dbg_ms_paint / 1000.0,
+            dbg_ms_tops / 1000.0, dbg_ms_copy / 1000.0, dbg_ms_forget / 1000.0);
+    dbg_paints = dbg_skips = dbg_fulls = dbg_events = 0;
+    dbg_ticks = dbg_tree_refetch = dbg_rects = 0;
+    dbg_ms_pre = dbg_ms_adv = dbg_ms_paint = dbg_ms_tops = 0;
+    dbg_ms_copy = dbg_ms_forget = 0;
+    dbg_last_report = t;
+}
 
 /* ------------------------------------------------------------------ */
 /* Toplevel bookkeeping (direct children of the root window)            */
@@ -68,6 +254,10 @@ typedef struct Top {
     int      shadow_w, shadow_h;
     int      shadow_radius;
     int      shadow_src_w, shadow_src_h;
+    Pixmap   shadow_scaled_pm;   /* shadow pre-scaled to its draw size  */
+    Picture  shadow_scaled_pic;
+    int      shadow_scaled_w, shadow_scaled_h;
+    GalaxyDamage dmg;           /* content-change tracking (XDamage)   */
     int      rounded_mask_w, rounded_mask_h, rounded_mask_radius;
     int      wd, ht;        /* last-known window size                     */
     int      x, y;          /* root-relative position                     */
@@ -112,6 +302,23 @@ static Top *top_find(Window w)
         if (t->w == w)
             return t;
     return nullptr;
+}
+
+/*
+ * damage_forget_regions() — clear every tracked window's accumulated
+ * XDamage region after a frame consumed its reports, so the server
+ * does not keep the area alive (and does not grow) forever.
+ */
+static void damage_forget_regions(void)
+{
+    if (!damage_available || !f_damage_subtract)
+        return;
+    for (Top *t = tops; t; t = t->next)
+        if (t->dmg)
+            f_damage_subtract(dpy, t->dmg, None, None);
+    for (Top *g = ghosts; g; g = g->next)
+        if (g->dmg)
+            f_damage_subtract(dpy, g->dmg, None, None);
 }
 
 /*
@@ -163,6 +370,13 @@ static void top_release_buffers(Top *t)
         XRenderFreePicture(dpy, t->shadow_pic);
     if (t->shadow_pm)
         XFreePixmap(dpy, t->shadow_pm);
+    if (t->shadow_scaled_pic)
+        XRenderFreePicture(dpy, t->shadow_scaled_pic);
+    if (t->shadow_scaled_pm)
+        XFreePixmap(dpy, t->shadow_scaled_pm);
+    if (t->dmg && f_damage_destroy)
+        f_damage_destroy(dpy, t->dmg);        /* no more content reports */
+    t->dmg = 0;
     t->pic = t->clip_pic = t->fade_pic = t->rounded_mask_pic = None;
     t->pm = t->fade_pm = None;
     t->move_pic = None;
@@ -175,6 +389,9 @@ static void top_release_buffers(Top *t)
     t->shadow_w = t->shadow_h = 0;
     t->shadow_radius = 0;
     t->shadow_src_w = t->shadow_src_h = 0;
+    t->shadow_scaled_pic = None;
+    t->shadow_scaled_pm = None;
+    t->shadow_scaled_w = t->shadow_scaled_h = 0;
 }
 
 static double rounded_rect_distance(double px, double py,
@@ -292,6 +509,13 @@ static bool top_shadow_create(Top *t, int w, int h)
             XFreePixmap(dpy, t->shadow_pm);
         t->shadow_pic = None;
         t->shadow_pm = None;
+        if (t->shadow_scaled_pic)      /* the scaled copy matches the old */
+            XRenderFreePicture(dpy, t->shadow_scaled_pic);
+        if (t->shadow_scaled_pm)
+            XFreePixmap(dpy, t->shadow_scaled_pm);
+        t->shadow_scaled_pic = None;
+        t->shadow_scaled_pm = None;
+        t->shadow_scaled_w = t->shadow_scaled_h = 0;
     }
     if (!g_argb_visual || w < 1 || h < 1)
         return false;
@@ -376,6 +600,8 @@ static void top_destroy(Window w)
         if ((*pp)->w == w) {
             Top *t = *pp;
             *pp = t->next;              /* unlink */
+            int m = t->shadow_pic ? top_shadow_margin(t) : 4;
+            damage_add(t->dx - m, t->dy - m, t->dw + 2 * m, t->dh + 2 * m);
             top_release_buffers(t);
             free(t);
             return;
@@ -527,11 +753,31 @@ int compositor_refresh_rate_hz(void)
 
 void compositor_handle_event(XEvent *e)
 {
+    /* Window content changed: mark the piece of the scene that shows
+     * it.  Raw-rectangle reports arrive in the window's own space, so
+     * they shift by the Top's position. */
+    if (damage_available && e->type == damage_event_base + GALAXY_DAMAGE_NOTIFY) {
+        GalaxyDamageNotifyEvent *de = (GalaxyDamageNotifyEvent *)e;
+        dbg_events++;
+        Top *t = top_find(de->drawable);
+        if (t)
+            damage_add(t->x + de->x, t->y + de->y, de->width, de->height);
+        return;
+    }
+    /* Everything that can have changed the root tree's membership or
+     * stacking order invalidates the cached XQueryTree result. */
+    if (e->type == CreateNotify || e->type == DestroyNotify ||
+            e->type == ReparentNotify || e->type == CirculateNotify ||
+            e->type == ConfigureNotify || e->type == MapNotify ||
+            e->type == UnmapNotify)
+        tree_invalidate();
     if (!randr_available)
         return;
     if (e->type == randr_event_base + RRScreenChangeNotify) {
         XRRUpdateConfiguration(e);
         compositor_update_refresh_rate();
+        damage_full = true;        /* a resized screen repaints entirely */
+        tree_invalidate();
     } else if (e->type == randr_event_base + RRNotify) {
         XRRNotifyEvent *notify = (XRRNotifyEvent *)e;
         if (notify->subtype == RRNotify_CrtcChange ||
@@ -639,6 +885,29 @@ void compositor_init(bool force_off)
 
     wallpaper_init();                     /* the nebula exists either way */
 
+    if (g_composite && !getenv("GALAXY_NO_DAMAGE")) {
+        /* XDamage turns repaints from full-screen into region-limited:
+         * the shell only gets told (and only repaints) what actually
+         * changed.  Without it the compositor paints everything, every
+         * frame, exactly as it did before the extension existed. */
+        int evb = -1, errb = -1;
+        void *lib = dlopen("libXdamage.so.1", RTLD_LAZY | RTLD_GLOBAL);
+        if (lib) {
+            f_damage_query_extension = (FN_DamageQueryExtension)
+                dlsym(lib, "XDamageQueryExtension");
+            f_damage_create = (FN_DamageCreate)dlsym(lib, "XDamageCreate");
+            f_damage_destroy = (FN_DamageDestroy)dlsym(lib, "XDamageDestroy");
+            f_damage_subtract = (FN_DamageSubtract)dlsym(lib, "XDamageSubtract");
+            if (f_damage_query_extension && f_damage_create &&
+                    f_damage_destroy && f_damage_subtract &&
+                    f_damage_query_extension(dpy, &evb, &errb)) {
+                damage_event_base = evb;
+                damage_available = true;
+                damage_reset();
+            }
+        }
+    }
+
     if (!g_composite) {
         /* Software path: the wallpaper becomes the root background. */
         wallpaper_install_root_background();
@@ -665,6 +934,10 @@ void compositor_shutdown(void)
         XRenderFreePicture(dpy, screen_pic);
     if (scene_pm)
         XFreePixmap(dpy, scene_pm);
+    if (tree_children)
+        XFree(tree_children);                /* the cached root tree    */
+    tree_children = nullptr;
+    tree_dirty = true;
     if (f_unredirect_subwindows)
         f_unredirect_subwindows(dpy, root);
     while (tops) {                        /* drain the tracking list */
@@ -732,6 +1005,10 @@ void compositor_track_unmap(Window w)
     Top *t = top_find(w);
     if (!t)
         return;
+    /* the window is gone from the next frame on: its rectangle (and the
+     * shadow around it) has to return to the backdrop */
+    int m = t->shadow_pic ? top_shadow_margin(t) : 4;
+    damage_add(t->dx - m, t->dy - m, t->dw + 2 * m, t->dh + 2 * m);
     t->mapped = false;
     top_release_buffers(t);    /* unviewable: named pixmap is dead */
 }
@@ -1142,16 +1419,38 @@ static void blur_region(int x, int y, int w, int h)
     if (tw < 1) tw = 1;
     if (th < 1) th = 1;
 
-    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)tw, (unsigned)th, 32);
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    if (!fmt) {
-        XFreePixmap(dpy, pm);
-        return;
+    /* One persistent scratch picture, grown as needed: allocating and
+     * freeing a server pixmap per blurred region per frame (the panel
+     * strip asks for one every frame) churns the X server's object
+     * paths for no benefit. */
+    static Pixmap blur_pm;
+    static Picture blur_pic;
+    static int blur_w, blur_h;
+    if (!blur_pic || tw > blur_w || th > blur_h) {
+        if (blur_pic)
+            XRenderFreePicture(dpy, blur_pic);
+        if (blur_pm)
+            XFreePixmap(dpy, blur_pm);
+        blur_w = tw > blur_w ? tw : blur_w;
+        blur_h = th > blur_h ? th : blur_h;
+        XRenderPictFormat *fmt =
+            XRenderFindStandardFormat(dpy, PictStandardARGB32);
+        if (!fmt || !(blur_pm = XCreatePixmap(dpy, root, (unsigned)blur_w,
+                                              (unsigned)blur_h, 32))) {
+            blur_pm = None;
+            blur_pic = None;
+            blur_w = blur_h = 0;
+            return;
+        }
+        blur_pic = XRenderCreatePicture(dpy, blur_pm, fmt, 0, nullptr);
+        if (!blur_pic) {
+            XFreePixmap(dpy, blur_pm);
+            blur_pm = None;
+            blur_w = blur_h = 0;
+            return;
+        }
     }
-    Picture tmp = XRenderCreatePicture(dpy, pm, fmt, 0, nullptr);
-    XFreePixmap(dpy, pm);                    /* picture keeps it alive */
-    if (!tmp)
-        return;
+    Picture tmp = blur_pic;
 
     XTransform identity = {{
         { XDoubleToFixed(1), 0, 0 },
@@ -1189,7 +1488,6 @@ static void blur_region(int x, int y, int w, int h)
     pa.repeat = RepeatNone;
     XRenderChangePicture(dpy, root_pic, CPRepeat, &pa);
     XRenderChangePicture(dpy, tmp, CPRepeat, &pa);
-    XRenderFreePicture(dpy, tmp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1215,6 +1513,7 @@ typedef struct Warp {
     bool     started;       /* t0 captured on first paint?               */
     int      fx, fy, fw, fh;/* the window's on-screen rect              */
     int      tx, ty;        /* the funnel point (button center)         */
+    int      px0, py0, px1, py1;  /* damage: area of the previous frame  */
     struct Warp *next;
 } Warp;
 
@@ -1249,6 +1548,7 @@ void compositor_warp_start(Window frame, int mode,
     w->started = false;
     w->fx = fx; w->fy = fy; w->fw = fw; w->fh = fh;
     w->tx = tx; w->ty = ty;
+    w->px0 = w->py0 = w->px1 = w->py1 = 0;  /* no previous sweep yet */
     w->next = warps;
     warps = w;
 
@@ -1629,6 +1929,11 @@ static void draw_top(Top *t)
             t->pm = None;
             return;
         }
+        /* Watch the window's content for changes: raw-rectangle XDamage
+         * reports tell the compositor exactly which part to repaint. */
+        if (damage_available && !t->dmg && f_damage_create)
+            t->dmg = f_damage_create(dpy, t->w,
+                                     GALAXY_DAMAGE_REPORT_RAW_RECTANGLES);
     }
     Picture source = t->move_pic ? t->move_pic : t->pic;
     /* where this frame draws it (a layout transition may have it in
@@ -1672,23 +1977,76 @@ static void draw_top(Top *t)
 
     if (want_shadow(t, x, y, w, h) && top_shadow_create(t, w, h)) {
         int m = top_shadow_margin(t);
-        XTransform identity = {{
-            { XDoubleToFixed(1), 0, 0 },
-            { 0, XDoubleToFixed(1), 0 },
-            { 0, 0, XDoubleToFixed(1) },
-        }};
-        XTransform scale = {{
-            { XDoubleToFixed((double)t->shadow_src_w / (w + 2 * m)), 0, 0 },
-            { 0, XDoubleToFixed((double)t->shadow_src_h / (h + 2 * m)), 0 },
-            { 0, 0, XDoubleToFixed(1) },
-        }};
-        XRenderSetPictureFilter(dpy, t->shadow_pic, FilterBest, nullptr, 0);
-        XRenderSetPictureTransform(dpy, t->shadow_pic, &scale);
-        XRenderComposite(dpy, PictOpOver, t->shadow_pic, None, root_pic,
-                         0, 0, 0, 0, x - m, y - m,
-                         (unsigned)(w + 2 * m), (unsigned)(h + 2 * m));
-        XRenderSetPictureTransform(dpy, t->shadow_pic, &identity);
-        XRenderSetPictureFilter(dpy, t->shadow_pic, FilterNearest, nullptr, 0);
+        /* The blur behind a still window is constant per size: scale the
+         * gaussian once into a private picture and reuse it every frame
+         * (a 1:1 blit) instead of FilterBest-resampling the shadow on
+         * every single paint. */
+        int cw = w + 2 * m, ch = h + 2 * m;
+        if (!t->shadow_scaled_pic || t->shadow_scaled_w != cw ||
+                t->shadow_scaled_h != ch) {
+            if (t->shadow_scaled_pic)
+                XRenderFreePicture(dpy, t->shadow_scaled_pic);
+            if (t->shadow_scaled_pm)
+                XFreePixmap(dpy, t->shadow_scaled_pm);
+            t->shadow_scaled_pic = None;
+            t->shadow_scaled_pm = None;
+            Pixmap spm = XCreatePixmap(dpy, root, (unsigned)cw,
+                                       (unsigned)ch, 32);
+            XRenderPictFormat *sfmt =
+                XRenderFindStandardFormat(dpy, PictStandardARGB32);
+            if (spm && sfmt) {
+                t->shadow_scaled_pm = spm;
+                t->shadow_scaled_pic =
+                    XRenderCreatePicture(dpy, spm, sfmt, 0, nullptr);
+                t->shadow_scaled_w = cw;
+                t->shadow_scaled_h = ch;
+                if (t->shadow_scaled_pic) {
+                    XTransform identity = {{
+                        { XDoubleToFixed(1), 0, 0 },
+                        { 0, XDoubleToFixed(1), 0 },
+                        { 0, 0, XDoubleToFixed(1) },
+                    }};
+                    XTransform scale = {{
+                        { XDoubleToFixed((double)t->shadow_src_w / cw), 0, 0 },
+                        { 0, XDoubleToFixed((double)t->shadow_src_h / ch), 0 },
+                        { 0, 0, XDoubleToFixed(1) },
+                    }};
+                    XRenderSetPictureFilter(dpy, t->shadow_pic, FilterBest,
+                                            nullptr, 0);
+                    XRenderSetPictureTransform(dpy, t->shadow_pic, &scale);
+                    XRenderComposite(dpy, PictOpSrc, t->shadow_pic, None,
+                                     t->shadow_scaled_pic, 0, 0, 0, 0, 0, 0,
+                                     (unsigned)cw, (unsigned)ch);
+                    XRenderSetPictureTransform(dpy, t->shadow_pic, &identity);
+                    XRenderSetPictureFilter(dpy, t->shadow_pic, FilterNearest,
+                                            nullptr, 0);
+                }
+            }
+        }
+        if (t->shadow_scaled_pic) {
+            XRenderComposite(dpy, PictOpOver, t->shadow_scaled_pic, None,
+                             root_pic, 0, 0, 0, 0, x - m, y - m,
+                             (unsigned)cw, (unsigned)ch);
+        } else {
+            /* no scaled copy (allocation failed): scale directly, as before */
+            XTransform identity = {{
+                { XDoubleToFixed(1), 0, 0 },
+                { 0, XDoubleToFixed(1), 0 },
+                { 0, 0, XDoubleToFixed(1) },
+            }};
+            XTransform scale = {{
+                { XDoubleToFixed((double)t->shadow_src_w / cw), 0, 0 },
+                { 0, XDoubleToFixed((double)t->shadow_src_h / ch), 0 },
+                { 0, 0, XDoubleToFixed(1) },
+            }};
+            XRenderSetPictureFilter(dpy, t->shadow_pic, FilterBest, nullptr, 0);
+            XRenderSetPictureTransform(dpy, t->shadow_pic, &scale);
+            XRenderComposite(dpy, PictOpOver, t->shadow_pic, None, root_pic,
+                             0, 0, 0, 0, x - m, y - m,
+                             (unsigned)cw, (unsigned)ch);
+            XRenderSetPictureTransform(dpy, t->shadow_pic, &identity);
+            XRenderSetPictureFilter(dpy, t->shadow_pic, FilterNearest, nullptr, 0);
+        }
     }
 
     XRectangle clip_rects[49];
@@ -1835,14 +2193,22 @@ static void ghost_paint(unsigned at)
 }
 
 /*
- * compositor_paint() — one full scene repaint (called from main.c at
- * the frame rate).
+ * compositor_paint() — one scene repaint (called from main.c at the
+ * frame rate).
+ *
+ * Damage-aware: everything that changed since the last painted frame is
+ * collected first (window content via XDamage, window geometry and
+ * animations here, the animated wallpaper from wallpaper_advance()).
+ * Nothing changed — the common idle case — skips drawing and the
+ * screen copy entirely.  Otherwise the scene is repainted with the
+ * destination clipped to the damaged rectangles, and only those are
+ * copied to the visible root window.  A full repaint still happens when
+ * the damage covers the screen (or XDamage is unavailable).
  *
  * Order: the animated wallpaper first (bottom of the scene), then
- * every current toplevel in stacking order (XQueryTree returns
- * bottom-to-top, so later children land on top), each preceded by the
- * closing snapshots (ghosts) that used to occupy its stacking slot.
- * Afterwards, Tops that did not appear in the tree this frame are
+ * every current toplevel in stacking order (bottom-to-top, each
+ * preceded by the closing snapshots (ghosts) that used to occupy its
+ * stacking slot).  Tops that did not appear in the tree this frame are
  * forgotten — they left the root.  The frame is flushed without a round
  * trip, keeping the animation loop from blocking on the X server.
  */
@@ -1851,7 +2217,6 @@ void compositor_paint(double t)
     if (!g_composite || !root_pic || !screen_pic)
         return;
     scene_time = t;
-    frame_no++;
 
     static double previous_paint;
     double elapsed = previous_paint > 0.0
@@ -1865,34 +2230,92 @@ void compositor_paint(double t)
         fs = 0.05;
     fade_step = 1.0 - pow(FADE_REMAINDER, elapsed / fs);
 
-    Window rret, pret, *children;
+    Window *children;
     unsigned n;
-    if (!XQueryTree(dpy, root, &rret, &pret, &children, &n))
+    if (!tree_query(&children, &n))
         return;
 
-    wallpaper_paint(root_pic, t);            /* animated galaxy backdrop */
+    warp_advance(t);                       /* genie timers tick with us */
 
-    warp_advance(t);                        /* genie timers tick with us */
-
-    for (unsigned i = 0; i < n; i++) {      /* bottom → top */
-        ghost_paint(i);                     /* what closed at this slot */
+    /* --- collect what changed before anything draws ---------------- */
+    bool clip_fallback = false;            /* a rounded clip picture in use */
+    for (unsigned i = 0; i < n; i++) {
         Top *tp = top_get(children[i]);
-        tp->seen = true;                    /* still in the tree */
-        tp->order = i;                      /* its slot, for a later snapshot */
-        draw_top(tp);
+        if (tp->drawn_no != 0 && tp->order != i)
+            damage_full = true;            /* stacking changed: repaint all */
+        tp->seen = true;                   /* still in the tree */
+        tp->order = i;                     /* its slot, for a later snapshot */
+        if (tp->clip_pic)
+            clip_fallback = true;          /* cannot be damage-clipped */
+        if (!tp->mapped || tp->no_pic)
+            continue;
+        /* Animating (fade, pop-in, layout glide, drag snapshot, genie)
+         * or simply moved/ resized: both the rectangle the last frame
+         * drew and the one this frame will draw need repainting — the
+         * drawn rect interpolates between the two, so their union
+         * covers it.  The margin reaches the soft shadow. */
+        bool animating = tp->alpha != tp->target || !tp->pop_done ||
+                         tp->layout_animating || tp->move_pic ||
+                         warp_find(tp->w) != nullptr;
+        bool moving = tp->x != tp->dx || tp->y != tp->dy ||
+                      tp->wd != tp->dw || tp->ht != tp->dh;
+        if (animating || moving) {
+            int m = 18;                    /* shadow margin + a little   */
+            damage_add(tp->dx - m, tp->dy - m, tp->dw + 2 * m, tp->dh + 2 * m);
+            damage_add(tp->x - m, tp->y - m, tp->wd + 2 * m, tp->ht + 2 * m);
+        }
+        /* Glass surfaces: their blurred backdrop is rewritten in place
+         * each frame, so the region always counts as damaged. */
+        if (blur_enabled() && tp->mapped &&
+                (tp->w == taskbar_window() || tp->w == launcher_window() ||
+                 popover_is_window(tp->w) || osd_is_window(tp->w))) {
+            if (tp->w == taskbar_window()) {
+                int bx, by, bw, bh;
+                if (taskbar_geometry(&bx, &by, &bw, &bh))
+                    damage_add(bx, by, bw, bh);
+            } else if (tp->w == launcher_window()) {
+                int dx, dy, dw, dh;
+                launcher_dialog_rect(&dx, &dy, &dw, &dh);
+                damage_add(dx - 8, dy - 8, dw + 16, dh + 16);
+            } else {
+                XWindowAttributes gwa;
+                if (XGetWindowAttributes(dpy, tp->w, &gwa) &&
+                        gwa.class == InputOutput)
+                    damage_add(gwa.x - 8, gwa.y - 8,
+                               gwa.width + 16, gwa.height + 16);
+            }
+        }
     }
-    XFree(children);
-    ghost_paint(n);                         /* ... or on top of everything */
+    for (Top *g = ghosts; g; g = g->next)  /* ghosts fade every frame */
+        damage_add(g->gx - 4, g->gy - 4, g->wd + 8, g->ht + 8);
+    for (Warp *w = warps; w; w = w->next) { /* genie strips sweep both ways */
+        int x0 = w->fx < w->tx - 48 ? w->fx : w->tx - 48;
+        int y0 = w->fy < w->ty - 48 ? w->fy : w->ty - 48;
+        int x1 = w->fx + w->fw > w->tx + 48 ? w->fx + w->fw : w->tx + 48;
+        int y1 = w->fy + w->fh > w->ty + 48 ? w->fy + w->fh : w->ty + 48;
+        if (w->px0 < w->px1)                /* the previous frame's sweep */
+            damage_add(w->px0, w->py0, w->px1 - w->px0, w->py1 - w->py0);
+        damage_add(x0, y0, x1 - x0, y1 - y0);
+        w->px0 = x0; w->px1 = x1;
+        w->py0 = y0; w->py1 = y1;
+    }
+    if (clip_fallback)
+        damage_full = true;      /* the rounded clip path can't be region-limited */
 
-    XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
-                     0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
+    unsigned long long T0 = dbg_us();
+    wallpaper_advance(t);        /* animated backdrop: adds its own damage */
+    unsigned long long T1 = dbg_us();
 
-    /* forget windows that left the tree */
+    /* Forget windows that left the tree (their pixels return to the
+     * backdrop), and reset the survivors' seen flags. */
     Top **pp = &tops;
     while (*pp) {
         if (!(*pp)->seen) {                 /* absent this frame: dead */
             Top *dead = *pp;
             *pp = dead->next;
+            int m = dead->shadow_pic ? top_shadow_margin(dead) : 4;
+            damage_add(dead->dx - m, dead->dy - m,
+                      dead->dw + 2 * m, dead->dh + 2 * m);
             top_release_buffers(dead);
             free(dead);
         } else {
@@ -1901,8 +2324,78 @@ void compositor_paint(double t)
         }
     }
 
+    if (damage_n == 0 && !damage_full) {
+        /* Nothing changed anywhere on the screen: no drawing, no copy.
+         * Only the damage bookkeeping above ran — this is the idle
+         * fast path. */
+        dbg_skips++;
+        dbg_note(t);
+        unsigned long long Ts = dbg_us();
+        damage_forget_regions();
+        dbg_ms_forget += dbg_us() - Ts;
+        return;
+    }
+    frame_no++;
+    dbg_paints++;
+    if (damage_full)
+        dbg_fulls++;
+    dbg_rects += (unsigned long long)damage_n;
+
+    /* --- draw, limited to the damaged rectangles ------------------- */
+    if (!damage_full) {
+        XRenderSetPictureClipRectangles(dpy, root_pic, 0, 0,
+                                        damage_rects, damage_n);
+        for (Top *tc = tops; tc; tc = tc->next)
+            if (tc->clip_pic)
+                XRenderSetPictureClipRectangles(dpy, tc->clip_pic, 0, 0,
+                                                damage_rects, damage_n);
+    }
+    wallpaper_paint(root_pic);               /* animated galaxy backdrop */
+    unsigned long long T2 = dbg_us();
+
+    for (unsigned i = 0; i < n; i++) {      /* bottom → top */
+        ghost_paint(i);                     /* what closed at this slot */
+        Top *tp = top_get(children[i]);
+        tp->seen = false;                   /* was set by the pass above */
+        draw_top(tp);
+    }
+    ghost_paint(n);                         /* ... or on top of everything */
+    unsigned long long T3 = dbg_us();
+
+    if (!damage_full) {
+        XRenderPictureAttributes pa = { .clip_mask = None };
+        XRenderChangePicture(dpy, root_pic, CPClipMask, &pa);
+        for (Top *tc = tops; tc; tc = tc->next)
+            if (tc->clip_pic)
+                XRenderChangePicture(dpy, tc->clip_pic, CPClipMask, &pa);
+    }
+
+    if (damage_full) {                      /* everything, in one piece */
+        XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
+                         0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
+    } else {                                /* ... or just what changed  */
+        for (int i = 0; i < damage_n; i++) {
+            XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
+                             damage_rects[i].x, damage_rects[i].y, 0, 0,
+                             damage_rects[i].x, damage_rects[i].y,
+                             (unsigned)damage_rects[i].width,
+                             (unsigned)damage_rects[i].height);
+        }
+    }
+    unsigned long long T4 = dbg_us();
+
+    damage_forget_regions();
+    dbg_ms_adv += T1 - T0;
+    dbg_ms_paint += T2 - T1;
+    dbg_ms_tops += T3 - T2;
+    dbg_ms_copy += T4 - T3;
+    unsigned long long T5 = dbg_us();
+    dbg_ms_forget += T5 - T4;
+    dbg_note(t);
+
     /* Submit the frame without waiting on a server round trip. Requests
      * on this connection are ordered, and blocking here adds latency to
      * every animation and pointer update. */
     XFlush(dpy);
+    damage_reset();
 }

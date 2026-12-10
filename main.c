@@ -354,7 +354,8 @@ static void shutdown_shell(void)
  * created), the WM claim (dies loudly if another WM is running)
  * before the panel maps, launcher and OSD last.  The loop then drains
  * all pending X events, ticks OSD timers, repaints the composited
- * scene at its frame rate (and instantly during drags), refreshes the
+ * scene at the display rate (the damage-tracked compositor skips
+ * frames in which nothing changed), refreshes the
  * panel clock once per second, and sleeps in select() until the next
  * X event or tick, whichever comes first.
  */
@@ -457,11 +458,14 @@ int main(void)
         taskbar_tick();                        /* intellihide + slide animation */
         panel_tick();                          /* applet glide + popover slide */
 
-        /* Cap scene paints at the detected display refresh rate. */
+        /* Cap scene paints at the detected display refresh rate — during
+         * pointer drags too: the damage-tracked compositor only repaints
+         * what moved, so an uncapped paint per motion event just burned
+         * CPU without making the drag any smoother than the refresh. */
         unsigned long long frame_now_us = now_us();
         unsigned long long frame_interval = compositor_frame_interval_us();
         if (g_composite &&
-                (frame_dragging() || !last_paint_us ||
+                (!last_paint_us ||
                  frame_now_us - last_paint_us >= frame_interval)) {
             compositor_paint((double)frame_now_us / 1000000.0);
             last_paint_us = frame_now_us;

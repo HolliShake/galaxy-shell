@@ -407,6 +407,10 @@ void wm_cycle_focus(int dir);
 void wm_minimize(Client *c);     /* genie-warp down into the taskbar      */
 void wm_restore(Client *c);      /* genie-warp back out of the taskbar    */
 void wm_on_warp_done(Window frame);  /* compositor: minimize anim finished */
+
+/* Damage bookkeeping: mark a screen rectangle as needing repaint the
+ * next frame (used by the wallpaper for its animated parts). */
+void compositor_damage_rect(int x, int y, int w, int h);
 void wm_alt_tab_step(int dir);
 void wm_alt_tab_commit(void);
 void wm_alt_tab_abort(void);
@@ -540,7 +544,8 @@ void compositor_warp_cancel(Window frame);
 
 /* Wallpaper (Compositor/wallpaper.c)                                    */
 void wallpaper_init(void);
-void wallpaper_paint(Picture onto, double t); /* animated scene            */
+void wallpaper_advance(double t);    /* tick the backdrop clock + damage */
+void wallpaper_paint(Picture onto);        /* draw at the ticked time    */
 void wallpaper_install_root_background(void);  /* software-fallback path   */
 void wallpaper_reapply(void);                  /* Settings changed a key   */
 void wallpaper_shutdown(void);                 /* free the backdrop        */

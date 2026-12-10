@@ -61,6 +61,10 @@ static Picture   neb_pic     = None;       /* render source   */
 static Star     *stars       = nullptr;    /* the starfield   */
 static int       n_stars     = 0;          /* stars in use    */
 static Shooter   shooters[MAX_SHOOTERS];
+/* perf counters shared with the compositor (GALAXY_PERF_DEBUG=1) */
+extern unsigned long long dbg_ticks;
+
+static double    cur_t;                    /* tick time currently on screen */
 
 /* deterministic PRNG so the galaxy is the same every launch */
 static uint32_t rs = 0x6d2b79f5;
@@ -420,8 +424,11 @@ static void build_static(void)
     gen_base(neb_w, neb_h, mode, 0.0);
     roll_starfield();
 
-    if (g_composite)
+    if (g_composite) {
         upload(32, g_argb_visual, &neb_pix, &neb_pic);
+        /* a fresh backdrop means every pixel on screen is wrong */
+        compositor_damage_rect(0, 0, sw, sh);
+    }
 }
 
 /*
@@ -504,14 +511,16 @@ static void curtain(Picture onto, double t, double ybase, double band,
 /*
  * maybe_spawn_shooter() — with a gentle probability, launch one
  * shooting star from the upper third of the sky heading down-right
- * (mirrored sometimes for lefties).  Called once per painted frame.
+ * (mirrored sometimes for lefties).  Called once per wallpaper tick;
+ * the chance scales with the tick rate so a new one leaves roughly
+ * every four seconds whatever fps the backdrop runs at.
  */
-static void maybe_spawn_shooter(double t)
+static void maybe_spawn_shooter(double t, int fps)
 {
     if (!shooting_enabled() || !sw)
         return;
-    /* about one new shooter per 4 s, at most MAX_SHOOTERS in flight */
-    if (frand() > 1.0 / 240.0)
+    /* one new shooter per ~4 s at most MAX_SHOOTERS in flight */
+    if (frand() > 1.0 / (4.0 * (double)fps))
         return;
     for (int i = 0; i < MAX_SHOOTERS; i++) {
         Shooter *s = &shooters[i];
@@ -576,18 +585,34 @@ static void draw_shooters(Picture onto, double t)
 }
 
 /*
- * wallpaper_paint() — one animated frame of the backdrop onto the
- * scene picture <onto> at animation time <t> (seconds): the static
- * base, the aurora ribbons (if enabled), every twinkling star and the
- * shooting stars.  Called by the compositor every frame and skipped
- * entirely on the software path.
+ * wallpaper_advance() — decide whether the animated backdrop moves this
+ * frame, and if so mark what changes.  Called by the compositor before
+ * it decides what to repaint.
+ *
+ * The backdrop animates on its own clock, quantized to [wallpaper] fps
+ * (30 by default): between ticks every twinkle, ribbon and shooting
+ * star is pixel-for-pixel identical, so the scene needs no work at all
+ * — the wallpaper simply contributes no damage and the compositor can
+ * skip the frame entirely.  A tick damages the curtain bands, every
+ * twinkling star and both ends of each shooting star.
  */
-void wallpaper_paint(Picture onto, double t)
+void wallpaper_advance(double t)
 {
-    static double tech_last_frame = -1.0;
-    if (wallpaper_mode() == 3 &&
-            (tech_last_frame < 0.0 || t - tech_last_frame >= 1.0 / 30.0)) {
-        tech_last_frame = t;
+    if (!g_composite)
+        return;
+
+    int fps = cfg_int("wallpaper.fps", DEFAULT_CONFIG_WALLPAPER_FPS, 10, 60);
+    double q = floor(t * (double)fps + 1e-9) / (double)fps;
+    static bool started;
+    if (started && q == cur_t)
+        return;                         /* between ticks: nothing moves */
+    dbg_ticks++;
+    double prev_t = started ? cur_t : q;
+    cur_t = q;
+    started = true;
+
+    if (wallpaper_mode() == 3) {
+        /* the tech backdrop redraws its line art each tick */
         if (neb_pic)
             XRenderFreePicture(dpy, neb_pic);
         if (neb_pix)
@@ -596,11 +621,54 @@ void wallpaper_paint(Picture onto, double t)
         neb_pix = None;
         free(neb);
         neb = nullptr;
-        gen_base(sw, sh, 3, fmod(t / 8.0, 1.0));
+        gen_base(sw, sh, 3, fmod(cur_t / 8.0, 1.0));
         if (neb)
             upload(32, g_argb_visual, &neb_pix, &neb_pic);
+        compositor_damage_rect(0, 0, sw, sh);
+        return;
     }
 
+    if (aurora_enabled()) {
+        /* the two curtain bands, amplitude and thickness included */
+        compositor_damage_rect(0, (int)(sh * 0.24) - 64, sw,
+                              130 + 30 + 64 + 64);
+        compositor_damage_rect(0, (int)(sh * 0.13) - 80, sw,
+                              95 + 30 + 80 + 80);
+    }
+    for (int i = 0; i < n_stars; i++) {       /* every twinkle */
+        Star *s = &stars[i];
+        compositor_damage_rect(s->x - 1, s->y - 1, s->size + 2, s->size + 2);
+    }
+    for (int i = 0; i < MAX_SHOOTERS; i++) {   /* old and new head */
+        Shooter *s = &shooters[i];
+        if (!s->live)
+            continue;
+        /* the head at both tick times, padded by the whole tail span:
+         * speeds reach ~900 px/s and tails reach 0.21 s back */
+        double ax = s->x + s->vx * (cur_t - s->t0);
+        double ay = s->y + s->vy * (cur_t - s->t0);
+        double bx = s->x + s->vx * (prev_t - s->t0);
+        double by = s->y + s->vy * (prev_t - s->t0);
+        int x0 = (int)floor(fmin(ax, bx)) - 200;
+        int y0 = (int)floor(fmin(ay, by)) - 200;
+        int x1 = (int)ceil(fmax(ax, bx)) + 200;
+        int y1 = (int)ceil(fmax(ay, by)) + 200;
+        compositor_damage_rect(x0, y0, x1 - x0, y1 - y0);
+    }
+    maybe_spawn_shooter(cur_t, fps);
+}
+
+/*
+ * wallpaper_paint() — one animated frame of the backdrop onto the
+ * scene picture <onto> at the tick time latched by wallpaper_advance()
+ * (seconds): the static base, the aurora ribbons (if enabled), every
+ * twinkling star and the shooting stars.  Called by the compositor on
+ * every frame that repaints anything; drawing is confined to the
+ * damaged region by the destination clip, which also restores the
+ * backdrop under a window that just moved.
+ */
+void wallpaper_paint(Picture onto)
+{
     if (neb_pic) {                            /* static base */
         XRenderComposite(dpy, PictOpSrc, neb_pic, None, onto,
                           0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
@@ -612,17 +680,17 @@ void wallpaper_paint(Picture onto, double t)
 
     if (aurora_enabled()) {
         /* two drifting ribbons: violet->pink behind, cyan->violet front */
-        curtain(onto, t, sh * 0.24, 130,
+        curtain(onto, cur_t, sh * 0.24, 130,
                 34, 0.0089, 0.55, 22, 0.0041, 0.33,
                 0x7b, 0x4d, 0xff, 0xff, 0x4d, 0x9d, 34);
-        curtain(onto, t, sh * 0.13, 95,
+        curtain(onto, cur_t, sh * 0.13, 95,
                 46, 0.0072, 0.71, 28, 0.0053, 0.47,
                 0x00, 0xd4, 0xff, 0x7b, 0x4d, 0xff, 46);
     }
 
     for (int i = 0; i < n_stars; i++) {       /* every star, every frame */
         Star *s = &stars[i];
-        int br = s->base + (int)(s->amp * sin(t * s->speed + s->phase));
+        int br = s->base + (int)(s->amp * sin(cur_t * s->speed + s->phase));
         if (br <= 24)
             continue;                         /* below visibility floor */
         int r, g, b;
@@ -636,8 +704,7 @@ void wallpaper_paint(Picture onto, double t)
                               s->x, s->y, (unsigned)s->size, (unsigned)s->size);
     }
 
-    maybe_spawn_shooter(t);
-    draw_shooters(onto, t);
+    draw_shooters(onto, cur_t);
 }
 
 /*

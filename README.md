@@ -106,6 +106,7 @@ factory values.
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
 | `[wallpaper] mode` / `color` | `tech` / `#28323f` | backdrop: animated `tech`, `nebula`, `gradient` or `solid` + its flat color |
 | `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
+| `[wallpaper] fps` | `30` | backdrop animation rate, 10..60 fps (windows and effects always run at the display rate) |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, window open and close duration 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
@@ -152,6 +153,34 @@ false` turns all of them off (windows then appear and disappear at once).
 curves and of the spring — settling, no overshoot when critically damped,
 the same path at 24, 60, 120 and 144 frames per second, retargeting
 mid-flight, and a 5-second frame.
+
+### Performance
+
+The compositor is damage-tracked.  Window content changes arrive as
+XDamage reports, geometry and animation changes are tracked in the shell,
+and the animated backdrop advances on its own clock — quantized to
+`[wallpaper] fps` (30 by default), because between ticks not one pixel of
+the sky differs.  A frame with nothing damaged draws nothing and copies
+nothing: that is the common idle case.  Frames that do repaint are
+clipped to the damaged rectangles on the scene picture, and only those
+rectangles are copied to the screen.  Stacking-order changes, screen
+resizes and a missing XDamage extension all degrade safely to a full
+repaint.  On top of that: the root tree is queried only after an event
+that can have changed it (not once per frame), window shadows are
+pre-scaled once per size instead of resampled every frame, the blur
+scratch picture is reused instead of reallocated per blurred region, and
+scene paints during pointer drags are capped at the display rate like
+every other paint.  The tech backdrop also renders its 1920×1080-authored
+art at 2/3 scale with default antialiasing — it still oversamples the
+screen after the cover scale, and went from 31 ms to under 8 ms per
+animation tick.
+
+Measured on a 1280×800 software-rendered X server (one core's worth of
+CPU; shell process + X server): idle desktop 69% → 30%, three tiled
+clients 87% → 31%, a continuous window drag 101% → 32% — the drag no
+longer saturates a core, which is what made the shell feel laggy.
+Set `GALAXY_PERF_DEBUG=1` for a once-per-5 s stderr report of paints,
+skips, damage events and per-section timings.
 
 ## Features
 

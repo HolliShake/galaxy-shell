@@ -63,6 +63,10 @@ aurora = true
 stars = 170
 # Occasional shooting stars streaking across the sky.
 shooting = true
+# Animation rate of the backdrop in frames per second, 10..60. Windows
+# and effects always run at the display rate; this only paces the
+# wallpaper itself, so a calmer sky costs less CPU.
+fps = 30
 
 [animation]
 # Master switch for every timed effect: fades, pop-ins, the genie.
