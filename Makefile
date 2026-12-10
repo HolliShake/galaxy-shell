@@ -17,7 +17,7 @@ DATADIR   ?= $(PREFIX)/share
 # used by the shell and its tools. check-deps validates both their headers
 # and linkable libraries before any object is compiled.
 PKG_CONFIG ?= pkg-config
-PKG_MODULES := x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo fontconfig
+PKG_MODULES := x11 xrender xft xext xrandr gl dbus-1 cairo-xlib pangocairo fontconfig
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES) \
@@ -138,11 +138,12 @@ check-deps:
 		'#include <X11/extensions/shape.h>' \
 		'#include <X11/extensions/Xrender.h>' \
 		'#include <X11/Xft/Xft.h>' \
+		'#include <GL/glx.h>' \
 		'#include <cairo/cairo-xlib.h>' \
 		'#include <pango/pangocairo.h>' \
 		'#include <dbus/dbus.h>' \
 		'#include <fontconfig/fontconfig.h>' \
-		'int main(void) { int a = 0, b = 0; (void)XRRQueryVersion(0, &a, &b); (void)XShapeQueryExtension(0, &a, &b); (void)XRenderQueryExtension(0, &a, &b); (void)XftInit(0); (void)cairo_xlib_surface_create(0, 0, 0, 1, 1); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); return 0; }' \
+		'int main(void) { int a = 0, b = 0; (void)XRRQueryVersion(0, &a, &b); (void)XShapeQueryExtension(0, &a, &b); (void)XRenderQueryExtension(0, &a, &b); (void)XftInit(0); (void)glXQueryVersion(0, &a, &b); (void)cairo_xlib_surface_create(0, 0, 0, 1, 1); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); return 0; }' \
 		> "$$tmpdir/check.c"; \
 	if ! $(CC) $(CSTD) $(INCLUDES) "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
 		echo "check-deps: required development headers or linkable libraries are missing." >&2; \
@@ -209,7 +210,7 @@ asan:
 # Builds everything, then drives the shell in Xvfb.
 test: galaxy tools
 	bash ./tests/session-environment.sh
-	dbus-run-session -- ./tests/smoke.sh
+	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./tests/smoke.sh
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.

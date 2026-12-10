@@ -372,6 +372,7 @@ static void bake_static_overlays(void);
  */
 static void release_static(void)
 {
+    compositor_release_wallpaper_texture();
     if (neb_pic)
         XRenderFreePicture(dpy, neb_pic);
     if (neb_pix)
@@ -380,6 +381,11 @@ static void release_static(void)
     neb_pix = None;
     free(neb);
     neb = nullptr;
+}
+
+Pixmap wallpaper_pixmap(void)
+{
+    return neb_pix;
 }
 
 /*

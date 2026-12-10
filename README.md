@@ -38,10 +38,11 @@ verified; it is the checklist to consult before changing anything.
 ## Build
 
 Requires a C23-capable compiler, pkg-config, and development modules for
-X11, Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
+X11, Xrender, Xft, Xext, Xrandr, OpenGL, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
 `make check-deps` verifies the modules, headers and linkable libraries before
 compilation. Cairo draws the reusable controls and procedural internal icons;
-other shell surfaces remain on XRender.
+The live compositor presentation path is GLX; XRender remains for one-time
+server-side snapshots and static backing-pixmap preparation.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
@@ -154,23 +155,29 @@ mid-flight, and a 5-second frame.
 
 ### Performance
 
-The compositor is damage-tracked.  Window content changes arrive as
-XDamage reports, geometry and window animation changes are tracked in the shell.
-The wallpaper is fully static. A frame with nothing damaged draws nothing and copies
-nothing: that is the common idle case.  Frames that do repaint are
-clipped to the damaged rectangles on the scene picture, and only those
-rectangles are copied to the screen.  Stacking-order changes, screen
-resizes and a missing XDamage extension all degrade safely to a full
-repaint.  On top of that: the root tree is queried only after an event
-that can have changed it (not once per frame), window shadows are
-pre-scaled once per size instead of resampled every frame, the blur
-scratch picture is reused instead of reallocated per blurred region, and
-scene paints during pointer drags are capped at the display rate like
-every other paint.  Window composition, scaling, masks, shadows and
-screen copies use XRender, so the X server's GPU-backed RENDER driver
-accelerates them when available.  The tech backdrop is rasterized once
-at startup and then uploaded for that path instead of being regenerated
-on every frame.
+The compositor is damage-tracked and GLX-based.  It redirects root
+subwindows manually, acquires the XComposite overlay, and binds each
+`XCompositeNameWindowPixmap` directly with
+`GLX_EXT_texture_from_pixmap`.  XDamage controls when a new frame is
+submitted; window pixmaps are renamed only on map/resize and no window
+contents are copied into client memory during the live render path.
+Textured quads are drawn onto the overlay and swapped through an active
+GLX vsync interval.  Fullscreen clients are unredirected while active.
+
+Normal startup fails if the GLX context is indirect, the renderer is
+identified as llvmpipe/softpipe/software, texture-from-pixmap is
+unavailable, vsync is unavailable, or XDamage is missing.  This prevents
+silently falling back to a CPU-bound compositor.  `GALAXY_ALLOW_SOFTWARE_GL=1`
+is reserved for the Xvfb smoke test.
+
+Frosted surfaces use a dual-Kawase shader pipeline on the GPU.  The
+current framebuffer region is captured into an RGBA8 texture, downsampled
+through a persistent FBO chain with five-tap filters, then restored with
+eight-tap upsample filters.  Textures and framebuffer objects are grown
+and reused rather than allocated per frame; `GL_CLAMP_TO_EDGE`,
+region-sized viewports, and scissored presentation avoid wraparound and
+unnecessary pixels.  The blur path contains no `glReadPixels`, XImage
+readback, or CPU pixel loop, and skips opaque 24-bit windows.
 
 Measured on a 1280×800 software-rendered X server (one core's worth of
 CPU; shell process + X server): idle desktop 69% → 30%, three tiled
@@ -387,12 +394,11 @@ suffix rather than overwriting a screenshot from the same day.
 
 - Single monitor, fixed screen size at startup (refresh-rate changes are
   detected through RandR, but screen-size changes are not applied yet).
-- The compositor repaints the full scene at the capped/display refresh
-  rate; client updates appear on the next frame.  Blur is opt-in because it
-  is expensive on some X11 drivers. Rounded corners,
-  the minimize genie, pop-ins and ghost fade-outs apply in composited mode
-  only (the software fallback renders square, unblurred surfaces and
-  minimizes without animation).
+- The compositor submits frames only for XDamage, geometry changes, or
+  active window animations.  A direct hardware GLX context,
+  `GLX_EXT_texture_from_pixmap`, `GLX_EXT_swap_control`, and XDamage are
+  mandatory.  The XRender/Cairo surface path remains available only when
+  compositing is explicitly disabled for fallback/testing.
 - SVG rasterization uses the optional GdkPixbuf runtime and installed SVG
   loader.
 - `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH;

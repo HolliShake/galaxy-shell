@@ -499,6 +499,7 @@ bool  taskbar_icon_draw(Window w, Client *c, int x, int y, int size);
 /* ------------------------------------------------------------------ */
 
 void compositor_init(bool force_off);
+void compositor_release_wallpaper_texture(void);
 bool compositor_active(void);
 unsigned long long compositor_frame_interval_us(void);
 int  compositor_refresh_rate_hz(void);
@@ -547,6 +548,7 @@ void compositor_warp_cancel(Window frame);
 /* Wallpaper (Compositor/wallpaper.c)                                    */
 void wallpaper_init(void);
 void wallpaper_paint(Picture onto);        /* draw at the ticked time    */
+Pixmap wallpaper_pixmap(void);             /* uploaded static base       */
 void wallpaper_install_root_background(void);  /* software-fallback path   */
 void wallpaper_reapply(void);                  /* Settings changed a key   */
 void wallpaper_shutdown(void);                 /* free the backdrop        */
