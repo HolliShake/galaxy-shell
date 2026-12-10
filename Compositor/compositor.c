@@ -76,6 +76,9 @@ static FN_DamageDestroy        f_damage_destroy;
 static FN_DamageSubtract       f_damage_subtract;
 static int damage_event_base = -1;
 static bool damage_available;
+static unsigned fps_frames;
+static double fps_sample_at;
+static int fps_measured;
 
 /* ------------------------------------------------------------------ */
 /* Damage list: what has to be repainted on the next frame              */
@@ -751,6 +754,26 @@ int compositor_refresh_rate_hz(void)
     return refresh_rate_hz;
 }
 
+int compositor_render_fps(void)
+{
+    return fps_measured;
+}
+
+static void compositor_note_frame(double t)
+{
+    fps_frames++;
+    if (fps_sample_at == 0.0) {
+        fps_sample_at = t;
+        return;
+    }
+    double elapsed = t - fps_sample_at;
+    if (elapsed < 1.0)
+        return;
+    fps_measured = (int)((double)fps_frames / elapsed + 0.5);
+    fps_frames = 0;
+    fps_sample_at = t;
+}
+
 void compositor_handle_event(XEvent *e)
 {
     /* Window content changed: mark the piece of the scene that shows
@@ -990,6 +1013,7 @@ void compositor_track_map(Window w)
     t->ghost = false;
     t->pop_t0 = -1.0;          /* latched on the first painted frame */
     t->pop_done = !anim_on();
+    damage_add(t->x - 4, t->y - 4, t->wd + 8, t->ht + 8);
 }
 
 /*
@@ -1345,6 +1369,7 @@ void compositor_set_alpha(Window w, double target, bool animate)
     t->target = target;
     if (!animate)
         t->alpha = target;
+    damage_add(t->x - 4, t->y - 4, t->wd + 8, t->ht + 8);
 }
 
 /*
@@ -1363,7 +1388,10 @@ void compositor_set_opacity(Window w, double opacity)
         opacity = 0.0;
     if (opacity > 1.0)
         opacity = 1.0;
+    if (opacity == t->opacity)
+        return;
     t->opacity = opacity;
+    damage_add(t->x - 4, t->y - 4, t->wd + 8, t->ht + 8);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2216,6 +2244,7 @@ void compositor_paint(double t)
 {
     if (!g_composite || !root_pic || !screen_pic)
         return;
+    compositor_note_frame(t);
     scene_time = t;
 
     static double previous_paint;
@@ -2278,11 +2307,8 @@ void compositor_paint(double t)
                 launcher_dialog_rect(&dx, &dy, &dw, &dh);
                 damage_add(dx - 8, dy - 8, dw + 16, dh + 16);
             } else {
-                XWindowAttributes gwa;
-                if (XGetWindowAttributes(dpy, tp->w, &gwa) &&
-                        gwa.class == InputOutput)
-                    damage_add(gwa.x - 8, gwa.y - 8,
-                               gwa.width + 16, gwa.height + 16);
+                damage_add(tp->x - 8, tp->y - 8,
+                           tp->wd + 16, tp->ht + 16);
             }
         }
     }

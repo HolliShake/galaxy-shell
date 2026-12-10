@@ -502,6 +502,7 @@ void compositor_init(bool force_off);
 bool compositor_active(void);
 unsigned long long compositor_frame_interval_us(void);
 int  compositor_refresh_rate_hz(void);
+int  compositor_render_fps(void);          /* measured compositor tick FPS */
 void compositor_handle_event(XEvent *e);
 void compositor_paint(double t);             /* full-scene repaint        */
 void compositor_track_create(Window w, bool override_redirect);

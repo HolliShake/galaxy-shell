@@ -46,6 +46,10 @@ int  applet_sysmon_width(void);
 int  applet_sysmon_draw(Window w, int x);
 void applet_sysmon_click(void);
 
+/* Applets/fps.c — measured compositor frame rate. */
+int  applet_fps_width(void);
+int  applet_fps_draw(Window w, int x);
+
 /* Applets/audio.c — volume over pactl (Pulse/PipeWire) or amixer
  * (ALSA); click toggles mute, wheel steps the volume. */
 int  applet_audio_width(void);

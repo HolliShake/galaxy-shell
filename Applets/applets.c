@@ -14,12 +14,13 @@
  *           audio     volume glyph + percent, wheel-adjustable
  *           battery   battery capsule + percent
  *           tray      XEmbed system-tray icons (nm-applet, pasystray)
+ *           fps       measured compositor tick rate
  *           clock     weekday + time
  *           session   sleep / logout / shutdown menu, rightmost
  *
  * Order inside a segment is the on-screen order.  When the right
  * segment must shed applets into the popover it sheds from the front
- * of this list (sysmon first), so the tray and the clock — the parts
+ * of this list (sysmon first), so the tray, clock and FPS — the parts
  * every user expects at the right edge — stay on the bar.
  */
 #include "applets.h"
@@ -41,6 +42,8 @@ const PanelApplet g_panel_applets[] = {
     { "battery",   SEG_RIGHT,  false, applet_battery_width,   applet_battery_draw,
       applet_battery_click,   nullptr             },
     { "tray",      SEG_RIGHT,  true,  applet_tray_width,      applet_tray_draw,
+      nullptr,                nullptr             },
+    { "fps",       SEG_RIGHT,  false, applet_fps_width,       applet_fps_draw,
       nullptr,                nullptr             },
     { "clock",     SEG_RIGHT,  false, applet_clock_width,     applet_clock_draw,
       applet_clock_click,     nullptr             },

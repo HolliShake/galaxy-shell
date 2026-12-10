@@ -75,6 +75,7 @@ GALAXY_SRC  := main.c \
              Applets/sni_menu.c \
              Applets/clock.c \
              Applets/sysmon.c \
+             Applets/fps.c \
              Applets/audio.c \
              Applets/battery.c \
              Applets/session.c \

@@ -170,10 +170,11 @@ that can have changed it (not once per frame), window shadows are
 pre-scaled once per size instead of resampled every frame, the blur
 scratch picture is reused instead of reallocated per blurred region, and
 scene paints during pointer drags are capped at the display rate like
-every other paint.  The tech backdrop also renders its 1920×1080-authored
-art at 2/3 scale with default antialiasing — it still oversamples the
-screen after the cover scale, and went from 31 ms to under 8 ms per
-animation tick.
+every other paint.  Window composition, scaling, masks, shadows and
+screen copies use XRender, so the X server's GPU-backed RENDER driver
+accelerates them when available.  The tech backdrop is rasterized once
+at startup and then uploaded for that path instead of being regenerated
+on every frame.
 
 Measured on a 1280×800 software-rendered X server (one core's worth of
 CPU; shell process + X server): idle desktop 69% → 30%, three tiled

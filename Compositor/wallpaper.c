@@ -601,6 +601,13 @@ void wallpaper_advance(double t)
     if (!g_composite)
         return;
 
+    /* Tech mode is authored into one image and uploaded once.  The image
+     * is then composited by XRender, allowing the X server's GPU-backed
+     * RENDER implementation to handle it without rerasterizing on the CPU
+     * on every animation tick. */
+    if (wallpaper_mode() == 3)
+        return;
+
     int fps = cfg_int("wallpaper.fps", DEFAULT_CONFIG_WALLPAPER_FPS, 10, 60);
     double q = floor(t * (double)fps + 1e-9) / (double)fps;
     static bool started;
@@ -610,23 +617,6 @@ void wallpaper_advance(double t)
     double prev_t = started ? cur_t : q;
     cur_t = q;
     started = true;
-
-    if (wallpaper_mode() == 3) {
-        /* the tech backdrop redraws its line art each tick */
-        if (neb_pic)
-            XRenderFreePicture(dpy, neb_pic);
-        if (neb_pix)
-            XFreePixmap(dpy, neb_pix);
-        neb_pic = None;
-        neb_pix = None;
-        free(neb);
-        neb = nullptr;
-        gen_base(sw, sh, 3, fmod(cur_t / 8.0, 1.0));
-        if (neb)
-            upload(32, g_argb_visual, &neb_pix, &neb_pic);
-        compositor_damage_rect(0, 0, sw, sh);
-        return;
-    }
 
     if (aurora_enabled()) {
         /* the two curtain bands, amplitude and thickness included */

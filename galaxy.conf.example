@@ -65,7 +65,8 @@ stars = 170
 shooting = true
 # Animation rate of the backdrop in frames per second, 10..60. Windows
 # and effects always run at the display rate; this only paces the
-# wallpaper itself, so a calmer sky costs less CPU.
+# wallpaper itself, so a calmer sky costs less CPU. Tech mode is rasterized
+# once and then composited by the XRender GPU path as a static base.
 fps = 30
 
 [animation]
