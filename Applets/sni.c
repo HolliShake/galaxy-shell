@@ -1,30 +1,39 @@
 /*
  * sni.c — the StatusNotifierItem tray host (Applets/).
  *
- * Modern applications (Electron, Qt6, many GNOME apps) expose their
- * tray icons through the freedesktop StatusNotifierItem (SNI)
- * protocol instead of the legacy XEmbed systray, so GalaxyShell owns
- * org.kde.StatusNotifierItemWatcher on the session bus and renders
+ * Modern applications (Electron, Qt6, many GNOME apps, pasystray, …)
+ * expose their tray icons through the freedesktop StatusNotifierItem
+ * (SNI) protocol instead of the legacy XEmbed systray, so GalaxyShell
+ * owns org.kde.StatusNotifierWatcher on the session bus and renders
  * those icons next to the XEmbed ones in the panel tray module.
  *
  * Protocol coverage:
  *   - owns org.kde.StatusNotifierWatcher (detects an existing one and
  *     stands down — only XEmbed keeps working in that case)
- *   - registers itself as a StatusNotifierHost
+ *   - announces itself as a StatusNotifierHost
  *   - RegisterStatusNotifierItem: both the name-based form
  *     ("org.kde.StatusNotifierItem-pid-1") and the path-based form
- *     (sender + "/MenuBar/…" path) register identically
- *   - reads item properties through the async org.freedesktop.DBus
- *     Properties.GetAll (never blocks the event loop): Id, Title,
- *     Status, IconName, IconPixmap, ToolTip
- *   - tracks NewIcon / NewStatus / NewTitle / NewToolTip signals and
- *     repaints, plus NameOwnerChanged for silent item removal
- *   - left click -> Activate, middle -> SecondaryActivate, right ->
- *     ContextMenu, wheel -> Scroll
- *   - icons are Cairo surfaces: the SNI IconPixmap (big-endian ARGB)
- *     is decoded into a premultiplied cairo_image_surface_t and
- *     painted through the panel canvas (gdraw_blit_surface)
- *   - hover shows the item's ToolTip in the OSD (drawn with Cairo)
+ *     (sender + "/org/ayatana/NotificationItem/<app>" path) register
+ *   - reads item properties through org.freedesktop.DBus Properties.GetAll
+ *     (Id, Title, Status, IconName, IconThemePath, IconPixmap, ToolTip,
+ *     Menu), follows PropertiesChanged and the NewIcon / NewStatus /
+ *     NewTitle / NewToolTip signals, and NameOwnerChanged for removal
+ *   - icons: a themed IconName (the item's private IconThemePath is
+ *     searched first) as a Cairo surface, else the IconPixmap that
+ *     travels on the wire
+ *   - left and right click open the item's DBusMenu when it publishes one
+ *     (Applets/sni_menu.c) — such items have no Activate or ContextMenu
+ *     method; otherwise Activate / ContextMenu, middle →
+ *     SecondaryActivate, wheel → Scroll
+ *   - hover shows the item's ToolTip in the OSD
+ *
+ * No call ever blocks and no call installs a libdbus callback.  Every
+ * call goes through the request registry below: it is answered when its
+ * reply is dispatched, or dropped at its own deadline — the shell's
+ * select() loop does not service libdbus timeouts, so a call that relied
+ * on them would wait forever.  Whatever the other end says — a value, a
+ * D-Bus error, nothing at all — ends up as an ordinary event here: the
+ * tray never crashes on an item's answer, in either direction.
  *
  * Integration with the XEmbed tray (Applets/tray.c): sni_count() /
  * sni_paint() extend the same host window with extra slots after the
@@ -36,27 +45,44 @@
 #include "galaxy/cairo_draw.h"
 #include <dbus/dbus.h>
 
-#define SNI_MAX_ITEMS       16
+#define SNI_MAX_ITEMS        16
 #define SNI_ICON_SIZE        22      /* matches TRAY_ICON_SIZE */
 #define SNI_PIXMAP_MAX     (64 * 64 * 4 + 16)
-#define SNI_PROPERTY_TIMEOUT 250     /* ms — a stuck item never freezes us */
+#define SNI_CALL_TIMEOUT   1000      /* ms to answer a call before we drop it */
+#define SNI_GIVE_UP           3     /* unanswered property reads, then drop */
+#define SNI_INTERFACE "org.kde.StatusNotifierItem"
 
-/* One registered item.  <gen> invalidates in-flight property replies
- * whose item has been replaced or removed in the meantime. */
+/*
+ * One registered item.  <service> is the bus name every call goes to:
+ * the well-known name of a name-based registration, or the unique name
+ * of the registering client for a path-based one.  <owner> is the
+ * unique name behind it, so that its signals (whose sender is always a
+ * unique name) can be matched either way.  <gen> numbers the slot's
+ * occupants: a reply or signal ticketed with an older value belongs to
+ * an item that is gone.
+ */
 typedef struct {
     bool alive;
-    char service[128];               /* bus name of the item           */
-    char path[192];                  /* its object path                 */
-    char id[128];                    /* Id property                     */
-    char title[128];                 /* Title / tooltip title           */
-    char tooltip[160];               /* tooltip description             */
-    char status[24];                 /* Active / Passive / NeedsAttention */
-    cairo_surface_t *pixmap;         /* decoded IconPixmap (owned)      */
-    unsigned long hover_since;       /* 0 = not hovered                 */
+    char service[128];
+    char owner[64];
+    char path[192];
+    char id[128];
+    char title[128];               /* Title / tooltip title           */
+    char tooltip[160];             /* tooltip description             */
+    char status[24];               /* Active / Passive / NeedsAttention */
+    char icon_name[128];           /* IconName (themed, or a path)    */
+    char icon_path[256];           /* IconThemePath                   */
+    char menu[192];                /* DBusMenu object path, '' = none */
+    cairo_surface_t *icon;         /* the named icon from the theme   */
+    cairo_surface_t *pixmap;       /* decoded IconPixmap (owned)      */
+    SniRequest *request;           /* property read in flight, null = none */
+    bool reread;                   /* it changed while that read was out */
+    unsigned failures;            /* property reads that never answered */
+    unsigned long hover_since;    /* 0 = not hovered                 */
     unsigned gen;
 } SniItem;
 
-/* An in-flight property request's slot ticket. */
+/* Every request's ticket: which slot, and which of its occupants. */
 typedef struct {
     int slot;
     unsigned gen;
@@ -67,6 +93,126 @@ static int bus_fd = -1;
 static SniItem items[SNI_MAX_ITEMS];
 static bool s_watcher_owned;
 static char s_host_name[128];
+
+/* ------------------------------------------------------------------ */
+/* Request registry: every call the host waits for                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The shell's loop integrates libdbus with a select() set and a plain
+ * read_write(0) + dispatch(); that never services libdbus timeouts and
+ * a notify function is not needed.  Each call is polled instead:
+ * dbus_pending_call_get_completed() flips once its reply (a value or
+ * an error) has been dispatched, and dbus_pending_call_steal_reply()
+ * hands it over — it aborts the process on a call that is not
+ * completed, so it is only ever called after that check.  A call that
+ * passes its deadline is cancelled and reported unanswered.
+ *
+ * <done> runs exactly once per request, never from inside libdbus, and
+ * owns <user>.  A request is unlinked before <done> runs, so <done> may
+ * cancel or issue other requests; while a pump is iterating, finished
+ * requests are only retired to a list and freed when the pump is over,
+ * which keeps the loop's cursor valid.
+ */
+struct SniRequest {
+    DBusPendingCall *call;        /* our reference, released when finished */
+    unsigned long deadline_ms;
+    SniReplyFn done;
+    void *user;
+    struct SniRequest *prev, *next;
+    bool dead;                    /* cancelled: unlinked, off the registry */
+};
+
+static SniRequest *s_requests;    /* newest first                      */
+static SniRequest *s_retired;     /* finished during a pump, to be freed */
+static int s_pumping;
+
+static void sni_retire(SniRequest *req)
+{
+    req->dead = true;
+    req->prev = nullptr;
+    if (s_pumping > 0) {
+        req->next = s_retired;
+        s_retired = req;
+    } else {
+        free(req);
+    }
+}
+
+static void sni_finish(SniRequest *req, DBusMessage *reply)
+{
+    SniReplyFn done = req->done;
+    void *user = req->user;
+    if (req->prev)
+        req->prev->next = req->next;
+    else
+        s_requests = req->next;
+    if (req->next)
+        req->next->prev = req->prev;
+    dbus_pending_call_unref(req->call);
+    sni_retire(req);
+    if (done)
+        done(reply, user);          /* it owns <user>; we still own <reply> */
+}
+
+SniRequest *sni_request(DBusMessage *call, unsigned timeout_ms,
+                        SniReplyFn done, void *user)
+{
+    if (!bus || !call)
+        return nullptr;
+    DBusPendingCall *pending = nullptr;
+    if (!dbus_connection_send_with_reply(bus, call, &pending, (int)timeout_ms) ||
+            !pending)
+        return nullptr;
+
+    SniRequest *req = xmalloc(sizeof *req);
+    *req = (SniRequest){
+        .call = pending,
+        .deadline_ms = now_ms() + timeout_ms,
+        .done = done,
+        .user = user,
+        .next = s_requests,
+    };
+    if (s_requests)
+        s_requests->prev = req;
+    s_requests = req;
+    return req;
+}
+
+void sni_request_cancel(SniRequest *req)
+{
+    if (!req || req->dead)
+        return;
+    dbus_pending_call_cancel(req->call);
+    sni_finish(req, nullptr);
+}
+
+static void sni_requests_pump(void)
+{
+    unsigned long now = now_ms();
+    s_pumping++;
+    SniRequest *req = s_requests, *next;
+    while (req) {
+        next = req->next;
+        DBusMessage *reply = nullptr;
+        if (dbus_pending_call_get_completed(req->call))
+            reply = dbus_pending_call_steal_reply(req->call);
+        if (reply || now >= req->deadline_ms)
+            sni_finish(req, reply); /* may retire <next> through <done> */
+        if (reply)
+            dbus_message_unref(reply);
+        if (next && next->dead)
+            break;                  /* the rest continues on the next pump */
+        req = next;
+    }
+    if (--s_pumping == 0) {
+        while (s_retired) {
+            SniRequest *dead = s_retired;
+            s_retired = dead->next;
+            free(dead);
+        }
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /* Small D-Bus helpers                                                 */
@@ -80,6 +226,26 @@ static SniItem *sni_find(const char *service)
     return nullptr;
 }
 
+/*
+ * sni_find_sender() — the item a signal's sender belongs to.  A signal
+ * always carries a unique name: that is the service itself for a
+ * path-based registration, and the owner behind a name-based one.
+ */
+static SniItem *sni_find_sender(const char *sender)
+{
+    if (!sender)
+        return nullptr;
+    for (int i = 0; i < SNI_MAX_ITEMS; i++) {
+        SniItem *item = &items[i];
+        if (!item->alive)
+            continue;
+        if (strcmp(item->service, sender) == 0 ||
+                (item->owner[0] && strcmp(item->owner, sender) == 0))
+            return item;
+    }
+    return nullptr;
+}
+
 static void sni_send(DBusMessage *message)
 {
     if (bus && message) {
@@ -89,21 +255,25 @@ static void sni_send(DBusMessage *message)
     }
 }
 
-static DBusMessage *sni_call(DBusMessage *message)
+/*
+ * sni_append_string() / sni_append_int32() — append one argument to a
+ * method call through the iterator API.  Unlike the varargs of
+ * dbus_message_append_args(), which makes it all too easy to pass an
+ * array in a struct where a pointer to the value is required, these
+ * take the value itself and cannot be given the wrong thing.
+ */
+static bool sni_append_string(DBusMessage *call, const char *text)
 {
-    if (!bus || !message)
-        return nullptr;
-    DBusError error;
-    dbus_error_init(&error);
-    DBusMessage *reply = dbus_connection_send_with_reply_and_block(
-        bus, message, SNI_PROPERTY_TIMEOUT, &error);
-    dbus_message_unref(message);
-    if (dbus_error_is_set(&error)) {
-        /* items vanishing mid-call are routine, not worth a warning */
-        dbus_error_free(&error);
-        return nullptr;
-    }
-    return reply;
+    DBusMessageIter iter;
+    dbus_message_iter_init_append(call, &iter);
+    return dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &text);
+}
+
+static bool sni_append_int32(DBusMessage *call, int32_t value)
+{
+    DBusMessageIter iter;
+    dbus_message_iter_init_append(call, &iter);
+    return dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &value);
 }
 
 /*
@@ -115,12 +285,21 @@ static void sni_emit(const char *member, const char *service)
         "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", member);
     if (!signal)
         return;
-    if (service) {
-        const char *arg = service;
-        dbus_message_append_args(signal, DBUS_TYPE_STRING, &arg,
-                                  DBUS_TYPE_INVALID);
-    }
+    if (service)
+        sni_append_string(signal, service);
     sni_send(signal);
+}
+
+static void sni_add_match(const char *rule)
+{
+    DBusError error;
+    dbus_error_init(&error);
+    dbus_bus_add_match(bus, rule, &error);
+    if (dbus_error_is_set(&error)) {
+        fprintf(stderr, GALAXY_NAME ": SNI match rule failed: %s\n",
+                error.message);
+        dbus_error_free(&error);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,7 +380,7 @@ static cairo_surface_t *sni_decode_pixmap(DBusMessageIter *outer)
 }
 
 /* ------------------------------------------------------------------ */
-/* Property reads (async, never block the loop)                        */
+/* Property reads (polled, never block the loop)                      */
 /* ------------------------------------------------------------------ */
 
 static void sni_read_properties(SniItem *item);
@@ -214,127 +393,242 @@ static void sni_item_changed(SniItem *item, bool relayout)
         panel_update();                /* just repaint the icons         */
 }
 
+static void sni_copy_string(DBusMessageIter *value, char *out, size_t size)
+{
+    const char *s = nullptr;
+    dbus_message_iter_get_basic(value, &s);
+    snprintf(out, size, "%s", s ? s : "");
+}
+
 /*
- * properties_reply() — a pending GetAll answered: merge the dict into
- * the item's snapshot.  The ticket's generation guards against the
- * slot having been recycled while the reply was in flight.
+ * sni_apply_property() — merge one property into the item's snapshot.
+ * Returns true for the two name properties the icon lookup depends on,
+ * so the caller can re-resolve the icon afterwards.
  */
-static void properties_reply(DBusPendingCall *pending, void *user)
+static bool sni_apply_property(SniItem *item, const char *key,
+                              DBusMessageIter *value)
+{
+    int type = dbus_message_iter_get_arg_type(value);
+    if (!strcmp(key, "Id") && type == DBUS_TYPE_STRING) {
+        sni_copy_string(value, item->id, sizeof item->id);
+    } else if (!strcmp(key, "Title") && type == DBUS_TYPE_STRING) {
+        sni_copy_string(value, item->title, sizeof item->title);
+    } else if (!strcmp(key, "Status") && type == DBUS_TYPE_STRING) {
+        sni_copy_string(value, item->status, sizeof item->status);
+        if (!item->status[0])
+            snprintf(item->status, sizeof item->status, "Active");
+    } else if (!strcmp(key, "IconName") && type == DBUS_TYPE_STRING) {
+        sni_copy_string(value, item->icon_name, sizeof item->icon_name);
+        return true;
+    } else if (!strcmp(key, "IconThemePath") && type == DBUS_TYPE_STRING) {
+        sni_copy_string(value, item->icon_path, sizeof item->icon_path);
+        return true;
+    } else if (!strcmp(key, "IconPixmap")) {
+        cairo_surface_t *pixmap = sni_decode_pixmap(value);
+        if (pixmap) {
+            if (item->pixmap)
+                cairo_surface_destroy(item->pixmap);
+            item->pixmap = pixmap;
+        }
+    } else if (!strcmp(key, "Menu") &&
+               (type == DBUS_TYPE_OBJECT_PATH || type == DBUS_TYPE_STRING)) {
+        /* the spec says object path; items built on older toolkits send
+         * the same value as a string */
+        sni_copy_string(value, item->menu, sizeof item->menu);
+    } else if (!strcmp(key, "ToolTip")) {
+        /* (s(iiay)ss): icon, pixmap, title, description */
+        DBusMessageIter tip;
+        dbus_message_iter_recurse(value, &tip);
+        if (dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRING)
+            dbus_message_iter_next(&tip);          /* icon name */
+        if (dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRUCT)
+            dbus_message_iter_next(&tip);          /* pixmap   */
+        if (dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRING)
+            sni_copy_string(&tip, item->title, sizeof item->title);
+        if (dbus_message_iter_next(&tip) &&
+                dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRING)
+            sni_copy_string(&tip, item->tooltip, sizeof item->tooltip);
+    }
+    return false;
+}
+
+/*
+ * sni_resolve_icon() — load the item's named icon.  IconThemePath comes
+ * first: an application that ships its own icons points at its private
+ * directory, which no theme lookup knows about.  An IconName that is
+ * an absolute path is a file; anything else goes through the theme
+ * search.  Nothing found leaves <icon> null and the wire pixmap (or the
+ * placeholder) is painted instead.
+ */
+static void sni_resolve_icon(SniItem *item)
+{
+    cairo_surface_t *named = nullptr;
+    if (item->icon_name[0] == '/')
+        named = icon_surface(item->icon_name, SNI_ICON_SIZE);
+    else if (item->icon_name[0]) {
+        if (item->icon_path[0])
+            named = icon_surface_in_dir(item->icon_path, item->icon_name,
+                                        SNI_ICON_SIZE);
+        if (!named)
+            named = icon_surface(item->icon_name, SNI_ICON_SIZE);
+    }
+    if (item->icon)
+        cairo_surface_destroy(item->icon);
+    item->icon = named;
+}
+
+static void sni_free_surfaces(SniItem *item)
+{
+    if (item->icon)
+        cairo_surface_destroy(item->icon);
+    if (item->pixmap)
+        cairo_surface_destroy(item->pixmap);
+    item->icon = item->pixmap = nullptr;
+}
+
+static void sni_remove(int slot);
+
+/*
+ * properties_done() — the property read answered (or did not).  The
+ * ticket's generation guards against the slot having been recycled
+ * while the reply was in flight.  A successful GetAll is a full
+ * snapshot, so the icon and menu fields are rebuilt from scratch: an
+ * icon the item dropped is really gone.
+ */
+static void properties_done(DBusMessage *reply, void *user)
 {
     SniTicket *ticket = user;
-    SniItem *item = ticket->slot >= 0 && ticket->slot < SNI_MAX_ITEMS
-        ? &items[ticket->slot] : nullptr;
-    if (!item || !item->alive || item->gen != ticket->gen) {
-        free(ticket);
+    int slot = ticket->slot;
+    unsigned gen = ticket->gen;
+    free(ticket);
+    if (slot < 0 || slot >= SNI_MAX_ITEMS)
+        return;
+    SniItem *item = &items[slot];
+    item->request = nullptr;          /* this read is over, whatever came */
+
+    if (!item->alive || item->gen != gen)
+        return;                      /* recycled slot, or removed */
+
+    if (!reply || dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_METHOD_RETURN) {
+        /* a D-Bus error (an item that implements no Properties) or no
+         * answer at all: give it a couple more chances, then drop it */
+        if (++item->failures >= SNI_GIVE_UP)
+            sni_remove(slot);
         return;
     }
+    item->failures = 0;
 
-    DBusMessage *reply = dbus_pending_call_steal_reply(pending);
-    if (reply && dbus_message_get_type(reply) == DBUS_MESSAGE_TYPE_METHOD_RETURN) {
-        DBusMessageIter iter;
-        if (dbus_message_iter_init(reply, &iter) &&
-                dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_ARRAY) {
-            DBusMessageIter dict;
-            dbus_message_iter_recurse(&iter, &dict);
-            for (; dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY;
-                    dbus_message_iter_next(&dict)) {
-                DBusMessageIter entry, value;
-                const char *key = nullptr;
-                dbus_message_iter_recurse(&dict, &entry);
-                if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_STRING)
-                    continue;
-                dbus_message_iter_get_basic(&entry, &key);
-                if (!dbus_message_iter_next(&entry))
-                    continue;
-                if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT)
-                    continue;
-                dbus_message_iter_recurse(&entry, &value);
+    DBusMessageIter iter, dict;
+    if (!dbus_message_iter_init(reply, &iter) ||
+            dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_ARRAY)
+        return;
+    dbus_message_iter_recurse(&iter, &dict);
 
-                if (!key)
-                    continue;
-                if (strcmp(key, "Id") == 0 &&
-                        dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_STRING) {
-                    const char *s = nullptr;
-                    dbus_message_iter_get_basic(&value, &s);
-                    snprintf(item->id, sizeof item->id, "%s", s ? s : "");
-                } else if (strcmp(key, "Title") == 0 &&
-                        dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_STRING) {
-                    const char *s = nullptr;
-                    dbus_message_iter_get_basic(&value, &s);
-                    snprintf(item->title, sizeof item->title, "%s", s ? s : "");
-                } else if (strcmp(key, "Status") == 0 &&
-                        dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_STRING) {
-                    const char *s = nullptr;
-                    dbus_message_iter_get_basic(&value, &s);
-                    snprintf(item->status, sizeof item->status, "%s",
-                             s ? s : "Active");
-                } else if (strcmp(key, "IconPixmap") == 0) {
-                    cairo_surface_t *pixmap = sni_decode_pixmap(&value);
-                    if (pixmap) {
-                        if (item->pixmap)
-                            cairo_surface_destroy(item->pixmap);
-                        item->pixmap = pixmap;
-                    }
-                } else if (strcmp(key, "ToolTip") == 0) {
-                    /* (s(iiay)ss): icon, pixmap, title, description */
-                    DBusMessageIter tip;
-                    dbus_message_iter_recurse(&value, &tip);
-                    if (dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRING)
-                        dbus_message_iter_next(&tip);          /* icon name */
-                    if (dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRUCT)
-                        dbus_message_iter_next(&tip);          /* pixmap   */
-                    if (dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRING) {
-                        const char *s = nullptr;
-                        dbus_message_iter_get_basic(&tip, &s);
-                        snprintf(item->title, sizeof item->title, "%s", s ? s : "");
-                    }
-                    if (dbus_message_iter_next(&tip) &&
-                            dbus_message_iter_get_arg_type(&tip) == DBUS_TYPE_STRING) {
-                        const char *s = nullptr;
-                        dbus_message_iter_get_basic(&tip, &s);
-                        snprintf(item->tooltip, sizeof item->tooltip, "%s", s ? s : "");
-                    }
-                }
-            }
-        }
+    bool icons_changed = false;
+    char menu_before[192];           /* an open menu belongs to this path */
+    snprintf(menu_before, sizeof menu_before, "%s", item->menu);
+    item->icon_name[0] = item->icon_path[0] = item->menu[0] = '\0';
+    if (item->pixmap) {
+        cairo_surface_destroy(item->pixmap);
+        item->pixmap = nullptr;
     }
-    if (reply)
-        dbus_message_unref(reply);
-    free(ticket);
+    if (item->icon) {
+        cairo_surface_destroy(item->icon);
+        item->icon = nullptr;
+    }
+    for (; dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY;
+            dbus_message_iter_next(&dict)) {
+        DBusMessageIter entry, value;
+        const char *key = nullptr;
+        dbus_message_iter_recurse(&dict, &entry);
+        if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_STRING)
+            continue;
+        dbus_message_iter_get_basic(&entry, &key);
+        if (!dbus_message_iter_next(&entry) ||
+                dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT)
+            continue;
+        dbus_message_iter_recurse(&entry, &value);
+        if (key)
+            icons_changed |= sni_apply_property(item, key, &value);
+    }
+    sni_resolve_icon(item);
+
+    if (menu_before[0] && strcmp(menu_before, item->menu) != 0)
+        sni_menu_item_gone(slot);
+
+    if (item->reread) {              /* it changed while this read was out */
+        item->reread = false;
+        sni_read_properties(item);
+    }
     sni_item_changed(item, false);
 }
 
 /*
- * sni_read_properties() — issue the async GetAll for one item.
+ * sni_read_properties() — issue the GetAll for one item.  At most one
+ * read per item is in flight; one requested meanwhile is folded into
+ * it and repeated the moment it lands, so a chatty item cannot pile up
+ * calls faster than it answers them.
  */
 static void sni_read_properties(SniItem *item)
 {
-    if (!bus)
+    if (!bus || !item->alive)
         return;
-    int slot = (int)(item - items);
-    item->gen++;
-
+    if (item->request) {
+        item->reread = true;
+        return;
+    }
     DBusMessage *call = dbus_message_new_method_call(
         item->service, item->path, "org.freedesktop.DBus.Properties", "GetAll");
     if (!call)
         return;
-    const char *iface = "org.kde.StatusNotifierItem";
-    if (!dbus_message_append_args(call, DBUS_TYPE_STRING, &iface,
-                                  DBUS_TYPE_INVALID)) {
+    if (!sni_append_string(call, SNI_INTERFACE)) {
         dbus_message_unref(call);
         return;
     }
-
     SniTicket *ticket = xmalloc(sizeof *ticket);
-    *ticket = (SniTicket){ slot, item->gen };
-    DBusPendingCall *pending = nullptr;
-    if (dbus_connection_send_with_reply(bus, call, &pending,
-                                        SNI_PROPERTY_TIMEOUT) && pending) {
-        dbus_pending_call_set_notify(pending, properties_reply, ticket, nullptr);
-        dbus_pending_call_unref(pending);
-    } else {
+    *ticket = (SniTicket){ .slot = (int)(item - items), .gen = item->gen };
+    item->request = sni_request(call, SNI_CALL_TIMEOUT, properties_done, ticket);
+    dbus_message_unref(call);
+    if (!item->request)
         free(ticket);
+}
+
+/*
+ * owner_done() — GetNameOwner answered for a name-based registration:
+ * remember the unique name so the item's signals can be matched.
+ */
+static void owner_done(DBusMessage *reply, void *user)
+{
+    SniTicket *ticket = user;
+    int slot = ticket->slot;
+    unsigned gen = ticket->gen;
+    free(ticket);
+    if (slot < 0 || slot >= SNI_MAX_ITEMS)
+        return;
+    SniItem *item = &items[slot];
+    if (!item->alive || item->gen != gen)
+        return;
+    DBusMessageIter iter;
+    if (reply && dbus_message_get_type(reply) == DBUS_MESSAGE_TYPE_METHOD_RETURN &&
+            dbus_message_iter_init(reply, &iter) &&
+            dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_STRING)
+        sni_copy_string(&iter, item->owner, sizeof item->owner);
+}
+
+static void sni_resolve_owner(SniItem *item)
+{
+    DBusMessage *call = dbus_message_new_method_call(
+            DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "GetNameOwner");
+    if (!call)
+        return;
+    if (!sni_append_string(call, item->service)) {
+        dbus_message_unref(call);
+        return;
     }
+    SniTicket *ticket = xmalloc(sizeof *ticket);
+    *ticket = (SniTicket){ .slot = (int)(item - items), .gen = item->gen };
+    if (!sni_request(call, SNI_CALL_TIMEOUT, owner_done, ticket))
+        free(ticket);
     dbus_message_unref(call);
 }
 
@@ -347,15 +641,23 @@ static void sni_remove(int slot)
     SniItem *item = &items[slot];
     if (!item->alive)
         return;
-    item->alive = false;
-    if (item->pixmap)
-        cairo_surface_destroy(item->pixmap);
-    item->pixmap = nullptr;
+    item->alive = false;             /* before the cancel: its done()
+                                      * function must see the item gone */
+    sni_menu_item_gone(slot);
+    sni_request_cancel(item->request); /* no-op once it already landed */
+    item->request = nullptr;
+    item->reread = false;
+    sni_free_surfaces(item);
     sni_emit("StatusNotifierItemUnregistered", item->service);
-    sni_item_changed(item, true);
+    tray_notify_layout();
 }
 
-static void sni_add(const char *service, const char *path)
+/*
+ * sni_add() — a registration arrived.  <owner> is the sender for a
+ * path-based registration (the sender is the item's own connection);
+ * a name-based registration learns its owner with GetNameOwner.
+ */
+static void sni_add(const char *service, const char *path, const char *owner)
 {
     if (sni_find(service))                    /* already registered */
         return;
@@ -371,14 +673,20 @@ static void sni_add(const char *service, const char *path)
     }
 
     SniItem *item = &items[slot];
-    *item = (SniItem){ .alive = true, .gen = 0 };
+    unsigned gen = item->gen + 1;            /* a new occupant          */
+    memset(item, 0, sizeof *item);
+    item->alive = true;
+    item->gen = gen;
     snprintf(item->service, sizeof item->service, "%s", service);
+    snprintf(item->owner, sizeof item->owner, "%s", owner ? owner : "");
     snprintf(item->path, sizeof item->path, "%s", path);
     snprintf(item->status, sizeof item->status, "Active");
 
     sni_emit("StatusNotifierItemRegistered", item->service);
+    if (!item->owner[0])
+        sni_resolve_owner(item);
     sni_read_properties(item);
-    sni_item_changed(item, true);
+    tray_notify_layout();
 }
 
 /* ------------------------------------------------------------------ */
@@ -414,9 +722,9 @@ static void handle_register_item(DBusMessage *message)
     if (!sender)
         return;
     if (arg[0] == '/')
-        sni_add(sender, arg);              /* path-based registration */
+        sni_add(sender, arg, sender);         /* path-based registration */
     else
-        sni_add(arg, "/StatusNotifierItem"); /* name-based registration */
+        sni_add(arg, "/StatusNotifierItem", nullptr); /* name-based one */
 }
 
 static void handle_register_host(DBusMessage *message)
@@ -461,8 +769,8 @@ static DBusMessage *watcher_get_property(DBusMessage *message,
     } else if (strcmp(property, "RegisteredStatusNotifierItems") == 0) {
         DBusMessageIter array;
         if (!dbus_message_iter_open_container(
-                    &iter, DBUS_TYPE_VARIANT, DBUS_TYPE_ARRAY_AS_STRING
-                    DBUS_TYPE_STRING_AS_STRING, &variant) ||
+                &iter, DBUS_TYPE_VARIANT, DBUS_TYPE_ARRAY_AS_STRING
+                DBUS_TYPE_STRING_AS_STRING, &variant) ||
                 !dbus_message_iter_open_container(&variant, DBUS_TYPE_ARRAY,
                                                   DBUS_TYPE_STRING_AS_STRING,
                                                   &array))
@@ -651,12 +959,9 @@ static void watcher_message(DBusMessage *message)
 
 static void item_signal(DBusMessage *message)
 {
-    const char *sender = dbus_message_get_sender(message);
     const char *member = dbus_message_get_member(message);
-    if (!sender || !member)
-        return;
-    SniItem *item = sni_find(sender);
-    if (!item)
+    SniItem *item = sni_find_sender(dbus_message_get_sender(message));
+    if (!item || !member)
         return;                       /* not one of ours (yet)          */
 
     if (strcmp(member, "NewIcon") == 0 ||
@@ -678,6 +983,74 @@ static void item_signal(DBusMessage *message)
     }
 }
 
+/*
+ * properties_changed() — org.freedesktop.DBus.Properties.PropertiesChanged
+ * on an item: apply what changed, and re-read what was invalidated.
+ * The StatusNotifierItem spec has its own New* signals, but items built
+ * on toolkits that emit the standard one are followed too.
+ */
+static void properties_changed(DBusMessage *message)
+{
+    DBusMessageIter iter, changed;
+    const char *interface = nullptr;
+    if (!dbus_message_iter_init(message, &iter) ||
+            dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING)
+        return;
+    dbus_message_iter_get_basic(&iter, &interface);
+    if (!interface || strcmp(interface, SNI_INTERFACE) != 0)
+        return;
+    SniItem *item = sni_find_sender(dbus_message_get_sender(message));
+    if (!item)
+        return;
+    if (!dbus_message_iter_next(&iter) ||
+            dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_ARRAY)
+        return;
+
+    bool icons_changed = false, relayout = false, invalid = false;
+    char menu_before[192];
+    snprintf(menu_before, sizeof menu_before, "%s", item->menu);
+    dbus_message_iter_recurse(&iter, &changed);
+    for (; dbus_message_iter_get_arg_type(&changed) == DBUS_TYPE_DICT_ENTRY;
+            dbus_message_iter_next(&changed)) {
+        DBusMessageIter entry, value;
+        const char *key = nullptr;
+        dbus_message_iter_recurse(&changed, &entry);
+        if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_STRING)
+            continue;
+        dbus_message_iter_get_basic(&entry, &key);
+        if (!dbus_message_iter_next(&entry) ||
+                dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT)
+            continue;
+        dbus_message_iter_recurse(&entry, &value);
+        if (!key)
+            continue;
+        icons_changed |= sni_apply_property(item, key, &value);
+        if (strcmp(key, "Status") == 0)
+            relayout = true;
+    }
+    if (icons_changed)
+        sni_resolve_icon(item);
+    if (menu_before[0] && strcmp(menu_before, item->menu) != 0)
+        sni_menu_item_gone((int)(item - items));
+
+    /* the third argument lists properties whose value did not travel */
+    if (dbus_message_iter_next(&iter) &&
+            dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_ARRAY) {
+        DBusMessageIter names;
+        dbus_message_iter_recurse(&iter, &names);
+        invalid = dbus_message_iter_get_arg_type(&names) == DBUS_TYPE_STRING;
+    }
+    if (invalid)
+        sni_read_properties(item);
+    sni_item_changed(item, relayout);
+}
+
+/*
+ * name_owner_changed() — a bus name appeared, changed hands or
+ * vanished.  Every item dies with the connection behind it; a
+ * well-known name that merely appeared belongs to an item that
+ * registered before its NameAcquired — resolve its owner then.
+ */
 static void name_owner_changed(DBusMessage *message)
 {
     DBusMessageIter iter;
@@ -694,40 +1067,42 @@ static void name_owner_changed(DBusMessage *message)
             dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING)
         return;
     dbus_message_iter_get_basic(&iter, &new_owner);
+    if (!name)
+        return;
+    bool gone = !new_owner || !*new_owner;
 
-    if (name && (!new_owner || !*new_owner)) {
-        /* the name is gone: drop items registered under it.  Items
-         * registered by unique sender name carry that name directly. */
-        for (int i = 0; i < SNI_MAX_ITEMS; i++)
-            if (items[i].alive && strcmp(items[i].service, name) == 0)
+    for (int i = SNI_MAX_ITEMS - 1; i >= 0; i--) {
+        SniItem *item = &items[i];
+        if (!item->alive)
+            continue;
+        bool by_owner = item->owner[0] && strcmp(item->owner, name) == 0;
+        if (by_owner) {              /* a unique name never changes hands */
+            if (gone)
                 sni_remove(i);
-        if (bus)
-            dbus_connection_flush(bus);
+        } else if (strcmp(item->service, name) == 0) {
+            if (!gone && !*old_owner)
+                sni_resolve_owner(item); /* the item's own name, late */
+            else
+                sni_remove(i);       /* gone, or a new owner took it   */
+        }
     }
 }
 
-static void dispatch_message(DBusMessage *message)
+static void dispatch_signal(DBusMessage *message)
 {
     const char *interface = dbus_message_get_interface(message);
-    const char *path = dbus_message_get_path(message);
-
-    switch (dbus_message_get_type(message)) {
-    case DBUS_MESSAGE_TYPE_METHOD_CALL:
-        if (path && strcmp(path, "/StatusNotifierWatcher") == 0)
-            watcher_message(message);
-        break;
-    case DBUS_MESSAGE_TYPE_SIGNAL:
-        if (!interface)
-            break;
-        if (strcmp(interface, "org.kde.StatusNotifierItem") == 0)
-            item_signal(message);
-        else if (strcmp(interface, "org.freedesktop.DBus") == 0 &&
-                 strcmp(dbus_message_get_member(message),
-                        "NameOwnerChanged") == 0)
+    if (!interface)
+        return;
+    if (strcmp(interface, SNI_INTERFACE) == 0)
+        item_signal(message);
+    else if (strcmp(interface, "com.canonical.dbusmenu") == 0)
+        sni_menu_dispatch(message);
+    else if (strcmp(interface, "org.freedesktop.DBus") == 0) {
+        const char *member = dbus_message_get_member(message);
+        if (member && strcmp(member, "NameOwnerChanged") == 0)
             name_owner_changed(message);
-        break;
-    default:
-        break;
+        else if (member && strcmp(member, "PropertiesChanged") == 0)
+            properties_changed(message);
     }
 }
 
@@ -749,15 +1124,19 @@ static DBusHandlerResult watcher_vtable(DBusConnection *connection,
 
 /*
  * sni_filter() — the message filter every broadcast passes through:
- * item signals (NewIcon / NewStatus / …) and NameOwnerChanged.
+ * item signals, property changes, DBusMenu updates and NameOwnerChanged.
+ * A signal it has seen is fully handled: it is not offered to the pop
+ * loop as well, so nothing is ever processed twice.
  */
 static DBusHandlerResult sni_filter(DBusConnection *connection,
                                     DBusMessage *message, void *user)
 {
     (void)connection;
     (void)user;
-    if (dbus_message_get_type(message) == DBUS_MESSAGE_TYPE_SIGNAL)
-        dispatch_message(message);
+    if (dbus_message_get_type(message) == DBUS_MESSAGE_TYPE_SIGNAL) {
+        dispatch_signal(message);
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
     return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
 
@@ -796,35 +1175,25 @@ void sni_init(void)
     }
     s_watcher_owned = true;
 
-    /* Register ourselves as the host, as the protocol asks. */
+    /* Take the host name the protocol asks hosts to register with, and
+     * announce ourselves.  The watcher that would take the
+     * RegisterStatusNotifierHost call is this very process: a call to
+     * it could only ever be answered from inside our own dispatch, so
+     * the announcement is made directly. */
     snprintf(s_host_name, sizeof s_host_name,
              "org.kde.StatusNotifierHost_%d_%d", getpid(), 1);
     dbus_bus_request_name(bus, s_host_name, DBUS_NAME_FLAG_DO_NOT_QUEUE, &error);
     if (dbus_error_is_set(&error))
         dbus_error_free(&error);
-    DBusMessage *call = dbus_message_new_method_call(
-        "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
-        "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierHost");
-    if (call) {
-        const char *arg = s_host_name;
-        dbus_message_append_args(call, DBUS_TYPE_STRING, &arg,
-                                 DBUS_TYPE_INVALID);
-        DBusMessage *reply = sni_call(call);
-        if (reply)
-            dbus_message_unref(reply);
-    }
     sni_emit("StatusNotifierHostRegistered", nullptr);
 
     /* Watch item signals and name losses. */
-    dbus_bus_add_match(bus, "type='signal',interface='org.kde.StatusNotifierItem'",
-                       &error);
-    if (dbus_error_is_set(&error))
-        dbus_error_free(&error);
-    dbus_bus_add_match(bus, "type='signal',sender='org.freedesktop.DBus',"
-                      "interface='org.freedesktop.DBus',member='NameOwnerChanged'",
-                       &error);
-    if (dbus_error_is_set(&error))
-        dbus_error_free(&error);
+    sni_add_match("type='signal',interface='" SNI_INTERFACE "'");
+    sni_add_match("type='signal',sender='org.freedesktop.DBus',"
+                  "interface='org.freedesktop.DBus',member='NameOwnerChanged'");
+    sni_add_match("type='signal',interface='org.freedesktop.DBus',"
+                  "member='PropertiesChanged'");
+    sni_add_match("type='signal',interface='com.canonical.dbusmenu'");
 
     /* Route the watcher's method calls and the item broadcasts: dispatch
      * needs an object path handler for the former and a filter for the
@@ -856,7 +1225,12 @@ void sni_dispatch(fd_set *readable)
 {
     if (!bus)
         return;
-    if (readable && bus_fd >= 0 && !FD_ISSET(bus_fd, readable))
+    /* libdbus keeps a queued message in its own buffer until one of its
+     * io calls runs, so besides readability the loop must come here
+     * whenever something is waiting to go out — otherwise a call made
+     * after the last arrival (a click's menu request) never leaves. */
+    if (readable && bus_fd >= 0 && !FD_ISSET(bus_fd, readable) &&
+            !dbus_connection_has_messages_to_send(bus))
         return;
     if (!dbus_connection_read_write(bus, 0)) {
         sni_shutdown();
@@ -868,22 +1242,35 @@ void sni_dispatch(fd_set *readable)
     while (dbus_connection_dispatch(bus) == DBUS_DISPATCH_DATA_REMAINS) {}
     DBusMessage *message;
     while ((message = dbus_connection_pop_message(bus)) != nullptr) {
-        dispatch_message(message);
+        if (dbus_message_get_type(message) == DBUS_MESSAGE_TYPE_METHOD_CALL &&
+                dbus_message_get_path(message) &&
+                strcmp(dbus_message_get_path(message), "/StatusNotifierWatcher") == 0)
+            watcher_message(message);
+        else if (dbus_message_get_type(message) == DBUS_MESSAGE_TYPE_SIGNAL)
+            dispatch_signal(message);
         dbus_message_unref(message);
     }
+    sni_requests_pump();             /* answers that landed, calls that timed out */
+}
+
+void sni_tick(void)
+{
+    if (bus)
+        sni_requests_pump();         /* a silent bus still has deadlines */
 }
 
 void sni_shutdown(void)
 {
     if (!bus)
         return;
+    sni_menu_shutdown();                     /* it may be waiting on a call */
     for (int i = 0; i < SNI_MAX_ITEMS; i++)
-        if (items[i].alive) {
-            items[i].alive = false;
-            if (items[i].pixmap)
-                cairo_surface_destroy(items[i].pixmap);
-            items[i].pixmap = nullptr;
-        }
+        items[i].alive = false;              /* first: their pending reads
+                                              * must not count as failures */
+    while (s_requests)
+        sni_request_cancel(s_requests);      /* reports each as unanswered */
+    for (int i = 0; i < SNI_MAX_ITEMS; i++)
+        sni_free_surfaces(&items[i]);
     if (s_watcher_owned) {
         dbus_bus_release_name(bus, "org.kde.StatusNotifierWatcher", nullptr);
         dbus_bus_release_name(bus, s_host_name, nullptr);
@@ -893,6 +1280,11 @@ void sni_shutdown(void)
     dbus_connection_unref(bus);
     bus = nullptr;
     bus_fd = -1;
+}
+
+DBusConnection *sni_bus(void)
+{
+    return bus;
 }
 
 /* ------------------------------------------------------------------ */
@@ -912,9 +1304,29 @@ int sni_count(void)
     return n;
 }
 
+/* The item visible at tray-window x <px>, or null; its slot x in <slot_x>. */
+static SniItem *sni_at_tray_x(int px, int xembed_end, int *slot_x)
+{
+    int x = xembed_end;
+    for (int i = 0; i < SNI_MAX_ITEMS; i++) {
+        SniItem *item = &items[i];
+        if (!item->alive || strcmp(item->status, "Passive") == 0)
+            continue;
+        if (px >= x && px < x + SNI_ICON_SIZE) {
+            if (slot_x)
+                *slot_x = x;
+            return item;
+        }
+        x += SNI_ICON_SIZE;
+    }
+    return nullptr;
+}
+
 /*
  * sni_paint() — paint every visible SNI icon from <x> rightward on
  * the tray host window through the Cairo canvas; returns the end x.
+ * A themed icon wins over the wire pixmap; until either arrives a quiet
+ * placeholder diamond keeps the slot.
  */
 int sni_paint(Window w, int x, int y)
 {
@@ -924,23 +1336,24 @@ int sni_paint(Window w, int x, int y)
         SniItem *item = &items[i];
         if (!item->alive || strcmp(item->status, "Passive") == 0)
             continue;
-        if (drawing && item->pixmap) {
-            int iw = cairo_image_surface_get_width(item->pixmap);
-            int ih = cairo_image_surface_get_height(item->pixmap);
+        cairo_surface_t *image = item->icon ? item->icon : item->pixmap;
+        if (drawing && image) {
+            int iw = cairo_image_surface_get_width(image);
+            int ih = cairo_image_surface_get_height(image);
             if (iw > 0 && ih > 0) {
                 double fit = (double)SNI_ICON_SIZE / (iw > ih ? iw : ih);
                 cairo_save(canvas.context);
                 cairo_set_operator(canvas.context, CAIRO_OPERATOR_OVER);
                 cairo_translate(canvas.context,
-                                 x + (SNI_ICON_SIZE - iw * fit) / 2,
-                                 y + (SNI_ICON_SIZE - ih * fit) / 2);
+                                x + (SNI_ICON_SIZE - iw * fit) / 2,
+                                y + (SNI_ICON_SIZE - ih * fit) / 2);
                 cairo_scale(canvas.context, fit, fit);
-                cairo_set_source_surface(canvas.context, item->pixmap, 0, 0);
+                cairo_set_source_surface(canvas.context, image, 0, 0);
                 cairo_paint(canvas.context);
                 cairo_restore(canvas.context);
             }
         } else if (drawing) {
-            /* no pixmap (yet): a quiet placeholder dot keeps the slot */
+            /* no icon (yet): a quiet placeholder keeps the slot */
             double cx = x + SNI_ICON_SIZE / 2.0;
             double cy = y + SNI_ICON_SIZE / 2.0;
             cairo_save(canvas.context);
@@ -960,57 +1373,56 @@ int sni_paint(Window w, int x, int y)
     return x;
 }
 
-static SniItem *sni_at_tray_x(int px, int xembed_end)
-{
-    int x = xembed_end;
-    for (int i = 0; i < SNI_MAX_ITEMS; i++) {
-        SniItem *item = &items[i];
-        if (!item->alive || strcmp(item->status, "Passive") == 0)
-            continue;
-        if (px >= x && px < x + SNI_ICON_SIZE)
-            return item;
-        x += SNI_ICON_SIZE;
-    }
-    return nullptr;
-}
-
 /*
  * sni_button() — a press on the tray host window landed in the SNI
  * zone (px >= xembed_end): route it as the SNI protocol defines.
+ * Everything is sent without waiting; the item's answer, an error
+ * included, lands as an ordinary reply and is dropped.
  */
-void sni_button(int px, int xembed_end, unsigned button)
+void sni_button(int px, int py, int xembed_end, unsigned button)
 {
-    SniItem *item = sni_at_tray_x(px, xembed_end);
+    int slot_x = 0;
+    SniItem *item = sni_at_tray_x(px, xembed_end, &slot_x);
     if (!item || !bus)
         return;
-    const char *member =
-        button == Button1 ? "Activate" :
-        button == Button2 ? "SecondaryActivate" :
-        button == Button3 ? "ContextMenu" : nullptr;
+    item->hover_since = 0;             /* a click ends the tooltip dwell */
+
     if (button == Button4 || button == Button5) {
         DBusMessage *call = dbus_message_new_method_call(
-            item->service, item->path, "org.kde.StatusNotifierItem", "Scroll");
+            item->service, item->path, SNI_INTERFACE, "Scroll");
         if (call) {
-            int32_t delta = button == Button4 ? 1 : -1;
-            const char *orientation = "vertical";
-            dbus_message_append_args(call, DBUS_TYPE_INT32, &delta,
-                                     DBUS_TYPE_STRING, &orientation,
-                                     DBUS_TYPE_INVALID);
+            sni_append_int32(call, button == Button4 ? 1 : -1);
+            sni_append_string(call, "vertical");
             sni_send(call);
         }
         return;
     }
-    if (!member)
+    if (button == Button2) {          /* middle: has no coordinates */
+        sni_send(dbus_message_new_method_call(item->service, item->path,
+                                              SNI_INTERFACE, "SecondaryActivate"));
         return;
+    }
+    if (button != Button1 && button != Button3)
+        return;
+
+    /* Items that publish a menu have no Activate / ContextMenu method
+     * to call (asking is answered with an error): they get the menu,
+     * on left and right click alike. */
+    if (item->menu[0]) {
+        sni_menu_open((int)(item - items),
+                      tray_sni_zone_x() + (slot_x - xembed_end), SNI_ICON_SIZE);
+        return;
+    }
+
     DBusMessage *call = dbus_message_new_method_call(
-        item->service, item->path, "org.kde.StatusNotifierItem", member);
+        item->service, item->path, SNI_INTERFACE,
+        button == Button1 ? "Activate" : "ContextMenu");
     if (call) {
-        int32_t zero = 0;
-        if (strcmp(member, "Activate") == 0)
-            dbus_message_append_args(call, DBUS_TYPE_INT32, &zero,
-                                     DBUS_TYPE_INT32, &zero,
-                                     DBUS_TYPE_INVALID);
-        dbus_message_unref(sni_call(call));
+        int32_t x = px - slot_x;         /* item-relative, as the spec wants */
+        int32_t y = py - (panel_height() - SNI_ICON_SIZE) / 2;
+        sni_append_int32(call, x);
+        sni_append_int32(call, y);
+        sni_send(call);
     }
 }
 
@@ -1020,7 +1432,7 @@ void sni_button(int px, int xembed_end, unsigned button)
  */
 void sni_motion(int px, int xembed_end)
 {
-    SniItem *item = sni_at_tray_x(px, xembed_end);
+    SniItem *item = sni_at_tray_x(px, xembed_end, nullptr);
     unsigned long now = now_ms();
     for (int i = 0; i < SNI_MAX_ITEMS; i++)
         if (items[i].hover_since && &items[i] != item)
@@ -1043,4 +1455,17 @@ void sni_leave(void)
 {
     for (int i = 0; i < SNI_MAX_ITEMS; i++)
         items[i].hover_since = 0;
+}
+
+bool sni_item_menu(int slot, char *service, size_t service_size,
+                   char *path, size_t path_size)
+{
+    if (slot < 0 || slot >= SNI_MAX_ITEMS)
+        return false;
+    SniItem *item = &items[slot];
+    if (!item->alive || !item->service[0] || !item->menu[0])
+        return false;
+    snprintf(service, service_size, "%s", item->service);
+    snprintf(path, path_size, "%s", item->menu);
+    return true;
 }

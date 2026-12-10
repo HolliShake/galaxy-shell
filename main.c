@@ -19,6 +19,7 @@
 #include <sys/select.h>
 #include <locale.h>
 #include <errno.h>
+#include <dbus/dbus.h>            /* dbus_shutdown: free libdbus caches */
 
 /*
  * on_signal() — SIGINT/SIGTERM handler: only lowers g_running.
@@ -64,6 +65,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             session_menu_button(&g->u.pointer);
             return true;
         }
+        if (sni_menu_is_window(g->window)) {       /* a tray item's menu */
+            sni_menu_button(&g->u.pointer, x->xbutton.time);
+            return true;
+        }
         if (popover_is_window(g->window)) {      /* the overflow popover */
             popover_button(&g->u.pointer);
             return true;
@@ -97,6 +102,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
     case GEV_POINTER_MOTION:
         if (g->window == g_panel_win) {
             panel_motion(&g->u.pointer);         /* hover glow retarget */
+            return true;
+        }
+        if (sni_menu_is_window(g->window)) {       /* tray menu hover */
+            sni_menu_motion(&g->u.pointer);
             return true;
         }
         if (g->window == taskbar_window() ||
@@ -139,6 +148,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             session_menu_expose(g->window);
             return true;
         }
+        if (sni_menu_is_window(g->window)) {
+            sni_menu_expose(g->window);
+            return true;
+        }
         if (popover_is_window(g->window)) {
             popover_paint();                    /* redraw the strip */
             return true;
@@ -177,7 +190,9 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
  *    of non-client windows first, so its bookkeeping matches the tree
  *    before the WM responds (the WM reparents on MapRequest, which
  *    changes what the tracker would see).
- * 2. The tray host gets its XEmbed protocol events.
+ * 2. The tray host takes its XEmbed protocol events — dock requests and
+ *    everything that concerns an embedded plug — and consumes them, so
+ *    the window manager never frames a plug.
  * 3. The backend translates the event into the neutral GalaxyEvent;
  *    the UI layer consumes what it owns (shell_dispatch) and the WM
  *    dispatch receives everything else.
@@ -229,7 +244,8 @@ static void dispatch(XEvent *e)
     default:
         break;
     }
-    tray_dispatch(e);
+    if (tray_dispatch(e))
+        return;                            /* the tray's own business */
 
     /* The neutral seam: the UI modules see the GalaxyEvent first; the
      * WM core runs only when they did not consume it. */
@@ -308,6 +324,11 @@ static void shutdown_shell(void)
     notifications_shutdown();
     ipc_shutdown();
     sni_shutdown();
+    /* libdbus keeps process-global caches until this; every private
+     * connection (notifications, ipc, SNI — all closed and unref'd by
+     * now) must be gone first.  It is what silences the last block of
+     * LeakSanitizer reports at exit. */
+    dbus_shutdown();
     session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
@@ -430,6 +451,8 @@ int main(void)
 
         unsigned long now = now_ms();
         osd_tick();                            /* expire/fade notifications */
+        sni_tick();                            /* SNI calls that timed out */
+        sni_menu_tick();                       /* reload a changed tray menu */
         notifications_tick();
         taskbar_tick();                        /* intellihide + slide animation */
         panel_tick();                          /* applet glide + popover slide */
@@ -446,7 +469,7 @@ int main(void)
 
         /* Once per second: refresh the clock/date on the panel. */
         if (now >= next_second) {
-            tray_tick();
+            tray_tick();                 /* also collects applet exits */
             panel_update();
             next_second = now + 1000;
         }

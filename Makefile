@@ -72,6 +72,7 @@ GALAXY_SRC  := main.c \
              Applets/title.c \
              Applets/tray.c \
              Applets/sni.c \
+             Applets/sni_menu.c \
              Applets/clock.c \
              Applets/sysmon.c \
              Applets/audio.c \
@@ -93,12 +94,14 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # Tools: xshot (screenshots), galaxy-test (remote control/test clients),
 # galaxy-settings (standalone opener for the Settings GUI),
 # galaxy-screenshot (PNG screen/window capture), sni-test (a
-# StatusNotifierItem client for the tray smoke test).
+# StatusNotifierItem client for the tray smoke test), sni-menu-test
+# (the same with a DBusMenu, as pasystray publishes one).
 TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings \
                tools/galaxy-screenshot \
-               tools/sni-test tools/galaxyctl
+               tools/sni-test tools/sni-menu-test tools/galaxyctl
 TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c \
-               tools/galaxy-screenshot.c tools/sni-test.c tools/galaxyctl.c
+               tools/galaxy-screenshot.c tools/sni-test.c \
+               tools/sni-menu-test.c tools/galaxyctl.c
 
 all: check-deps galaxy tools
 
@@ -167,6 +170,9 @@ tools/galaxy-screenshot: tools/galaxy-screenshot.o
 
 tools/sni-test: tools/sni-test.o
 	$(CC) $(CFLAGS) -o $@ tools/sni-test.o $(LIBS)
+
+tools/sni-menu-test: tools/sni-menu-test.o
+	$(CC) $(CFLAGS) -o $@ tools/sni-menu-test.o $(LIBS)
 
 tools/galaxyctl: tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxyctl.o $(LIBS)
@@ -246,6 +252,16 @@ clean:
 	rm -f $(GALAXY_OBJ) tools/*.o galaxy $(TOOLS)
 	rm -rf tests/artifacts
 
+# --- Animation maths check ---------------------------------------------
+# Numerical checks of Common/anim.c — the easing curves and the damped
+# spring at several frame rates.  Needs no display; a failed check
+# prints FAIL and fails the target.  Use: make check-anim
+check-anim: tests/anim-test.c Common/anim.c include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -Iinclude $(INCLUDES) -o tests/anim-test \
+	    tests/anim-test.c Common/anim.c $(LIBS)
+	tests/anim-test
+	rm -f tests/anim-test
+
 # --- Cairo-only lint for panel surfaces -------------------------------
 # Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code
 # may call Xrender or Xft directly — all of it draws through the Cairo
@@ -258,4 +274,4 @@ check-cairo:
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-deps
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps

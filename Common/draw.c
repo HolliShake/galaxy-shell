@@ -146,6 +146,9 @@ static void fonts_build(void)
         s_fontmap = pango_cairo_font_map_get_default();
         if (!s_fontmap)
             return;                            /* Pango unavailable */
+        /* a reference of our own, so gdraw_shutdown() can drop the
+         * process-wide singleton safely (see there) */
+        g_object_ref(s_fontmap);
     }
     PangoContext *ctx = pango_font_map_create_context(s_fontmap);
     if (!ctx)
@@ -429,8 +432,17 @@ void gdraw_shutdown(void)
     for (int i = 0; i < FONT_COUNT; i++)
         font_release(&s_fonts[i]);
     s_fonts_ready = false;
-    /* the font map and its contexts belong to Pango; they are released
-     * by FcFini-adjacent shutdown — nothing of ours leaks. */
+    /* The default PangoCairo font map owns every loaded face, its
+     * fontconfig patterns and the matching data — thousands of
+     * allocations LeakSanitizer blames on fontconfig at exit.  Unset the
+     * default (which releases Pango's own reference) and drop ours; the
+     * map is then destroyed before theme_shutdown() calls FcFini().  A
+     * later text draw would simply build a fresh one via fonts_build(). */
+    if (s_fontmap) {
+        pango_cairo_font_map_set_default(nullptr);
+        g_object_unref(s_fontmap);
+        s_fontmap = nullptr;
+    }
 }
 
 /*

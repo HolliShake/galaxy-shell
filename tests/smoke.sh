@@ -449,6 +449,92 @@ PY
     rm -f "$ART/.sni-bar.ppm"
 fi
 
+# --- tray item that publishes a DBusMenu (pasystray, nm-applet) --------
+# Such items have no Activate method, so clicking them used to end in a
+# D-Bus error.  Asserted: the shell never calls Activate on it, one click
+# paints the menu the shell renders from the item's com.canonical.dbusmenu
+# object, and a double click on the item activates no row and issues no
+# session command (the fake systemctl must stay untouched).
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    : >"$FAKE_SYSTEMCTL_STATE"
+    "$HERE/../tools/sni-menu-test" 14 >"$ART/sni-menu-test.log" 2>&1 &
+    SNI_MENU_PID=$!
+    sleep 1.5                                # register + property round trip
+    DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.menu-before.ppm"
+    MENU_X=$(python3 - "$ART/.menu-before.ppm" <<'PY' || true
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+hits = []
+for y in range(min(H, 40)):
+    for x in range(W // 2, W):
+        r, g, b = px[x, y]
+        if abs(r - 30) < 25 and abs(g - 60) < 25 and abs(b - 255) < 25:
+            hits.append(x)
+if hits:
+    print((min(hits) + max(hits)) // 2)
+PY
+)
+    if [ -n "$MENU_X" ]; then
+        echo "SNI menu icon:    OK (blue tray icon painted at x=$MENU_X)"
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+            "$MENU_X" 18
+        sleep 0.7                             # AboutToShow + GetLayout + paint
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/15-tray-menu.ppm"
+        if python3 - "$ART/.menu-before.ppm" "$ART/15-tray-menu.ppm" \
+                "$MENU_X" <<'PY'
+import sys
+from PIL import Image, ImageChops
+x = int(sys.argv[3])
+box = (max(0, x - 170), 36, min(1280, x + 170), 150)   # just under the item
+before = Image.open(sys.argv[1]).convert("RGB").crop(box)
+after = Image.open(sys.argv[2]).convert("RGB").crop(box)
+changed = sum(ImageChops.difference(before, after).convert("L").point(
+    lambda value: 255 if value > 25 else 0).histogram()[1:])
+raise SystemExit(0 if changed > 1500 else 1)
+PY
+        then
+            echo "tray menu:       OK (DBusMenu painted below the item)"
+        else
+            fail "tray menu:       FAILED (no menu appeared below the item)"
+        fi
+        if grep -q '^ACTIVATE' "$ART/sni-menu-test.log"; then
+            fail "tray menu route: FAILED (the shell called Activate on a menu-bearing item)"
+        elif grep -q '^LAYOUT' "$ART/sni-menu-test.log"; then
+            echo "tray menu route: OK (GetLayout asked, Activate never called)"
+        else
+            fail "tray menu route: FAILED (the shell fetched no layout)"
+        fi
+        # dismiss, then the double click: no row may fire, nothing may
+        # reach the session manager, and the shell must still stand
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 640 700
+        sleep 0.6
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+            "$MENU_X" 18
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+            "$MENU_X" 18
+        sleep 0.8
+        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 640 700
+        sleep 0.3
+        if ! kill -0 "$GALAXY_PID" 2>/dev/null; then
+            fail "tray double click: FAILED (the shell died)"
+        elif grep -q '^EVENT clicked\|^ACTIVATE' "$ART/sni-menu-test.log" ||
+                [ -s "$FAKE_SYSTEMCTL_STATE" ]; then
+            fail "tray double click: FAILED (a row was activated or a session command ran)"
+        else
+            echo "tray double click: OK (no row activated, no session command, shell alive)"
+        fi
+    else
+        fail "SNI menu icon:   FAILED (no blue tray icon on the bar)"
+    fi
+    kill "$SNI_MENU_PID" 2>/dev/null
+    wait "$SNI_MENU_PID" 2>/dev/null
+    rm -f "$ART/.menu-before.ppm"
+    sleep 0.5                                 # the item's slot closes
+fi
+
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2                                 # let the clients map + fade in
@@ -572,8 +658,16 @@ DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+f
 sleep 0.3
 
 # --- per-window opacity (section 7) ---------------------------------
-# A transset-style 30% _NET_WM_WINDOW_OPACITY on the active client
-# must visibly dim its tile in the next frame.
+# A transset-style 30% _NET_WM_WINDOW_OPACITY on the active client must
+# visibly dim its tile in the next frame.  The sample clients are painted
+# in near-wallpaper shades (the glass theme), where dimming moves too few
+# pixels to count, so the target is a solid bright client of our own,
+# tiled as the master right under the measured crop.
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --solid 480 420 ff00ff 5000 &
+SOLID_PID=$!
+sleep 1.4                                 # map, manage, pop in
+DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+left
+sleep 0.4                                 # the left-half tile, certainly
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.op-before.ppm"
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --opacity 30
 sleep 0.5
@@ -594,6 +688,8 @@ else
 fi
 rm -f "$ART/.op-before.ppm" "$ART/.op-after.ppm"
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --opacity 100
+wait "$SOLID_PID" 2>/dev/null
+sleep 0.6                                 # its close fade-out settles
 
 # back to workspace 1 and an OSD bubble via the panel clock click
 DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --ws 0

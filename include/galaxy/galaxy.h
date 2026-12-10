@@ -228,6 +228,14 @@ double anim_out_elastic(double t);
  * an exponential step covering ~63% per tau_ms of elapsed time. */
 double anim_exp_approach(double value, double target, double tau_ms,
                          double elapsed_ms);
+/* Second-order glide (a damped spring): moves <value> toward <target>
+ * for a frame of <dt_s> seconds and carries <velocity> across frames,
+ * so a moving target no longer makes the value lurch.  <response_s> is
+ * about the time it settles in, <damping> 1.0 = no overshoot.  Returns
+ * false (and snaps onto the target) once within <settle> and at rest. */
+bool anim_spring(double *value, double *velocity, double target,
+                 double response_s, double damping, double dt_s,
+                 double settle);
 
 /* ------------------------------------------------------------------ */
 /* Async system queries (Common/syspoll.c)                              */
@@ -322,6 +330,11 @@ int     icon_size(void);       /* the configured icon size              */
 /* The Cairo counterpart of icon_get(): an owned premultiplied ARGB32
  * surface for a name or an absolute path; null if not loadable. */
 cairo_surface_t *icon_surface(const char *name, int size);
+/* The same for an icon an application ships in a private directory
+ * (a StatusNotifierItem's IconThemePath): probed flat, in pixmaps/ and
+ * in a hicolor tree under <dir>, before nothing.  <name> is a bare
+ * file name; null when nothing is found or decodable. */
+cairo_surface_t *icon_surface_in_dir(const char *dir, const char *name, int size);
 void    icons_shutdown(void); /* free the picture cache                */
 
 /* ------------------------------------------------------------------ */
@@ -444,6 +457,9 @@ void ewmh_client_message(XClientMessageEvent *e);
 void ewmh_set_client_states(Client *c);
 void icccm_set_state(Client *c, int state);
 bool ewmh_is_dock(Window w);
+/* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
+ * before ewmh_set_client_states() rewrites the property */
+bool ewmh_mapped_fullscreen(Window w);
 
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
@@ -487,6 +503,12 @@ void compositor_paint(double t);             /* full-scene repaint        */
 void compositor_track_create(Window w, bool override_redirect);
 void compositor_track_map(Window w);
 void compositor_track_unmap(Window w);
+/* Keep a toplevel on screen a little longer after it closes: snapshot its
+ * last painted pixels and fade the copy out.  The window manager calls it
+ * for a client frame right BEFORE unmapping or destroying the frame (the
+ * UnmapNotify of compositor_track_unmap() arrives too late to copy from
+ * a window that is already gone). */
+void compositor_fade_out(Window w);
 void compositor_track_destroy(Window w);
 void compositor_track_geometry(Window w, int width, int height);
 void compositor_track_configure(Window w, int x, int y, int width, int height);
@@ -604,13 +626,64 @@ void session_menu_expose(GWindow window);
 void session_menu_shutdown(void);
 
 extern Window g_panel_win;
+
+/* XEmbed system-tray host (Applets/tray.c).  It owns the screen's
+ * _NET_SYSTEM_TRAY selection, embeds legacy tray icons in a strip that
+ * shares the bar's window area, and starts and supervises the nm-applet
+ * and pasystray tray applets (see the supervision notes in tray.c). */
 void tray_init(void);
 void tray_shutdown(void);
-void tray_dispatch(XEvent *e);
-void tray_tick(void);
+bool tray_dispatch(XEvent *e);            /* true: the tray consumed it */
+void tray_tick(void);                     /* applet supervision, once a second */
 void tray_panel_update(void);
 void tray_notify_layout(void);              /* SNI icons changed        */
 Window tray_window(void);
+bool tray_owns_window(Window w);            /* the host or one of its plugs */
+void tray_restack(void);                    /* raise the host above the panel */
+int  tray_sni_zone_x(void);               /* screen x of the first SNI slot */
+
+/* StatusNotifierItem host (Applets/sni.c) — the modern tray protocol
+ * (Electron, Qt6, GNOME apps).  Owns org.kde.StatusNotifierWatcher on
+ * the session bus and merges its icons into the XEmbed tray module.
+ * Only this module and the menu include <dbus/dbus.h>; the libdbus
+ * types are forward-declared here so the rest of the shell needs none
+ * of its headers. */
+typedef struct DBusConnection DBusConnection;
+typedef struct DBusMessage DBusMessage;
+typedef struct DBusPendingCall DBusPendingCall;
+void sni_init(void);
+int  sni_fill_fds(fd_set *set);
+void sni_dispatch(fd_set *readable);
+void sni_tick(void);                    /* once a second: drop dead calls */
+void sni_shutdown(void);
+int  sni_count(void);                       /* visible SNI icons         */
+int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
+/* <px, py> are window-relative press coordinates on the tray host. */
+void sni_button(int px, int py, int xembed_end, unsigned button);
+void sni_motion(int px, int xembed_end);
+void sni_leave(void);
+DBusConnection *sni_bus(void);            /* the host's session bus   */
+/* The bus name and DBusMenu object path of the item in <slot>; false
+ * when there is no such item or it publishes no menu. */
+bool sni_item_menu(int slot, char *service, size_t service_size,
+                   char *path, size_t path_size);
+
+/* One session-bus call the SNI host is waiting for.  The shell's
+ * select() loop never services libdbus timeouts, so no notify callback
+ * is installed: the registry keeps its own deadline and polls
+ * dbus_pending_call_get_completed() from the main loop.  <done> runs
+ * exactly once, with the reply message (also an error reply — call
+ * dbus_message_get_type) or null when the call timed out, was
+ * cancelled or the bus closed; it owns <user>. */
+typedef struct SniRequest SniRequest;
+typedef void (*SniReplyFn)(DBusMessage *reply, void *user);
+/* <call> is consumed; null when the bus is gone or the call could not
+ * be queued (<user> stays the caller's). */
+SniRequest *sni_request(DBusMessage *call, unsigned timeout_ms,
+                        SniReplyFn done, void *user);
+/* Give up on a call: <done>(null, user) runs synchronously, inside this
+ * function — <req> is invalid afterwards.  Passing null is allowed. */
+void sni_request_cancel(SniRequest *req);
 
 /* StatusNotifierItem host (Applets/sni.c) — the modern tray protocol
  * (Electron, Qt6, GNOME apps).  Owns org.kde.StatusNotifierWatcher on
@@ -622,9 +695,29 @@ void sni_dispatch(fd_set *readable);
 void sni_shutdown(void);
 int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
-void sni_button(int px, int xembed_end, unsigned button);
+/* <px, py> are window-relative press coordinates on the tray host;
+ * events on an SNI slot are routed to the item, never to a shell menu. */
+void sni_button(int px, int py, int xembed_end, unsigned button);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
+DBusConnection *sni_bus(void);            /* the host's session bus   */
+
+/* StatusNotifierItem menus (Applets/sni_menu.c) — the DBusMenu
+ * (com.canonical.dbusmenu) popup of an item that publishes a Menu
+ * property; anchored under the tray slot, same popup pattern as the
+ * session menu.  It acts on presses only: the release of the click that
+ * opened it is discarded by the grab. */
+void sni_menu_open(int slot, int anchor_x, int anchor_w);
+void sni_menu_close(void);
+bool sni_menu_is_open(void);
+bool sni_menu_is_window(GWindow window);
+void sni_menu_button(const GalaxyPointerEvent *event, Time time);
+void sni_menu_motion(const GalaxyPointerEvent *event);
+void sni_menu_expose(GWindow window);
+void sni_menu_item_gone(int slot);          /* its item vanished: close */
+void sni_menu_dispatch(DBusMessage *msg);  /* a DBusMenu signal arrived */
+void sni_menu_tick(void);                  /* answer timeouts          */
+void sni_menu_shutdown(void);
 
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/

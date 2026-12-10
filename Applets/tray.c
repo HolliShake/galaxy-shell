@@ -2,7 +2,34 @@
  * tray.c — the XEmbed system-tray host (Applets/).
  *
  * Owns the screen's _NET_SYSTEM_TRAY selection and embeds legacy
- * XEmbed icons into a compact, styled panel-side module.
+ * XEmbed icons (GTK status icons, Qt, nm-applet when it falls back to
+ * GtkStatusIcon) into a compact, styled panel-side module.  The
+ * StatusNotifierItem host (Applets/sni.c) merges its icons into the
+ * same module.
+ *
+ * How the pieces fit together:
+ *
+ *   dock requests   Clients ask for docking with a SYSTEM_TRAY_REQUEST_DOCK
+ *                   client message, addressed either to the tray selection
+ *                   owner (the form GTK and Qt use) or to the root window
+ *                   (the form of the original specification).  Both are
+ *                   accepted; the plug is reparented into the host window and
+ *                   acknowledged with an _XEMBED EMBEDDED_NOTIFY.
+ *   visibility      A plug is shown while its _XEMBED_INFO property carries
+ *                   the XEMBED_MAPPED flag.  The host — not the client — maps
+ *                   and unmaps the plug, and never guesses: the echo of our
+ *                   own XUnmapWindow is ignored, so an icon hidden by the
+ *                   200 px cap can come back later.
+ *   stacking        The host is a separate override-redirect window sharing
+ *                   the bar's strip.  It is raised together with the panel
+ *                   (wm_restack_panel() → tray_restack()), because raising
+ *                   only the full-width panel would bury it.
+ *   event ownership tray_dispatch() consumes every event of the host and of
+ *                   its plugs, so the window manager never frames a plug.
+ *   applets         nm-applet and pasystray are started with the tray and
+ *                   supervised: a crash or a failed start is followed by a
+ *                   restart after an exponential delay, while a clean exit
+ *                   after a stable life is taken for a deliberate quit.
  */
 #include "applets.h"
 #include "galaxy/cairo_draw.h"
@@ -10,6 +37,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 
 #define TRAY_ICON_SIZE 22
 #define TRAY_ICON_GAP   4
@@ -23,13 +51,53 @@
  * (mapped); the rest stay hidden, exactly like KDE's collapsed tray. */
 #define TRAY_MAX_W 200
 
+/*
+ * Applet supervision.  A tray applet that dies is restarted after
+ * TRAY_RESTART_MIN_MS; the wait doubles after every consecutive failure up
+ * to TRAY_RESTART_MAX_MS, so an applet that cannot start for a real reason
+ * (no session bus, a missing service) no longer flaps at one launch per
+ * second.  A run of TRAY_RECOVER_MS counts as a success and clears the
+ * failure count.  An applet that exits cleanly after living at least
+ * TRAY_STABLE_MS is assumed to have been quit on purpose — pasystray has a
+ * "Quit" entry — and is left alone for the rest of the session.
+ */
+#define TRAY_RESTART_MIN_MS  1000
+#define TRAY_RESTART_MAX_MS 30000
+#define TRAY_RECOVER_MS     30000
+#define TRAY_STABLE_MS      10000
+/* An instance we did not start leaves no exit status behind; wait this long
+ * before starting one, so a service that is restarting itself is not
+ * doubled. */
+#define TRAY_GONE_GRACE_MS   2000
+
 enum { SYSTEM_TRAY_REQUEST_DOCK = 0, XEMBED_EMBEDDED_NOTIFY = 0,
        XEMBED_MAPPED = 1 };
 
+/*
+ * One embedded XEmbed client.  <visible> is what the client wants (its
+ * _XEMBED_INFO flags); <shown> is what the host currently does with it.
+ * The two differ while an icon wants to be seen but the tray is full.
+ */
 typedef struct {
     Window win;
-    bool mapped;
+    bool visible;
+    bool shown;
 } TrayIcon;
+
+/* One supervised tray applet; see the supervision comment above. */
+typedef struct {
+    const char *name;              /* executable; also its /proc comm name  */
+    const char *role;             /* what it provides, for diagnostics      */
+    pid_t pid;                     /* supervisor we forked; 0 = none         */
+    int status_fd;                 /* its exit-status pipe; -1 = none        */
+    unsigned long started_ms;      /* when our instance was started          */
+    unsigned failures;             /* consecutive failed starts              */
+    unsigned long next_try_ms;     /* earliest time of the next start        */
+    bool running;                  /* seen by the latest /proc scan          */
+    bool other_display;             /* an instance runs on another display     */
+    unsigned long gone_ms;         /* 0 = seen running; else when it went   */
+    bool user_quit;                /* exited cleanly: stay down              */
+} TrayApplet;
 
 static Window s_traywin;
 static Atom s_selection, s_manager, s_opcode, s_orientation;
@@ -37,6 +105,11 @@ static Atom s_visual, s_xembed, s_xembed_info;
 static TrayIcon s_icons[TRAY_MAX_ICONS];
 static int s_icon_count;
 static bool s_selection_owned;
+
+static TrayApplet s_applets[] = {
+    { .name = "nm-applet", .role = "network", .status_fd = -1 },
+    { .name = "pasystray", .role = "audio",   .status_fd = -1 },
+};
 
 /* Screen x of the host window, assigned by the panel layout (the
  * applet's draw hook).  Kept so tray_layout() can re-position after
@@ -55,6 +128,11 @@ static int s_cv_w, s_cv_h;
 /* Forward declarations — the SNI merge and the relayout hook below. */
 static void tray_relayout(void);
 static int tray_module_width(void);
+static TrayIcon *tray_find_icon(Window w);
+
+/* ------------------------------------------------------------------ */
+/* Applet discovery and supervision                                     */
+/* ------------------------------------------------------------------ */
 
 static bool same_display(const char *a, const char *b)
 {
@@ -94,17 +172,28 @@ static bool process_uses_display(const char *pid)
     return display[0] && current && same_display(display, current);
 }
 
-static bool tray_applet_running(const char *name, bool *other_display)
+/*
+ * tray_scan_applets() — one pass over /proc answering, for every applet:
+ * is a process of that name running on this display?  A process of the
+ * name on another display means a second instance needs a private
+ * session bus to register with our watcher instead of fighting for the
+ * bus name.  All applets are looked up in the same pass, since this
+ * runs on every maintenance tick.
+ */
+static void tray_scan_applets(void)
 {
-    *other_display = false;
+    size_t count = sizeof s_applets / sizeof s_applets[0];
     DIR *proc = opendir("/proc");
-    if (!proc) {
-        perror(GALAXY_NAME ": cannot inspect running processes");
-        return false;
-    }
+    if (!proc)
+        return;                            /* keep the previous observation */
 
+    for (size_t i = 0; i < count; i++) {
+        s_applets[i].running = false;
+        s_applets[i].other_display = false;
+    }
+    size_t found = 0;
     struct dirent *entry;
-    while ((entry = readdir(proc))) {
+    while (found < count && (entry = readdir(proc))) {
         if (!isdigit((unsigned char)entry->d_name[0]))
             continue;
         char path[64];
@@ -113,21 +202,23 @@ static bool tray_applet_running(const char *name, bool *other_display)
         if (!f)
             continue;
         char process_name[64] = "";
-        bool found = fgets(process_name, sizeof process_name, f) != nullptr;
+        bool found_name = fgets(process_name, sizeof process_name, f) != nullptr;
         fclose(f);
-        if (found) {
-            process_name[strcspn(process_name, "\n")] = '\0';
-            if (strcmp(process_name, name) == 0) {
-                if (process_uses_display(entry->d_name)) {
-                    closedir(proc);
-                    return true;
-                }
-                *other_display = true;
+        if (!found_name)
+            continue;
+        process_name[strcspn(process_name, "\n")] = '\0';
+        for (size_t i = 0; i < count; i++) {
+            if (strcmp(process_name, s_applets[i].name) != 0)
+                continue;
+            if (process_uses_display(entry->d_name)) {
+                s_applets[i].running = true;
+                found++;
+            } else {
+                s_applets[i].other_display = true;
             }
         }
     }
     closedir(proc);
-    return false;
 }
 
 static void tray_announce_manager(void)
@@ -167,76 +258,289 @@ static bool executable_in_path(const char *name)
     return found;
 }
 
-static void tray_launch_applet(const char *name, bool use_dbus_session)
+/* The restart delay after <failures> consecutive failed starts. */
+static unsigned long tray_backoff_ms(unsigned failures)
 {
+    unsigned long delay = TRAY_RESTART_MIN_MS;
+    for (unsigned i = 1; i < failures && delay < TRAY_RESTART_MAX_MS; i++)
+        delay *= 2;
+    if (delay > TRAY_RESTART_MAX_MS)
+        delay = TRAY_RESTART_MAX_MS;
+    return delay;
+}
+
+/* "exited with status 1", "was killed by signal 15", … for diagnostics. */
+static const char *tray_exit_text(int status, char *buf, size_t size)
+{
+    if (WIFSIGNALED(status))
+        snprintf(buf, size, "was killed by signal %d", WTERMSIG(status));
+    else if (WIFEXITED(status))
+        snprintf(buf, size, "exited with status %d", WEXITSTATUS(status));
+    else
+        snprintf(buf, size, "ended without an exit status");
+    return buf;
+}
+
+/*
+ * tray_close_fds() — drop what a forked applet must not inherit: every
+ * descriptor above stderr except <keep> (the status pipe the supervisor
+ * still writes to; -1 for none).  Without this the applet keeps a duplicate
+ * of the shell's X and D-Bus sockets, and the X server and the bus take the
+ * shell for alive as long as an applet runs: after a crash the dead shell's
+ * panel and tray selection stayed on screen and owned, and a restarted shell
+ * found the tray taken by a ghost.  The /proc listing is exact; its own
+ * directory handle is skipped and closed again.
+ */
+static void tray_close_fds(int keep)
+{
+    DIR *fds = opendir("/proc/self/fd");
+    if (fds) {
+        struct dirent *entry;
+        int own = dirfd(fds);
+        while ((entry = readdir(fds)))
+            if (isdigit((unsigned char)entry->d_name[0])) {
+                int fd = atoi(entry->d_name);
+                if (fd > STDERR_FILENO && fd != keep && fd != own)
+                    close(fd);
+            }
+        closedir(fds);
+        return;
+    }
+    struct rlimit nofile;           /* no /proc: the table's declared size */
+    if (getrlimit(RLIMIT_NOFILE, &nofile) != 0 || nofile.rlim_cur == RLIM_INFINITY)
+        return;
+    int last = nofile.rlim_cur > 65536 ? 65536 : (int)nofile.rlim_cur;
+    for (int fd = STDERR_FILENO + 1; fd < last; fd++)
+        if (fd != keep)
+            close(fd);
+}
+
+/*
+ * tray_applet_exec() — the applet side of a launch: a plain X11 session
+ * environment, stdin/stdout parked on /dev/null (stderr stays connected
+ * so an applet's own diagnostics reach the session log) and the exec.
+ * Called from forked children only; never returns.
+ */
+static void tray_applet_exec(const char *name, bool private_bus)
+{
+    tray_close_fds(-1);             /* the status pipe is the supervisor's */
+    const char *display = DisplayString(dpy);
+    if (!display || setenv("DISPLAY", display, 1) != 0 ||
+            setenv("XDG_SESSION_TYPE", "x11", 1) != 0 ||
+            setenv("GDK_BACKEND", "x11", 1) != 0 ||
+            setenv("QT_QPA_PLATFORM", "xcb", 1) != 0 ||
+            setenv("SDL_VIDEODRIVER", "x11", 1) != 0 ||
+            setenv("MOZ_ENABLE_WAYLAND", "0", 1) != 0 ||
+            unsetenv("WAYLAND_DISPLAY") != 0 ||
+            unsetenv("WAYLAND_SOCKET") != 0) {
+        perror(GALAXY_NAME ": could not configure tray applet environment");
+        _exit(126);
+    }
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull < 0) {
+        perror(GALAXY_NAME ": could not open /dev/null for tray applet");
+        _exit(126);
+    }
+    if (dup2(devnull, STDIN_FILENO) < 0 ||
+            dup2(devnull, STDOUT_FILENO) < 0) {
+        perror(GALAXY_NAME ": could not redirect tray applet output");
+        _exit(126);
+    }
+    if (devnull > STDERR_FILENO)
+        close(devnull);
+    if (private_bus)
+        /* another instance of the same applet owns its bus name on the
+         * session bus: give this one a bus of its own */
+        execlp("dbus-run-session", "dbus-run-session", "--", name,
+               (char *)nullptr);
+    else
+        execlp(name, name, (char *)nullptr);
+    perror(GALAXY_NAME ": could not execute tray applet");
+    _exit(127);
+}
+
+/*
+ * tray_launch_applet() — start <app> detached, through a small supervisor.
+ *
+ * The shell ignores SIGCHLD (Common/util.c), which auto-reaps every child
+ * and discards its exit status.  So the applet is not forked directly:
+ * the child we fork becomes a supervisor that starts a new session, runs
+ * the applet, waits for it (SIGCHLD restored to its default, which makes
+ * the status collectable) and writes that one status word to a pipe
+ * before exiting.  tray_applet_collect() reads it on a later tick.  Both
+ * ends are close-on-exec: the applet inherits neither, and the pipe
+ * reaches EOF the moment the supervisor is gone.  Neither of them keeps a
+ * descriptor of the shell itself (tray_close_fds), so a shell that dies
+ * takes its windows and selections with it instead of leaving a ghost
+ * panel and a ghost tray owner on the screen.
+ */
+static void tray_launch_applet(TrayApplet *app, bool private_bus)
+{
+    int status_pipe[2];
+    if (pipe(status_pipe) != 0) {
+        perror(GALAXY_NAME ": could not create the tray applet status pipe");
+        app->next_try_ms = now_ms() + TRAY_RESTART_MAX_MS;
+        return;
+    }
     pid_t pid = fork();
     if (pid < 0) {
+        close(status_pipe[0]);
+        close(status_pipe[1]);
         perror(GALAXY_NAME ": could not start tray applet");
+        app->next_try_ms = now_ms() + TRAY_RESTART_MAX_MS;
         return;
     }
     if (pid == 0) {
+        close(status_pipe[0]);
+        fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC);
+        tray_close_fds(status_pipe[1]);   /* the applet starts with a clean table */
+        /* a supervisor has no business reacting to the shell's signals */
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
         if (setsid() < 0) {
             perror(GALAXY_NAME ": could not detach tray applet");
             _exit(126);
         }
-        const char *display = DisplayString(dpy);
-        if (!display || setenv("DISPLAY", display, 1) != 0 ||
-                setenv("XDG_SESSION_TYPE", "x11", 1) != 0 ||
-                setenv("GDK_BACKEND", "x11", 1) != 0 ||
-                setenv("QT_QPA_PLATFORM", "xcb", 1) != 0 ||
-                setenv("SDL_VIDEODRIVER", "x11", 1) != 0 ||
-                setenv("MOZ_ENABLE_WAYLAND", "0", 1) != 0 ||
-                unsetenv("WAYLAND_DISPLAY") != 0 ||
-                unsetenv("WAYLAND_SOCKET") != 0) {
-            perror(GALAXY_NAME ": could not configure tray applet environment");
+        signal(SIGCHLD, SIG_DFL);
+        pid_t app_pid = fork();
+        if (app_pid == 0)
+            tray_applet_exec(app->name, private_bus);   /* never returns */
+        int status = 0;
+        if (app_pid < 0) {
+            perror(GALAXY_NAME ": could not start tray applet");
             _exit(126);
         }
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull < 0) {
-            perror(GALAXY_NAME ": could not open /dev/null for tray applet");
-            _exit(126);
-        }
-        if (dup2(devnull, STDIN_FILENO) < 0 ||
-                dup2(devnull, STDOUT_FILENO) < 0) {
-            perror(GALAXY_NAME ": could not redirect tray applet output");
-            _exit(126);
-        }
-        if (devnull > STDERR_FILENO)
-            close(devnull);
-        if (use_dbus_session)
-            execlp("dbus-run-session", "dbus-run-session", "--", name,
-                   (char *)nullptr);
-        else
-            execlp(name, name, (char *)nullptr);
-        perror(GALAXY_NAME ": could not execute tray applet");
-        _exit(127);
+        while (waitpid(app_pid, &status, 0) < 0 && errno == EINTR)
+            ;
+        if (write(status_pipe[1], &status, sizeof status) != (ssize_t)sizeof status)
+            _exit(125);                     /* EOF without a status = failure */
+        _exit(0);
     }
+    close(status_pipe[1]);
+    /* The status is collected from the main loop (tray_tick), so the read
+     * end must never block it: a plain read() waits here until the applet
+     * exits, and freezes the whole shell — no input at all — meanwhile. */
+    if (fcntl(status_pipe[0], F_SETFL, O_NONBLOCK) != 0 ||
+            fcntl(status_pipe[0], F_SETFD, FD_CLOEXEC) != 0) {
+        perror(GALAXY_NAME ": could not set up the tray applet status pipe");
+        close(status_pipe[0]);
+        return;
+    }
+    app->pid = pid;
+    app->status_fd = status_pipe[0];
+    app->started_ms = now_ms();
+    app->gone_ms = 0;
 }
 
-static void tray_start_applet(const char *name, const char *role)
+/*
+ * tray_applet_collect() — a launched applet has ended: pick up its exit
+ * status and decide what happens next (see the supervision comment).
+ * <now> is the caller's clock reading, so the delay bookkeeping stays
+ * consistent across the tick.
+ */
+static void tray_applet_collect(TrayApplet *app, unsigned long now)
 {
-    bool other_display;
-    if (tray_applet_running(name, &other_display)) {
+    int status = 0;
+    ssize_t n = read(app->status_fd, &status, sizeof status);
+    if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        return;                            /* the supervisor is still waiting */
+
+    close(app->status_fd);
+    app->status_fd = -1;
+    app->pid = 0;
+    app->running = false;
+    app->gone_ms = now;
+    if (n != (ssize_t)sizeof status)
+        status = 127 << 8;                  /* supervisor died before reporting */
+
+    unsigned long lived = app->started_ms ? now - app->started_ms : 0;
+    bool clean = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (clean && lived >= TRAY_STABLE_MS) {
+        app->user_quit = true;
+        fprintf(stderr, GALAXY_NAME ": %s exited on its own; start it again "
+                "to get its tray icon back\n", app->name);
+        return;
+    }
+
+    /* a long-lived instance that still failed gets a fresh count */
+    app->failures = lived >= TRAY_RECOVER_MS ? 1 : app->failures + 1;
+    unsigned long delay = tray_backoff_ms(app->failures);
+    app->next_try_ms = now + delay;
+    char how[64];
+    fprintf(stderr, GALAXY_NAME ": tray applet %s %s after %lu ms; "
+            "restarting in %lu ms\n", app->name,
+            tray_exit_text(status, how, sizeof how), lived, delay);
+}
+
+/*
+ * tray_start_applet() — make sure <app> has an instance on this display.
+ * An instance that is already running may have come up before the tray
+ * did and failed to find one; the manager announcement lets it dock.
+ */
+static void tray_start_applet(TrayApplet *app)
+{
+    if (app->running) {
         tray_announce_manager();
         XFlush(dpy);
         return;
     }
-    if (!executable_in_path(name)) {
+    if (!executable_in_path(app->name)) {
         fprintf(stderr, GALAXY_NAME
                 ": %s is not installed; %s tray controls are unavailable\n",
-                name, role);
+                app->name, app->role);
         return;
     }
-    if (other_display && executable_in_path("dbus-run-session")) {
-        tray_launch_applet(name, true);
+    if (app->other_display && executable_in_path("dbus-run-session")) {
+        tray_launch_applet(app, true);
         return;
     }
-    if (other_display)
+    if (app->other_display)
         fprintf(stderr, GALAXY_NAME
                 ": %s is active on another display, but dbus-run-session "
-                "is unavailable; a second instance may not start\n", name);
-    tray_launch_applet(name, false);
+                "is unavailable; a second instance may not start\n", app->name);
+    tray_launch_applet(app, false);
 }
+
+/*
+ * tray_applet_check() — the per-tick decision for one applet: pick up the
+ * exit of an instance we launched, and start a new one when the applet is
+ * gone and the delay has elapsed.  Order of the guards matters:
+ *
+ *   1. a running instance settles it;
+ *   2. an applet the user quit stays down;
+ *   3. a launched instance that has not reported its exit is alive — the
+ *      /proc scan cannot see it until the applet has exec'd;
+ *   4. an instance that just vanished gets a grace period (restart races);
+ *   5. the exponential delay after failures.
+ */
+static void tray_applet_check(TrayApplet *app, unsigned long now)
+{
+    if (app->status_fd >= 0)
+        tray_applet_collect(app, now);
+
+    if (app->running) {
+        app->gone_ms = 0;
+        if (app->failures && app->started_ms &&
+                now - app->started_ms >= TRAY_RECOVER_MS)
+            app->failures = 0;
+        return;
+    }
+    if (app->user_quit || app->status_fd >= 0)
+        return;
+    if (!app->gone_ms) {                   /* first tick without it */
+        app->gone_ms = now;
+        return;
+    }
+    if (now - app->gone_ms < TRAY_GONE_GRACE_MS || now < app->next_try_ms)
+        return;
+    if (executable_in_path(app->name))
+        tray_start_applet(app);
+}
+
+/* ------------------------------------------------------------------ */
+/* Icons and layout                                                     */
+/* ------------------------------------------------------------------ */
 
 static TrayIcon *tray_find_icon(Window w)
 {
@@ -246,42 +550,48 @@ static TrayIcon *tray_find_icon(Window w)
     return nullptr;
 }
 
+/*
+ * tray_icon_mapped() — does the plug's _XEMBED_INFO carry XEMBED_MAPPED?
+ * XEmbed hands the mapping decision to the embedder through this flag.
+ * A plug without the property (a client that predates the convention) is
+ * taken as visible; a docked plug without the flag is kept unmapped
+ * until the client raises it or maps itself.
+ */
 static bool tray_icon_mapped(Window w)
 {
-    Atom type;
-    int format;
-    unsigned long nitems, bytes_after;
+    Atom type = None;
+    int format = 0;
+    unsigned long nitems = 0, bytes_after = 0;
     unsigned char *data = nullptr;
     bool mapped = true;
-    if (XGetWindowProperty(dpy, w, s_xembed_info, 0, 2, False,
-                           s_xembed_info, &type, &format, &nitems,
-                           &bytes_after, &data) == Success &&
-            data && format == 32 && nitems >= 2) {
-        unsigned long *info = (unsigned long *)data;
-        mapped = (info[1] & XEMBED_MAPPED) != 0;
+    if (XGetWindowProperty(dpy, w, s_xembed_info, 0, 2, False, XA_CARDINAL,
+                           &type, &format, &nitems, &bytes_after,
+                           &data) == Success) {
+        if (data && type == XA_CARDINAL && format == 32 && nitems >= 2)
+            mapped = (((unsigned long *)data)[1] & XEMBED_MAPPED) != 0;
+        if (data)
+            XFree(data);
     }
-    if (data)
-        XFree(data);
     return mapped;
 }
 
-/* How many icons fit in the capped zone, and the width they use. */
-static int tray_visible_count(void)
+/* How many icons fit in the capped zone. */
+static int tray_max_fit(void)
 {
     int max_fit = (TRAY_MAX_W - TRAY_PAD_LEFT - TRAY_PAD_RIGHT +
-                   TRAY_ICON_GAP) /
-                  (TRAY_ICON_SIZE + TRAY_ICON_GAP);
-    if (max_fit < 1)
-        max_fit = 1;
-    int visible = 0, width = 0;
-    for (int i = 0; i < s_icon_count && visible < max_fit; i++) {
-        if (s_icons[i].mapped) {
+                   TRAY_ICON_GAP) / (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+    return max_fit < 1 ? 1 : max_fit;
+}
+
+/* The width the visible (slotted) icons use; 0 when there is none. */
+static int tray_visible_count(void)
+{
+    int visible = 0;
+    for (int i = 0; i < s_icon_count && visible < tray_max_fit(); i++)
+        if (s_icons[i].visible)
             visible++;
-            width += TRAY_ICON_SIZE;
-        }
-    }
-    return width ? TRAY_PAD_LEFT + width + TRAY_PAD_RIGHT +
-                   (visible - 1) * TRAY_ICON_GAP : 0;
+    return visible ? TRAY_PAD_LEFT + visible * TRAY_ICON_SIZE +
+           TRAY_PAD_RIGHT + (visible - 1) * TRAY_ICON_GAP : 0;
 }
 
 int applet_tray_width(void)
@@ -324,6 +634,10 @@ void tray_notify_layout(void)
  * friends must shift).  panel_update() calls back into
  * applet_tray_draw()/tray_layout() — safe: tray_layout() never calls
  * panel_update() itself, so there is no recursion.
+ *
+ * Every visible icon up to the cap gets a 22 px slot and is mapped; the
+ * others are unmapped.  <shown> is cleared before XUnmapWindow so the
+ * UnmapNotify echo can be told from a plug withdrawing itself.
  */
 static void tray_layout(void)
 {
@@ -332,7 +646,7 @@ static void tray_layout(void)
 
     /* XEmbed slots, then StatusNotifierItem icons after them — the
      * modern (SNI) and legacy (XEmbed) trays share one module. */
-    int xembed = tray_visible_count();       /* 0 = none; incl. padding */
+    int xembed = tray_visible_count();      /* 0 = none; incl. padding */
     int sni_icons = sni_count();
     int width = 0;
     if (xembed)
@@ -373,25 +687,23 @@ static void tray_layout(void)
     gdraw_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
 
     int slot = 0;
-    int max_fit = (TRAY_MAX_W - TRAY_PAD_LEFT - TRAY_PAD_RIGHT +
-                   TRAY_ICON_GAP) /
-                  (TRAY_ICON_SIZE + TRAY_ICON_GAP);
-    if (max_fit < 1)
-        max_fit = 1;
-    int used = 0;
+    int max_fit = tray_max_fit();
     for (int i = 0; i < s_icon_count; i++) {
-        if (!s_icons[i].mapped)
-            continue;
-        if (used >= max_fit) {              /* beyond the cap: hidden */
-            XUnmapWindow(dpy, s_icons[i].win);
-            continue;
+        TrayIcon *icon = &s_icons[i];
+        if (icon->visible && slot < max_fit) {
+            int ix = TRAY_PAD_LEFT + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+            int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
+            XMoveResizeWindow(dpy, icon->win, ix, iy,
+                              TRAY_ICON_SIZE, TRAY_ICON_SIZE);
+            if (!icon->shown)
+                XMapWindow(dpy, icon->win);
+            icon->shown = true;
+            slot++;
+        } else if (icon->shown) {           /* hidden by the cap or withdrawn */
+            icon->shown = false;            /* before the request: the echo
+                                               must not look like a withdrawal */
+            XUnmapWindow(dpy, icon->win);
         }
-        int ix = TRAY_PAD_LEFT + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
-        int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
-        XMoveResizeWindow(dpy, s_icons[i].win, ix, iy,
-                          TRAY_ICON_SIZE, TRAY_ICON_SIZE);
-        slot++;
-        used++;
     }
 
     /* where the SNI zone starts (window-local): right after the
@@ -409,9 +721,9 @@ static void tray_layout(void)
 }
 
 /*
- * tray_relayout() — re-slot the icons after a change and ask the
- * panel for a fresh layout (the right segment's width changed, so
- * the clock and friends must shift).  panel_update() calls back into
+ * tray_relayout() — re-slot the icons after a change and ask the panel
+ * for a fresh layout (the right segment's width changed, so the clock
+ * and friends must shift).  panel_update() calls back into
  * applet_tray_draw()/tray_layout() — safe: tray_layout() never calls
  * panel_update() itself, so there is no recursion.
  */
@@ -421,6 +733,20 @@ static void tray_relayout(void)
     panel_update();
 }
 
+/* A plug asked to be seen (or not); re-slot only when that changed. */
+static void tray_set_icon_visible(TrayIcon *icon, bool visible)
+{
+    if (icon->visible == visible)
+        return;
+    icon->visible = visible;
+    tray_relayout();
+}
+
+/*
+ * tray_remove_icon() — forget a plug.  <reparent> additionally hands it
+ * back to the root (a managed exit; a destroyed window has no parent
+ * to return to).
+ */
 static void tray_remove_icon(Window w, bool reparent)
 {
     int index = -1;
@@ -443,23 +769,78 @@ static void tray_remove_icon(Window w, bool reparent)
     tray_relayout();
 }
 
+/*
+ * tray_configure_notify() — answer a plug's redirected ConfigureRequest.
+ * The slot owns a plug's geometry, so the request is not granted; ICCCM
+ * 4.1.5 then requires a synthetic ConfigureNotify with the geometry in
+ * force, or the client would wait for an answer that never comes (GtkPlug
+ * sizes itself and places its tooltips from these events).
+ */
+static void tray_configure_notify(Window w)
+{
+    XWindowAttributes wa;
+    xtrap_push();                          /* the plug may have died meanwhile */
+    bool have = XGetWindowAttributes(dpy, w, &wa) != 0;
+    xtrap_pop();
+
+    XEvent ev = {0};
+    ev.xconfigure.type = ConfigureNotify;
+    ev.xconfigure.display = dpy;
+    ev.xconfigure.event = w;
+    ev.xconfigure.window = w;
+    ev.xconfigure.send_event = True;
+    ev.xconfigure.override_redirect = have ? wa.override_redirect : False;
+    ev.xconfigure.x = have ? wa.x : 0;
+    ev.xconfigure.y = have ? wa.y : 0;
+    ev.xconfigure.width = have ? wa.width : TRAY_ICON_SIZE;
+    ev.xconfigure.height = have ? wa.height : TRAY_ICON_SIZE;
+    ev.xconfigure.border_width = have ? wa.border_width : 0;
+    XSendEvent(dpy, w, False, StructureNotifyMask, &ev);
+}
+
+/*
+ * tray_dock_icon() — embed a client window in the tray host.
+ *
+ * A plug that was already mapped when it asked for docking reached the
+ * window manager first and got a frame; that frame is dropped here,
+ * before the reparenting, so no later event can hand the plug back to
+ * the root.  The _XEMBED EMBEDDED_NOTIFY tells the plug where it landed
+ * (most toolkits map themselves only after it); the _XEMBED_INFO flags
+ * then decide whether the host shows it right away.
+ */
 static void tray_dock_icon(Window w)
 {
+    if (!w || w == root || w == s_traywin || !s_selection_owned)
+        return;
     if (tray_find_icon(w) || s_icon_count >= TRAY_MAX_ICONS)
         return;
 
     XWindowAttributes wa;
-    if (!XGetWindowAttributes(dpy, w, &wa) || wa.class != InputOutput)
+    xtrap_push();                          /* a request for a dead window */
+    bool have = XGetWindowAttributes(dpy, w, &wa) != 0;
+    xtrap_pop();
+    if (!have || wa.class != InputOutput)
         return;
 
+    Client *c = wm_find_client(w);
+    bool framed = c != nullptr;
+    if (c)
+        wm_unmanage(c, false);             /* it belongs in the tray now */
+
     XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask);
-    XAddToSaveSet(dpy, w);
+    XAddToSaveSet(dpy, w);                 /* survive us if we crash */
     XSetWindowBorderWidth(dpy, w, 0);
     XReparentWindow(dpy, w, s_traywin, 0, 0);
 
     TrayIcon *icon = &s_icons[s_icon_count++];
     icon->win = w;
-    icon->mapped = tray_icon_mapped(w);
+    icon->visible = tray_icon_mapped(w);
+    /* A plug that was already mapped (it was a framed client, or it
+     * mapped itself before asking) starts hidden inside the host; the
+     * layout below maps it again when its XEMBED_MAPPED flag allows. */
+    if (framed || wa.map_state == IsViewable)
+        XUnmapWindow(dpy, w);
+    icon->shown = false;
 
     XEvent embedded = {0};
     embedded.xclient.type = ClientMessage;
@@ -474,29 +855,13 @@ static void tray_dock_icon(Window w)
     embedded.xclient.data.l[4] = 0;
     XSendEvent(dpy, w, False, NoEventMask, &embedded);
 
-    if (icon->mapped)
-        XMapWindow(dpy, w);
-    else
-        XUnmapWindow(dpy, w);
-    tray_relayout();
-}
-
-static void tray_update_icon(Window w)
-{
-    TrayIcon *icon = tray_find_icon(w);
-    if (!icon)
-        return;
-    icon->mapped = tray_icon_mapped(w);
-    if (icon->mapped)
-        XMapWindow(dpy, w);
-    else
-        XUnmapWindow(dpy, w);
     tray_relayout();
 }
 
 /*
  * tray_init() — claim the per-screen tray selection and announce the
- * XEmbed manager to clients on the root window.
+ * XEmbed manager to clients on the root window.  Then make sure the two
+ * tray applets the desktop depends on are running.
  */
 void tray_init(void)
 {
@@ -563,12 +928,18 @@ void tray_init(void)
     XChangeProperty(dpy, s_traywin, s_visual,
                     XInternAtom(dpy, "VISUALID", False), 32,
                     PropModeReplace, (unsigned char *)&visual_id, 1);
+    /* The embedder's own _XEMBED_INFO (version 0, no flags) is how a plug
+     * tells an XEmbed-aware host from a plain reparenting window. */
+    unsigned long embedder_info[2] = { 0, 0 };
+    XChangeProperty(dpy, s_traywin, s_xembed_info, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)embedder_info, 2);
 
     tray_announce_manager();
     tray_layout();
     XFlush(dpy);                              /* publish manager before app launch */
-    tray_start_applet("nm-applet", "network");
-    tray_start_applet("pasystray", "audio");
+    tray_scan_applets();
+    for (size_t i = 0; i < sizeof s_applets / sizeof s_applets[0]; i++)
+        tray_start_applet(&s_applets[i]);
 }
 
 /*
@@ -581,29 +952,19 @@ void tray_panel_update(void)
 }
 
 /*
- * tray_tick() — keep the external tray services present.  The helpers are
- * detached from GalaxyShell, but a desktop session is unusable when one exits
- * unexpectedly, so recover it on the panel's one-second maintenance tick.
+ * tray_tick() — keep the tray services present.  The helpers are
+ * detached from GalaxyShell, but a desktop session is barely usable when
+ * one exits unexpectedly, so every applet is accounted for on the
+ * panel's one-second maintenance tick (see tray_applet_check()).
  */
 void tray_tick(void)
 {
-    static const char *const applets[] = {
-        "nm-applet",
-        "pasystray",
-    };
-
     if (!s_selection_owned)
         return;
-    for (size_t i = 0; i < sizeof applets / sizeof applets[0]; i++) {
-        bool other_display;
-        if (executable_in_path(applets[i]) &&
-                !tray_applet_running(applets[i], &other_display)) {
-            if (other_display && executable_in_path("dbus-run-session"))
-                tray_launch_applet(applets[i], true);
-            else
-                tray_launch_applet(applets[i], false);
-        }
-    }
+    tray_scan_applets();
+    unsigned long now = now_ms();
+    for (size_t i = 0; i < sizeof s_applets / sizeof s_applets[0]; i++)
+        tray_applet_check(&s_applets[i], now);
 }
 
 /*
@@ -615,72 +976,137 @@ Window tray_window(void)
 }
 
 /*
- * tray_dispatch() — handle XEmbed dock requests and the embedded
- * clients' map, size, property, reparent and destruction events.
+ * tray_owns_window() — is <w> the tray host or one of its plugs?  The
+ * window manager leaves these alone: a plug is content of the bar, not a
+ * toplevel application window.
  */
-void tray_dispatch(XEvent *e)
+bool tray_owns_window(Window w)
+{
+    return w != None && (w == s_traywin || tray_find_icon(w) != nullptr);
+}
+
+/*
+ * tray_restack() — raise the host window.  The host shares the bar's
+ * strip but is its own window, so every raise of the panel must be
+ * followed by this one or the full-width panel covers the tray slots.
+ */
+void tray_restack(void)
+{
+    if (s_traywin && s_selection_owned)
+        XRaiseWindow(dpy, s_traywin);
+}
+
+/*
+ * tray_sni_zone_x() — screen x of the first StatusNotifierItem slot.
+ * The menu popup anchors under it.  Meaningful only while the host
+ * shows SNI icons; 0 otherwise.
+ */
+int tray_sni_zone_x(void)
+{
+    return s_traywin ? s_pos_x + s_xembed_end : 0;
+}
+
+/*
+ * tray_dispatch() — handle XEmbed dock requests and the embedded
+ * clients' map, size, property, reparent and destruction events, plus
+ * the pointer events of the host's own StatusNotifierItem zone.
+ *
+ * Returns true when the event was the tray's business — the main loop
+ * then stops there and the window manager never sees it (it used to
+ * treat a plug's map request like any new toplevel).  What is consumed:
+ *
+ *   • a SYSTEM_TRAY_REQUEST_DOCK message, whichever window it was
+ *     addressed to and whichever client sent it;
+ *   • MapRequest / ConfigureRequest / ReparentNotify whose parent is the
+ *     host, and every event of a window in the host's save set;
+ *   • ButtonPress / MotionNotify / LeaveNotify on the host itself.
+ *
+ * The visibility rule: the _XEMBED_INFO flags and a map request make a
+ * plug visible; a plug unmapping itself makes it invisible until it asks
+ * again.  An unmap the host issued is recognised by <shown> and ignored.
+ */
+bool tray_dispatch(XEvent *e)
 {
     if (!s_traywin)
-        return;
+        return false;
 
     switch (e->type) {
     case ClientMessage:
-        if (e->xclient.window == s_traywin &&
-                e->xclient.message_type == s_opcode &&
-                e->xclient.format == 32 &&
-                e->xclient.data.l[1] == SYSTEM_TRAY_REQUEST_DOCK)
+        if (e->xclient.message_type != s_opcode || e->xclient.format != 32)
+            break;
+        if (e->xclient.window != s_traywin && e->xclient.window != root)
+            break;
+        if (e->xclient.data.l[1] == SYSTEM_TRAY_REQUEST_DOCK) {
             tray_dock_icon((Window)e->xclient.data.l[2]);
-        break;
-
-    case MapRequest:
-        if (e->xmaprequest.parent == s_traywin) {
-            TrayIcon *icon = tray_find_icon(e->xmaprequest.window);
-            if (icon) {
-                icon->mapped = true;
-                XMapWindow(dpy, icon->win);
-                tray_relayout();
-            }
+            return true;
         }
-        break;
+        return true;                    /* BEGIN/END_MESSAGE: not ours, nor the WM's */
 
-    case ConfigureRequest:
-        if (e->xconfigurerequest.parent == s_traywin) {
-            TrayIcon *icon = tray_find_icon(e->xconfigurerequest.window);
-            if (icon) {
-                icon->mapped = tray_icon_mapped(icon->win);
-                tray_relayout();
-            }
-        }
-        break;
-
-    case PropertyNotify:
-        if (e->xproperty.atom == s_xembed_info)
-            tray_update_icon(e->xproperty.window);
-        break;
-
-    case UnmapNotify: {
-        TrayIcon *icon = tray_find_icon(e->xunmap.window);
+    case MapRequest: {
+        if (e->xmaprequest.parent != s_traywin)
+            break;
+        TrayIcon *icon = tray_find_icon(e->xmaprequest.window);
         if (icon) {
-            icon->mapped = false;
-            tray_relayout();
+            /* the plug maps itself inside the host: that is a request to be seen */
+            tray_set_icon_visible(icon, true);
+            return true;
         }
         break;
     }
 
+    case ConfigureRequest:
+        if (e->xconfigurerequest.parent != s_traywin)
+            break;
+        if (tray_find_icon(e->xconfigurerequest.window)) {
+            tray_configure_notify(e->xconfigurerequest.window);
+            return true;
+        }
+        break;
+
+    case PropertyNotify:
+        if (e->xproperty.atom == s_xembed_info) {
+            TrayIcon *icon = tray_find_icon(e->xproperty.window);
+            if (icon) {
+                tray_set_icon_visible(icon, tray_icon_mapped(icon->win));
+                return true;
+            }
+        }
+        break;
+
+    case UnmapNotify: {
+        TrayIcon *icon = tray_find_icon(e->xunmap.window);
+        if (icon && icon->shown) {          /* the plug withdrew itself */
+            icon->shown = false;
+            tray_set_icon_visible(icon, false);
+        }
+        if (icon)
+            return true;
+        break;
+    }
+
     case DestroyNotify:
-        tray_remove_icon(e->xdestroywindow.window, false);
+        if (tray_find_icon(e->xdestroywindow.window)) {
+            tray_remove_icon(e->xdestroywindow.window, false);
+            return true;
+        }
         break;
 
     case ReparentNotify:
-        if (e->xreparent.window != s_traywin &&
-                e->xreparent.parent != s_traywin)
-            tray_remove_icon(e->xreparent.window, false);
+        if (e->xreparent.window == s_traywin)
+            break;                          /* the host itself moved */
+        if (e->xreparent.parent == s_traywin)
+            return true;                    /* a plug landed in the host */
+        if (tray_find_icon(e->xreparent.window)) {
+            tray_remove_icon(e->xreparent.window, false);   /* taken away */
+            return true;
+        }
         break;
 
     case SelectionClear:
         if (e->xselectionclear.selection == s_selection) {
             s_selection_owned = false;
             tray_relayout();
+            return true;
         }
         break;
 
@@ -690,16 +1116,18 @@ void tray_dispatch(XEvent *e)
         /* the SNI zone of the host window: clicks/wheel route to the
          * item, motion drives its tooltip dwell timer.  XEmbed icons
          * are child windows and get their own events. */
-        if (e->xany.window == s_traywin) {
-            if (e->type == LeaveNotify)
-                sni_leave();
-            else if (e->type == ButtonPress)
-                sni_button(e->xbutton.x, s_xembed_end, e->xbutton.button);
-            else
-                sni_motion(e->xmotion.x, s_xembed_end);
-        }
-        break;
+        if (e->xany.window != s_traywin)
+            break;
+        if (e->type == LeaveNotify)
+            sni_leave();
+        else if (e->type == ButtonPress)
+            sni_button(e->xbutton.x, e->xbutton.y, s_xembed_end,
+                       e->xbutton.button);
+        else
+            sni_motion(e->xmotion.x, s_xembed_end);
+        return true;
     }
+    return false;
 }
 
 /*
@@ -709,6 +1137,13 @@ void tray_dispatch(XEvent *e)
  */
 void tray_shutdown(void)
 {
+    for (size_t i = 0; i < sizeof s_applets / sizeof s_applets[0]; i++) {
+        if (s_applets[i].status_fd >= 0) {
+            close(s_applets[i].status_fd);   /* a later status report is dropped */
+            s_applets[i].status_fd = -1;
+            s_applets[i].pid = 0;
+        }
+    }
     if (!s_traywin)
         return;
     for (int i = 0; i < s_icon_count; i++) {

@@ -75,14 +75,22 @@ typedef struct Top {
     bool     no_pic;        /* input-only or unfetchable                  */
     double   alpha, target; /* fade animation: current and goal opacity   */
     double   opacity;       /* _NET_WM_WINDOW_OPACITY, a constant factor  */
-    double   pop;           /* map "pop-in" scale (1.0 = settled)         */
+    double   pop_t0;        /* paint time the pop-in curve started        */
+    bool     pop_done;      /* pop-in curve finished (scale is 1.0)       */
     int      gx, gy;        /* ghost snapshot position (screen coords)    */
-    bool     ghost;         /* unmapped, fading out from a snapshot       */
+    int      dx, dy, dw, dh; /* the rectangle the last frame drew it in   */
+    bool     ghost;         /* fading-out close snapshot, lives in <ghosts> */
+    double   ghost_t0;      /* paint time the ghost's curve started         */
+    double   ghost_a0;      /* the window's opacity when it was snapshotted */
+    unsigned order;         /* last index in the root stacking order      */
+    unsigned long long drawn_no; /* number of the last frame that drew it   */
     bool     seen;          /* repainted this frame                       */
     struct Top *next;
 } Top;
 
 static Top *tops        = nullptr;   /* every tracked toplevel, LIFO list */
+static Top *ghosts      = nullptr;   /* closing snapshots, fading out    */
+static unsigned long long frame_no; /* frames painted so far            */
 static Pixmap scene_pm = None;       /* offscreen backing for one frame   */
 static Picture root_pic = None;      /* completed scene, rendered offscreen */
 static Picture screen_pic = None;   /* visible root window                */
@@ -120,7 +128,7 @@ static Top *top_get(Window w)
     t->w = w;
     t->alpha = t->target = 1.0;
     t->opacity = 1.0;
-    t->pop = 1.0;
+    t->pop_done = true;                   /* no pop-in before the first map */
     t->next = tops;                    /* push at the list head */
     tops = t;
     return t;
@@ -370,6 +378,23 @@ static void top_destroy(Window w)
             *pp = t->next;              /* unlink */
             top_release_buffers(t);
             free(t);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/*
+ * top_unlink() — take <t> out of the window-keyed list without freeing it
+ * (a ghost keeps its struct and buffers, but must no longer be found by
+ * its XID: the window behind it is about to be destroyed).
+ */
+static void top_unlink(Top *t)
+{
+    Top **pp = &tops;
+    while (*pp) {
+        if (*pp == t) {
+            *pp = t->next;
             return;
         }
         pp = &(*pp)->next;
@@ -648,6 +673,12 @@ void compositor_shutdown(void)
         top_release_buffers(t);
         free(t);
     }
+    while (ghosts) {                      /* ... and fading snapshots */
+        Top *t = ghosts;
+        ghosts = t->next;
+        top_release_buffers(t);
+        free(t);
+    }
     root_pic = screen_pic = None;
     scene_pm = None;
     g_composite = false;
@@ -671,7 +702,9 @@ void compositor_track_create(Window w, bool override_redirect)
 
 /*
  * compositor_track_map() — a toplevel mapped: mark it visible and
- * start its fade-in (every map fades in over ~200 ms).
+ * start its fade-in (every map fades in over fade_ms) together with
+ * its pop-in scale (top_pop_scale); disabled together with every
+ * other animation by [animation] enabled = false.
  */
 void compositor_track_map(Window w)
 {
@@ -682,33 +715,79 @@ void compositor_track_map(Window w)
     t->alpha = 0.0;
     t->target = 1.0;           /* every map fades in */
     t->ghost = false;
-    /* pop-in: the surface scales 0.94 → 1.0 alongside the fade, with
-     * a touch of overshoot from the eased curve; disabled together
-     * with every other animation. */
-    t->pop = anim_on() ? 0.94 : 1.0;
+    t->pop_t0 = -1.0;          /* latched on the first painted frame */
+    t->pop_done = !anim_on();
 }
 
 /*
  * compositor_track_unmap() — a toplevel unmapped: stop drawing it and
  * release its named pixmap (an unviewable window's pixmap is dead).
+ *
+ * This runs on the UnmapNotify, i.e. after the window is already gone:
+ * nothing can be copied from it any more.  A window that should fade out
+ * is snapshotted ahead of time by compositor_fade_out().
  */
-/*
- * top_make_ghost() — snapshot a toplevel's pixels just before it
- * unmaps, so it can fade out instead of vanishing.  The named window
- * pixmap of an unmapped window is dead; copying it into a private
- * pixmap first keeps the pixels drawable.  The ghost keeps the
- * window's last geometry and drifts to alpha 0; draw_top() drops it
- * once it is invisible.
- */
-static bool top_make_ghost(Top *t, XWindowAttributes *wa)
+void compositor_track_unmap(Window w)
 {
-    if (!t->pic || !wa)
+    Top *t = top_find(w);
+    if (!t)
+        return;
+    t->mapped = false;
+    top_release_buffers(t);    /* unviewable: named pixmap is dead */
+}
+
+/*
+ * top_make_ghost() — snapshot a toplevel's last painted appearance so it
+ * can fade out instead of vanishing between two frames.
+ *
+ * The scene buffer still holds the previous frame, so the preferred
+ * source is the rectangle the window occupied there: exactly what was on
+ * screen, rounded corners and translucency included, independent of what
+ * the server did to the window since.  It is only valid for a window that
+ * the last frame actually drew (drawn_no); anything else falls back to its
+ * named pixmap while that still exists and the window is still viewable.
+ *
+ * Either way the copy lands in a private pixmap and the Top moves from
+ * the window-keyed list to the ghost list, with its XID cleared: the
+ * window behind it is about to be destroyed and must not be looked up
+ * again.  The ghost keeps the window's last geometry and stacking slot
+ * (order) and drifts to alpha 0; draw_top() drops it once it is
+ * invisible.
+ */
+static bool top_make_ghost(Top *t)
+{
+    /* a window in a genie warp is already animated away, and the scene
+     * holds its strips, not the window */
+    if (!g_composite || t->wd < 1 || t->ht < 1 || compositor_warp_active(t->w))
         return false;
     XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
     if (!fmt)
         return false;
-    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)wa->width,
-                              (unsigned)wa->height, 32);
+
+    Picture source = None;
+    int gx = t->x, gy = t->y, gw = t->wd, gh = t->ht;
+    bool from_scene = frame_no != 0 && t->drawn_no == frame_no && root_pic;
+    if (!from_scene) {
+        XWindowAttributes wa;
+        if (!t->pic || !XGetWindowAttributes(dpy, t->w, &wa) ||
+                wa.map_state != IsViewable)
+            return false;
+        source = t->pic;
+        gx = wa.x;
+        gy = wa.y;
+        gw = wa.width;
+        gh = wa.height;
+    } else {
+        source = root_pic;
+        /* the rectangle the last frame drew, not the configured one: a
+         * layout transition may have had the window in flight */
+        gx = t->dx;
+        gy = t->dy;
+        gw = t->dw;
+        gh = t->dh;
+    }
+
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)gw, (unsigned)gh, 32);
     if (!pm)
         return false;
     Picture pic = XRenderCreatePicture(dpy, pm, fmt, 0, nullptr);
@@ -716,35 +795,46 @@ static bool top_make_ghost(Top *t, XWindowAttributes *wa)
         XFreePixmap(dpy, pm);
         return false;
     }
-    XRenderComposite(dpy, PictOpSrc, t->pic, None, pic,
-                     0, 0, 0, 0, 0, 0, (unsigned)wa->width,
-                     (unsigned)wa->height);
+    XRenderComposite(dpy, PictOpSrc, source, None, pic,
+                     from_scene ? gx : 0, from_scene ? gy : 0, 0, 0,
+                     0, 0, (unsigned)gw, (unsigned)gh);
     top_release_buffers(t);      /* out with the old, in with the copy */
+    top_unlink(t);
+    t->w = None;                 /* no longer a window of its own */
     t->pm = pm;
     t->pic = pic;
-    t->wd = wa->width;
-    t->ht = wa->height;
-    t->gx = wa->x;
-    t->gy = wa->y;
+    t->wd = gw;
+    t->ht = gh;
+    t->gx = gx;
+    t->gy = gy;
     t->ghost = true;
+    t->ghost_t0 = -1.0;          /* latched on the first painted frame */
+    t->no_pic = false;
     t->mapped = true;            /* still drawn this frame */
     t->target = 0.0;             /* fade to nothing */
+    t->next = ghosts;            /* joins the fading snapshots */
+    ghosts = t;
     return true;
 }
 
-void compositor_track_unmap(Window w)
+/*
+ * compositor_fade_out() — keep a toplevel on screen a little longer
+ * after it closes: copy its last painted pixels, hand them to the ghost
+ * list and let them fade and shrink out over [animation] fade_ms.
+ *
+ * The window manager calls this for a client frame right before it
+ * unmaps or destroys the frame.  Nothing happens with animations off,
+ * for a window that has nothing to show (never painted, zero-sized, or in
+ * a genie warp); the window then simply disappears as before.  The
+ * window's own Top entry is consumed, so the UnmapNotify / DestroyNotify
+ * that follow find nothing to do.
+ */
+void compositor_fade_out(Window w)
 {
     Top *t = top_find(w);
-    if (!t)
+    if (!t || !anim_on() || !t->mapped)
         return;
-    if (anim_on() && t->pic && t->mapped) {
-        XWindowAttributes wa;
-        if (XGetWindowAttributes(dpy, w, &wa) && wa.map_state == IsViewable)
-            if (top_make_ghost(t, &wa))
-                return;          /* fade the snapshot out instead */
-    }
-    t->mapped = false;
-    top_release_buffers(t);    /* unviewable: named pixmap is dead */
+    top_make_ghost(t);
 }
 
 /*
@@ -1218,8 +1308,13 @@ static void warp_advance(double t)
             w->t0 = t;
         }
         double raw = (t - w->t0) / warp_seconds();
+        /* Both directions ease out — fast off the mark, soft landing.
+         * The symmetric ease that was used before moved 0.4% of the
+         * way in the first tenth of the duration, so a minimize looked
+         * like it had not started; now the window visibly moves on the
+         * very next frames and settles gently at the other end. */
         if (w->mode == WARP_MINIMIZE) {
-            w->t = anim_in_out_cubic(raw); /* 0 → 1, symmetric ease */
+            w->t = anim_out_cubic(raw);            /* 0 → 1 */
             if (w->t >= 1.0) {
                 Window frame = w->frame;   /* remember before the free */
                 *pp = w->next;
@@ -1231,7 +1326,7 @@ static void warp_advance(double t)
                 continue;
             }
         } else {
-            w->t = 1.0 - anim_in_out_cubic(raw); /* 1 → 0 */
+            w->t = 1.0 - anim_out_cubic(raw); /* 1 → 0 */
             if (w->t <= 0.0) {
                 *pp = w->next;
                 free(w);
@@ -1341,12 +1436,42 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
 }
 
 /*
+ * top_pop_scale() — the pop-in scale of a toplevel on this frame.
+ *
+ * A window that maps grows from 94% of its size to 100% over
+ * [animation] fade_ms on a back-out curve, alongside its fade.  The
+ * curve crosses 1.0 about 37% of the way, peaks 0.6% above it at 58%
+ * and settles back: the small "pop" that makes a new window land
+ * instead of merely finish.  (The earlier exponential glide could only
+ * approach 1.0, so the overshoot its comment promised never showed.)
+ * The start time is latched on the first painted frame after the map,
+ * so the curve always begins at 94%.  With animations off, and once
+ * the curve is through, the scale is a flat 1.0.
+ */
+#define POP_FROM 0.94
+static double top_pop_scale(Top *t)
+{
+    if (t->pop_done)
+        return 1.0;
+    double duration = fade_seconds();
+    if (t->pop_t0 < 0.0)
+        t->pop_t0 = scene_time;
+    double raw = duration > 0.0 ? (scene_time - t->pop_t0) / duration : 1.0;
+    if (raw >= 1.0) {
+        t->pop_done = true;
+        return 1.0;
+    }
+    return POP_FROM + (1.0 - POP_FROM) * anim_out_back(raw);
+}
+
+/*
  * draw_top() — draw one tracked toplevel into the scene.
  *
  * Lazily (re)creates the named-window pixmap + picture, skipping
  * windows that are unmapped, unfetchable or resized since last frame
  * (the resize case releases its buffers and waits one frame).  The
- * fade curve advances geometrically toward t->target.  Drawing order:
+ * fade curve advances geometrically toward t->target; the pop-in
+ * scale follows its own timed curve (top_pop_scale).  Drawing order:
  * shadow stamp first, then the window — either directly when fully
  * opaque, or through an alpha-multiplied scratch buffer while fading
  * (premultiplied content × opacity, then over the scene).
@@ -1385,41 +1510,68 @@ static void draw_top(Top *t)
         }
     }
 
-    /* A ghost (unmap fade-out) draws entirely from its snapshot. */
+    /* A ghost (close fade-out) draws entirely from its snapshot. */
     if (t->ghost) {
-        if (t->alpha <= 0.02) {              /* gone for good */
+        if (t->ghost_t0 < 0.0) {           /* latched on the first painted frame */
+            t->ghost_t0 = scene_time;
+            t->ghost_a0 = t->alpha;        /* where the window's own fade stood */
+        }
+        double duration = fade_seconds();
+        double raw = duration > 0.0
+            ? (scene_time - t->ghost_t0) / duration : 1.0;
+        if (raw >= 1.0 || t->ghost_a0 <= 0.02) {   /* gone for good */
             t->mapped = false;
             t->ghost = false;
-            top_release_buffers(t);
+            top_release_buffers(t);         /* ghost_paint() frees the rest */
             return;
         }
-        t->alpha += (t->target - t->alpha) * fade_step;
-        if (t->alpha <= 0.02) {
-            t->mapped = false;
-            t->ghost = false;
-            top_release_buffers(t);
+        /* One timed curve drives the whole close and takes exactly
+         * fade_ms whatever the frame rate: opacity eases in and out, so
+         * the window stays recognisable for the first half and lands
+         * softly, while the shrink below runs ahead of it. */
+        t->alpha = t->ghost_a0 * (1.0 - anim_in_out_cubic(raw));
+        int x = t->gx, y = t->gy, w = t->wd, h = t->ht;
+        if (!t->fade_pic) {
+            t->fade_pm = XCreatePixmap(dpy, root, (unsigned)w,
+                                       (unsigned)h, 32);
+            XRenderPictFormat *fmt =
+                XRenderFindStandardFormat(dpy, PictStandardARGB32);
+            t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt,
+                                               0, nullptr);
+        }
+        if (!t->fade_pic)
             return;
-        }
-        if (t->alpha >= 0.01 && t->pic) {
-            int x = t->gx, y = t->gy, w = t->wd, h = t->ht;
-            if (!t->fade_pic) {
-                t->fade_pm = XCreatePixmap(dpy, root, (unsigned)w,
-                                           (unsigned)h, 32);
-                XRenderPictFormat *fmt =
-                    XRenderFindStandardFormat(dpy, PictStandardARGB32);
-                t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt,
-                                                   0, nullptr);
-            }
-            if (t->fade_pic) {
-                unsigned short a = (unsigned short)(t->alpha * 65535.0);
-                XRenderColor m = { 0, 0, 0, a };
-                XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
-                                     0, 0, (unsigned)w, (unsigned)h);
-                XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
-                                 root_pic, 0, 0, 0, 0, x, y,
-                                 (unsigned)w, (unsigned)h);
-            }
-        }
+        unsigned short a = (unsigned short)(t->alpha * 65535.0);
+        XRenderColor m = { 0, 0, 0, a };
+        XRenderFillRectangle(dpy, PictOpSrc, t->fade_pic, &m,
+                             0, 0, (unsigned)w, (unsigned)h);
+        /* While it fades the snapshot shrinks to 96% of the window — the
+         * mirror image of the pop-in — so a window that goes away recedes
+         * instead of merely going transparent in place.  It leads the
+         * opacity (out-cubic against in-out-cubic), so the recede is seen
+         * early while the window is still clearly visible.  Only the
+         * source is scaled; the alpha mask is a solid colour and needs no
+         * transform. */
+        double shrink = 1.0 - 0.04 * anim_out_cubic(raw);
+        int dw = (int)lround(w * shrink), dh = (int)lround(h * shrink);
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+        XTransform identity = {{
+            { XDoubleToFixed(1), 0, 0 },
+            { 0, XDoubleToFixed(1), 0 },
+            { 0, 0, XDoubleToFixed(1) },
+        }};
+        XTransform zoom = identity;
+        zoom.matrix[0][0] = XDoubleToFixed((double)w / dw);
+        zoom.matrix[1][1] = XDoubleToFixed((double)h / dh);
+        XRenderSetPictureFilter(dpy, t->pic, FilterBest, nullptr, 0);
+        XRenderSetPictureTransform(dpy, t->pic, &zoom);
+        XRenderComposite(dpy, PictOpOver, t->pic, t->fade_pic,
+                         root_pic, 0, 0, 0, 0,
+                         x + (w - dw) / 2, y + (h - dh) / 2,
+                         (unsigned)dw, (unsigned)dh);
+        XRenderSetPictureTransform(dpy, t->pic, &identity);
+        XRenderSetPictureFilter(dpy, t->pic, FilterNearest, nullptr, 0);
         return;
     }
 
@@ -1479,6 +1631,13 @@ static void draw_top(Top *t)
         }
     }
     Picture source = t->move_pic ? t->move_pic : t->pic;
+    /* where this frame draws it (a layout transition may have it in
+     * flight): the close snapshot in top_make_ghost copies exactly that
+     * rectangle out of the scene */
+    t->dx = x;
+    t->dy = y;
+    t->dw = w;
+    t->dh = h;
     XTransform source_transform = {{
         { XDoubleToFixed(1), 0, 0 },
         { 0, XDoubleToFixed(1), 0 },
@@ -1495,13 +1654,11 @@ static void draw_top(Top *t)
         XRenderSetPictureTransform(dpy, source, &source_transform);
     }
 
-    /* advance the fade curve and the pop-in scale together */
+    /* advance the fade curve; the pop-in follows its own timed curve */
     t->alpha += (t->target - t->alpha) * fade_step;
     if (fabs(t->target - t->alpha) < 0.02)
         t->alpha = t->target;
-    t->pop += (1.0 - t->pop) * fade_step;
-    if (t->pop > 0.995)
-        t->pop = 1.0;
+    double pop = top_pop_scale(t);
 
     /* mid-warp: draw the genie strips instead of the window, with no
      * shadow and no fade (the warp owns the window's opacity) */
@@ -1571,7 +1728,12 @@ static void draw_top(Top *t)
     }
 
     double eff = t->alpha * t->opacity;      /* fade x _NET_WM_OPACITY */
-    if (eff >= 0.999 && t->pop >= 0.999) {
+    if (eff > 0.01)
+        t->drawn_no = frame_no;              /* visible this frame: snapshot-able */
+    /* Plain draw only when opaque and at scale 1.0; the pop-in curve
+     * also overshoots past 1.0 (the window is then drawn a few pixels
+     * larger than its own rectangle), which needs the scaled path too. */
+    if (eff >= 0.999 && pop >= 0.999 && pop <= 1.001) {
         /* Rounded alpha coverage preserves smooth antialiased corners. */
         XRenderComposite(dpy, PictOpOver, source, rounded_mask, destination,
                          0, 0, 0, 0, x, y, w, h);
@@ -1586,9 +1748,15 @@ static void draw_top(Top *t)
          * PictOpMultiply trick leaked the mask color through the
          * blend terms whenever the source alpha was below 1). */
         if (!t->fade_pic) {
+            /* The mask repeats, so it still covers the destination when
+             * the pop-in overshoots past 1.0 and the destination is
+             * slightly larger than the window; inside the window's own
+             * rectangle nothing is tiled and the mask is as before. */
+            XRenderPictureAttributes attrs = { .repeat = RepeatNormal };
             t->fade_pm = XCreatePixmap(dpy, root, (unsigned)w, (unsigned)h, 32);
             XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-            t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt, 0, nullptr);
+            t->fade_pic = XRenderCreatePicture(dpy, t->fade_pm, fmt,
+                                               CPRepeat, &attrs);
         }
         if (t->fade_pic) {
             unsigned short a = (unsigned short)(eff * 65535.0);
@@ -1599,11 +1767,13 @@ static void draw_top(Top *t)
                 XRenderComposite(dpy, PictOpInReverse, rounded_mask, None,
                                  t->fade_pic, 0, 0, 0, 0, 0, 0,
                                  (unsigned)w, (unsigned)h);
-            if (t->pop < 0.999) {
-                /* pop-in: a slightly undersized destination centered on
-                 * the window; the source picture is transformed to fit */
-                int dw = (int)(w * t->pop + 0.5);
-                int dh = (int)(h * t->pop + 0.5);
+            if (pop < 0.999 || pop > 1.001) {
+                /* pop-in: a destination centered on the window, a
+                 * little smaller while the window grows and a little
+                 * larger while the curve overshoots; the source picture
+                 * is transformed to fit */
+                int dw = (int)(w * pop + 0.5);
+                int dh = (int)(h * pop + 0.5);
                 if (dw < 1) dw = 1;
                 if (dh < 1) dh = 1;
                 int dx = x + (w - dw) / 2;
@@ -1643,21 +1813,45 @@ static void draw_top(Top *t)
 }
 
 /*
+ * ghost_paint() — draw the closing snapshots that sat at stacking index
+ * <at> of the root tree (so they stay under whatever was above them), then
+ * drop the ones that have faded out.  Most frames the ghost list is empty
+ * and this costs a pointer test per window.
+ */
+static void ghost_paint(unsigned at)
+{
+    Top **pp = &ghosts;
+    while (*pp) {
+        Top *g = *pp;
+        if (g->order == at)
+            draw_top(g);
+        if (g->ghost) {
+            pp = &g->next;
+        } else {
+            *pp = g->next;               /* faded out: draw_top freed its buffers */
+            free(g);
+        }
+    }
+}
+
+/*
  * compositor_paint() — one full scene repaint (called from main.c at
  * the frame rate).
  *
  * Order: the animated wallpaper first (bottom of the scene), then
  * every current toplevel in stacking order (XQueryTree returns
- * bottom-to-top, so later children land on top).  Afterwards, Tops
- * that did not appear in the tree this frame are forgotten — they
- * left the root.  The frame is flushed without a round trip, keeping
- * the animation loop from blocking on the X server.
+ * bottom-to-top, so later children land on top), each preceded by the
+ * closing snapshots (ghosts) that used to occupy its stacking slot.
+ * Afterwards, Tops that did not appear in the tree this frame are
+ * forgotten — they left the root.  The frame is flushed without a round
+ * trip, keeping the animation loop from blocking on the X server.
  */
 void compositor_paint(double t)
 {
     if (!g_composite || !root_pic || !screen_pic)
         return;
     scene_time = t;
+    frame_no++;
 
     static double previous_paint;
     double elapsed = previous_paint > 0.0
@@ -1681,11 +1875,14 @@ void compositor_paint(double t)
     warp_advance(t);                        /* genie timers tick with us */
 
     for (unsigned i = 0; i < n; i++) {      /* bottom → top */
+        ghost_paint(i);                     /* what closed at this slot */
         Top *tp = top_get(children[i]);
         tp->seen = true;                    /* still in the tree */
+        tp->order = i;                      /* its slot, for a later snapshot */
         draw_top(tp);
     }
     XFree(children);
+    ghost_paint(n);                         /* ... or on top of everything */
 
     XRenderComposite(dpy, PictOpSrc, root_pic, None, screen_pic,
                      0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);

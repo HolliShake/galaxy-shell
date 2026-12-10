@@ -54,6 +54,7 @@ static struct {
     bool    icon_checked;
     cairo_surface_t *desktop_icon;
     double  scale, target_scale;
+    double  scale_vel;         /* the spring's velocity (anim_spring) */
     Client *members[TB_MAX_CLIENTS];
     int     member_count;
 } s_btn[TB_MAX_BUTTONS];
@@ -69,6 +70,7 @@ static int tb_x, tb_y, tb_home_y, tb_w, tb_h;
 static int tb_preview_x, tb_preview_y, tb_preview_w, tb_preview_h;
 static int tb_gap = TB_GAP;
 static double tb_slide;
+static double tb_slide_vel;        /* the slide spring's velocity */
 static unsigned long tb_last_tick, tb_force_visible_until;
 static bool tb_hidden;
 static cairo_surface_t *s_preview_images[TB_MAX_CLIENTS];
@@ -272,6 +274,7 @@ static void taskbar_set_button(int index, Client *c, bool launcher,
             s_btn[index].scale <= 0.0) {
         s_btn[index].scale = 1.0;
         s_btn[index].target_scale = 1.0;
+        s_btn[index].scale_vel = 0.0;   /* a new occupant starts at rest */
     }
     int icon_size = taskbar_max_icon_size();
     if (strcmp(s_btn[index].app_id, app_id ? app_id : "") != 0 ||
@@ -840,7 +843,7 @@ static void draw_button(Window w, Client *c, bool launcher,
         }
     }
     if (s_btn[index].member_count > 1) {
-        char count[8];
+        char count[12];                 /* an int never overflows this */
         if (s_btn[index].member_count > 9)
             snprintf(count, sizeof count, "9+");
         else
@@ -1185,19 +1188,18 @@ void taskbar_tick(void)
         elapsed = 100;
 
     bool redraw_icons = false;
+    double dt = (double)elapsed / 1000.0;
     for (int i = 0; i < s_btn_n; i++) {
-        double delta = s_btn[i].target_scale - s_btn[i].scale;
-        if (fabs(delta) < 0.002) {
-            s_btn[i].scale = s_btn[i].target_scale;
+        /* A spring, not a glide: the pointer crossing the dock retargets
+         * every icon each time it moves, and a glide restarts at full
+         * speed on every retarget; the spring keeps its velocity, so the
+         * icons swell and relax instead of stepping.  Critically damped:
+         * no overshoot past the magnified size; settled in ~0.30 s
+         * (18 frames at 60 Hz, `make check-anim`). */
+        if (!anim_spring(&s_btn[i].scale, &s_btn[i].scale_vel,
+                         s_btn[i].target_scale, 0.20, 1.0, dt, 0.003))
             continue;
-        }
-        double next = anim_exp_approach(s_btn[i].scale, s_btn[i].target_scale,
-                                        55.0, elapsed);
-        if (fabs(s_btn[i].target_scale - next) < 0.003)
-            next = s_btn[i].target_scale;
-        if (fabs(next - s_btn[i].scale) > 0.001)
-            redraw_icons = true;
-        s_btn[i].scale = next;
+        redraw_icons = true;
     }
     if (redraw_icons)
         taskbar_update();
@@ -1267,10 +1269,13 @@ void taskbar_tick(void)
             XRaiseWindow(dpy, tb_win);
     }
 
+    /* The dock slides on the same kind of spring: the glide that was
+     * used here set off at top speed the moment the dock was summoned
+     * and braked exponentially; the spring starts from rest and eases
+     * in, then carries that speed into a soft stop.  Settled in ~0.45 s
+     * (27 frames at 60 Hz), without swinging past the home position. */
     double target = show ? 0.0 : (double)taskbar_height();
-    tb_slide = anim_exp_approach(tb_slide, target, 115.0, elapsed);
-    if (fabs(target - tb_slide) < 0.5)
-        tb_slide = target;
+    anim_spring(&tb_slide, &tb_slide_vel, target, 0.30, 1.0, dt, 0.5);
 
     int y = tb_home_y + (int)(tb_slide + 0.5);
     if (y != tb_y) {

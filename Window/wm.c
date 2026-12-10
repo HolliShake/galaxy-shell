@@ -504,12 +504,12 @@ static void apply_opacity(Client *c)
  * both windows, focus the newcomer (so a tiled layout makes it the
  * master) and re-tile the workspace if needed.
  *
- * Windows that are override-redirect, InputOnly, or already managed
- * are ignored.
+ * Windows that are override-redirect, InputOnly, already managed, or
+ * content of the system tray (Applets/tray.c) are ignored.
  */
 void wm_manage(Window w)
 {
-    if (w == root || wm_find_client(w))
+    if (w == root || wm_find_client(w) || tray_owns_window(w))
         return;
 
     XWindowAttributes wa;
@@ -523,6 +523,11 @@ void wm_manage(Window w)
     c->win  = w;
     c->ws   = ws_current;                     /* born on the visible desktop */
     c->dock = ewmh_is_dock(w);
+    /* A window may map with EWMH state already set — a player that went
+     * fullscreen before showing itself, or one that is re-mapped while
+     * fullscreen.  The hint has to be read now: ewmh_set_client_states()
+     * below replaces the property with the state the shell tracks. */
+    bool wants_fullscreen = !c->dock && ewmh_mapped_fullscreen(w);
 
     client_name(c);
 
@@ -575,6 +580,22 @@ void wm_manage(Window w)
     if (ws_tiling[c->ws] && !c->floating)    /* layout makes it master   */
         wm_arrange();
     taskbar_update();                        /* a new button joins the bar */
+    if (wants_fullscreen)                    /* honor the state it mapped with */
+        wm_set_fullscreen(c, true);
+}
+
+/*
+ * client_is_viewable() — whether the client window itself is on screen
+ * right now (mapped all the way up to the root).  A dead window is not.
+ */
+static bool client_is_viewable(Window w)
+{
+    XWindowAttributes wa;
+    xtrap_push();                           /* the window may already be gone */
+    bool viewable = XGetWindowAttributes(dpy, w, &wa) &&
+                    wa.map_state == IsViewable;
+    xtrap_pop();
+    return viewable;
 }
 
 /*
@@ -585,8 +606,10 @@ void wm_manage(Window w)
  * back to the root at its on-screen position, unmapped from our frame
  * and removed from the save set — it must be fully usable by the next
  * WM.  The frame window is destroyed either way, its caches dropped,
- * and the compositor told.  Afterwards focus moves to the next window
- * on this workspace (or the root), and the layout + panel refresh.
+ * and the compositor told (after a copy of its last pixels when the
+ * window leaves the screen, so that it fades out).  Afterwards focus
+ * moves to the next window on this workspace (or the root), and the
+ * layout + panel refresh.
  */
 void wm_unmanage(Client *c, bool destroyed)
 {
@@ -600,6 +623,16 @@ void wm_unmanage(Client *c, bool destroyed)
             osd_alt_tab_clear();
     }
 
+    /* Keep a copy of the window's last painted pixels before the frame
+     * goes away: it fades and shrinks out over [animation] fade_ms
+     * instead of vanishing between two frames.  Only when the window really
+     * leaves the screen: a client handed elsewhere (adopted by the tray,
+     * reparented by someone else) stays visible where it is and must not
+     * get a fading double.  Ahead of the warp cancel: a window that is
+     * mid-genie is already animated away, and the compositor skips it (the
+     * scene holds its strips, not the window). */
+    if (destroyed || !client_is_viewable(c->win))
+        compositor_fade_out(c->frame);
     compositor_warp_cancel(c->frame);          /* a dying genie lands now */
     taskbar_icon_free(c);                     /* its cached icon too */
 
@@ -643,11 +676,18 @@ void wm_unmanage(Client *c, bool destroyed)
 /* Focus / actions                                                      */
 /* ------------------------------------------------------------------ */
 
-/* Keep the single override-redirect panel above managed application frames. */
+/*
+ * Keep the override-redirect panel above managed application frames.  The
+ * XEmbed tray host (Applets/tray.c) shares the bar's strip but is its own
+ * window, so it is raised right after the panel: raising the full-width
+ * panel alone would leave the tray slots buried under it after the first
+ * focus change.
+ */
 void wm_restack_panel(void)
 {
     if (g_panel_win)
         XRaiseWindow(dpy, g_panel_win);
+    tray_restack();
 }
 
 /*

@@ -11,6 +11,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
 #include "galaxy/draw.h"
+#include <cairo.h>                    /* cairo_debug_reset_static_data    */
 #include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
 /* ------------------------------------------------------------------ */
@@ -650,4 +651,9 @@ void theme_shutdown(void)
      * pattern allocations LSan reports without this are all inside
      * libfontconfig.  Safe after every Xft font is closed. */
     FcFini();
+    /* cairo also keeps a static cache of "toy" font faces — the two the
+     * wallpaper's cairo_select_font_face() calls created stay in it until
+     * this.  Only valid after the last surface and context are gone; this
+     * is the final module shutdown, so nothing of ours is alive. */
+    cairo_debug_reset_static_data();
 }
