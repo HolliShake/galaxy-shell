@@ -1085,6 +1085,29 @@ cairo_surface_t *icon_surface(const char *name, int size)
 }
 
 /*
+ * icon_surface_in_dir() — the IconThemePath lookup: applications that
+ * ship their tray icon outside every theme point at a directory of
+ * their own.  It is probed the way apps lay such directories out —
+ * flat, in a pixmaps/ subdirectory, or as a hicolor theme tree — and
+ * whatever exists loads through icon_surface() (an absolute path).
+ */
+cairo_surface_t *icon_surface_in_dir(const char *dir, const char *name,
+                                     int size)
+{
+    if (!dir || !*dir || !name || !*name || name[0] == '/')
+        return nullptr;
+    char found[2048];
+    if (!try_file(dir, ".", name, true, found, sizeof found) &&
+            !try_file(dir, "pixmaps", name, true, found, sizeof found) &&
+            !try_file(dir, "hicolor/scalable/apps", name, true,
+                      found, sizeof found) &&
+            !try_file(dir, "hicolor/scalable/status", name, true,
+                      found, sizeof found))
+        return nullptr;
+    return icon_surface(found, size);
+}
+
+/*
  * icons_shutdown() — free every cached picture (called from the
  * orderly shutdown path in main.c).
  */

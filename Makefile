@@ -17,7 +17,7 @@ DATADIR   ?= $(PREFIX)/share
 # used by the shell and its tools. check-deps validates both their headers
 # and linkable libraries before any object is compiled.
 PKG_CONFIG ?= pkg-config
-PKG_MODULES := x11 xrender xft xext xrandr dbus-1 cairo-xlib pangocairo fontconfig
+PKG_MODULES := x11 xrender xft xext xrandr gl dbus-1 cairo-xlib pangocairo fontconfig
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES) \
@@ -54,6 +54,7 @@ GALAXY_SRC  := main.c \
              Icons/internal/sleep.icon.c \
              Icons/internal/logout.icon.c \
              Icons/internal/shutdown.icon.c \
+             Icons/internal/restart.icon.c \
              Compositor/compositor.c \
              Compositor/tech_wallpaper.c \
              Compositor/wallpaper.c \
@@ -71,8 +72,10 @@ GALAXY_SRC  := main.c \
              Applets/title.c \
              Applets/tray.c \
              Applets/sni.c \
+             Applets/sni_menu.c \
              Applets/clock.c \
              Applets/sysmon.c \
+             Applets/fps.c \
              Applets/audio.c \
              Applets/battery.c \
              Applets/session.c \
@@ -92,12 +95,14 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # Tools: xshot (screenshots), galaxy-test (remote control/test clients),
 # galaxy-settings (standalone opener for the Settings GUI),
 # galaxy-screenshot (PNG screen/window capture), sni-test (a
-# StatusNotifierItem client for the tray smoke test).
+# StatusNotifierItem client for the tray smoke test), sni-menu-test
+# (the same with a DBusMenu, as pasystray publishes one).
 TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings \
                tools/galaxy-screenshot \
-               tools/sni-test tools/galaxyctl
+               tools/sni-test tools/sni-menu-test tools/galaxyctl
 TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c \
-               tools/galaxy-screenshot.c tools/sni-test.c tools/galaxyctl.c
+               tools/galaxy-screenshot.c tools/sni-test.c \
+               tools/sni-menu-test.c tools/galaxyctl.c
 
 all: check-deps galaxy tools
 
@@ -133,11 +138,12 @@ check-deps:
 		'#include <X11/extensions/shape.h>' \
 		'#include <X11/extensions/Xrender.h>' \
 		'#include <X11/Xft/Xft.h>' \
+		'#include <GL/glx.h>' \
 		'#include <cairo/cairo-xlib.h>' \
 		'#include <pango/pangocairo.h>' \
 		'#include <dbus/dbus.h>' \
 		'#include <fontconfig/fontconfig.h>' \
-		'int main(void) { int a = 0, b = 0; (void)XRRQueryVersion(0, &a, &b); (void)XShapeQueryExtension(0, &a, &b); (void)XRenderQueryExtension(0, &a, &b); (void)XftInit(0); (void)cairo_xlib_surface_create(0, 0, 0, 1, 1); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); return 0; }' \
+		'int main(void) { int a = 0, b = 0; (void)XRRQueryVersion(0, &a, &b); (void)XShapeQueryExtension(0, &a, &b); (void)XRenderQueryExtension(0, &a, &b); (void)XftInit(0); (void)glXQueryVersion(0, &a, &b); (void)cairo_xlib_surface_create(0, 0, 0, 1, 1); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); return 0; }' \
 		> "$$tmpdir/check.c"; \
 	if ! $(CC) $(CSTD) $(INCLUDES) "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
 		echo "check-deps: required development headers or linkable libraries are missing." >&2; \
@@ -166,6 +172,9 @@ tools/galaxy-screenshot: tools/galaxy-screenshot.o
 
 tools/sni-test: tools/sni-test.o
 	$(CC) $(CFLAGS) -o $@ tools/sni-test.o $(LIBS)
+
+tools/sni-menu-test: tools/sni-menu-test.o
+	$(CC) $(CFLAGS) -o $@ tools/sni-menu-test.o $(LIBS)
 
 tools/galaxyctl: tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ tools/galaxyctl.o $(LIBS)
@@ -201,7 +210,7 @@ asan:
 # Builds everything, then drives the shell in Xvfb.
 test: galaxy tools
 	bash ./tests/session-environment.sh
-	dbus-run-session -- ./tests/smoke.sh
+	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./tests/smoke.sh
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
@@ -245,6 +254,16 @@ clean:
 	rm -f $(GALAXY_OBJ) tools/*.o galaxy $(TOOLS)
 	rm -rf tests/artifacts
 
+# --- Animation maths check ---------------------------------------------
+# Numerical checks of Common/anim.c — the easing curves and the damped
+# spring at several frame rates.  Needs no display; a failed check
+# prints FAIL and fails the target.  Use: make check-anim
+check-anim: tests/anim-test.c Common/anim.c include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -Iinclude $(INCLUDES) -o tests/anim-test \
+	    tests/anim-test.c Common/anim.c $(LIBS)
+	tests/anim-test
+	rm -f tests/anim-test
+
 # --- Cairo-only lint for panel surfaces -------------------------------
 # Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code
 # may call Xrender or Xft directly — all of it draws through the Cairo
@@ -257,4 +276,4 @@ check-cairo:
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-deps
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps

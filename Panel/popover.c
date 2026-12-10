@@ -144,8 +144,8 @@ static void popover_show(void)
     backend_surface_configure(s_win, s_x, 0, (unsigned)s_w, (unsigned)s_h);
     backend_surface_map(s_win);
     backend_surface_raise(s_win);
-    if (g_panel_win)
-        backend_surface_raise(g_panel_win);      /* the bar stays on top   */
+    wm_restack_panel();                      /* the bar and the tray host
+                                              * stay above the strip      */
     s_mapped = true;
     s_open = true;
 

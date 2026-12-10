@@ -19,6 +19,7 @@
 #include <sys/select.h>
 #include <locale.h>
 #include <errno.h>
+#include <dbus/dbus.h>            /* dbus_shutdown: free libdbus caches */
 
 /*
  * on_signal() — SIGINT/SIGTERM handler: only lowers g_running.
@@ -64,6 +65,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             session_menu_button(&g->u.pointer);
             return true;
         }
+        if (sni_menu_is_window(g->window)) {       /* a tray item's menu */
+            sni_menu_button(&g->u.pointer, x->xbutton.time);
+            return true;
+        }
         if (popover_is_window(g->window)) {      /* the overflow popover */
             popover_button(&g->u.pointer);
             return true;
@@ -97,6 +102,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
     case GEV_POINTER_MOTION:
         if (g->window == g_panel_win) {
             panel_motion(&g->u.pointer);         /* hover glow retarget */
+            return true;
+        }
+        if (sni_menu_is_window(g->window)) {       /* tray menu hover */
+            sni_menu_motion(&g->u.pointer);
             return true;
         }
         if (g->window == taskbar_window() ||
@@ -139,6 +148,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             session_menu_expose(g->window);
             return true;
         }
+        if (sni_menu_is_window(g->window)) {
+            sni_menu_expose(g->window);
+            return true;
+        }
         if (popover_is_window(g->window)) {
             popover_paint();                    /* redraw the strip */
             return true;
@@ -177,7 +190,9 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
  *    of non-client windows first, so its bookkeeping matches the tree
  *    before the WM responds (the WM reparents on MapRequest, which
  *    changes what the tracker would see).
- * 2. The tray host gets its XEmbed protocol events.
+ * 2. The tray host takes its XEmbed protocol events — dock requests and
+ *    everything that concerns an embedded plug — and consumes them, so
+ *    the window manager never frames a plug.
  * 3. The backend translates the event into the neutral GalaxyEvent;
  *    the UI layer consumes what it owns (shell_dispatch) and the WM
  *    dispatch receives everything else.
@@ -229,7 +244,8 @@ static void dispatch(XEvent *e)
     default:
         break;
     }
-    tray_dispatch(e);
+    if (tray_dispatch(e))
+        return;                            /* the tray's own business */
 
     /* The neutral seam: the UI modules see the GalaxyEvent first; the
      * WM core runs only when they did not consume it. */
@@ -308,6 +324,11 @@ static void shutdown_shell(void)
     notifications_shutdown();
     ipc_shutdown();
     sni_shutdown();
+    /* libdbus keeps process-global caches until this; every private
+     * connection (notifications, ipc, SNI — all closed and unref'd by
+     * now) must be gone first.  It is what silences the last block of
+     * LeakSanitizer reports at exit. */
+    dbus_shutdown();
     session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
@@ -333,7 +354,8 @@ static void shutdown_shell(void)
  * created), the WM claim (dies loudly if another WM is running)
  * before the panel maps, launcher and OSD last.  The loop then drains
  * all pending X events, ticks OSD timers, repaints the composited
- * scene at its frame rate (and instantly during drags), refreshes the
+ * scene at the display rate (the damage-tracked compositor skips
+ * frames in which nothing changed), refreshes the
  * panel clock once per second, and sleeps in select() until the next
  * X event or tick, whichever comes first.
  */
@@ -375,6 +397,7 @@ int main(void)
 
     unsigned long long last_paint_us = 0;      /* monotonic frame timestamp */
     unsigned long next_second = now_ms() + 1000;   /* next panel clock tick */
+    unsigned long next_fps = now_ms() + 250;
     int xfd = backend->fd();                  /* the bus socket for select() */
 
     while (g_running) {
@@ -430,31 +453,38 @@ int main(void)
 
         unsigned long now = now_ms();
         osd_tick();                            /* expire/fade notifications */
+        sni_tick();                            /* SNI calls that timed out */
+        sni_menu_tick();                       /* reload a changed tray menu */
         notifications_tick();
         taskbar_tick();                        /* intellihide + slide animation */
         panel_tick();                          /* applet glide + popover slide */
 
-        /* Cap scene paints at the detected display refresh rate. */
+        /* Paint only when damage or an animation needs a frame. Damage is
+         * submitted immediately after the event queue is drained, while
+         * compositor_needs_paint() keeps running animations on the display
+         * refresh interval via the select timeout below. */
         unsigned long long frame_now_us = now_us();
         unsigned long long frame_interval = compositor_frame_interval_us();
-        if (g_composite &&
-                (frame_dragging() || !last_paint_us ||
-                 frame_now_us - last_paint_us >= frame_interval)) {
+        if (g_composite && compositor_needs_paint()) {
             compositor_paint((double)frame_now_us / 1000000.0);
             last_paint_us = frame_now_us;
         }
 
         /* Once per second: refresh the clock/date on the panel. */
         if (now >= next_second) {
+            tray_tick();                 /* also collects applet exits */
             panel_update();
             next_second = now + 1000;
+        }
+        if (now >= next_fps) {
+            panel_refresh_fps();
+            next_fps = now + 250;
         }
 
         /* Sleep until the next frame, X event or panel second tick.
          * The select() below also wakes on syspoll pipes (maxfd+1). */
-        unsigned long long wait_us = g_composite
-            ? frame_interval : 200000ULL;
-        if (g_composite) {
+        unsigned long long wait_us = 200000ULL;
+        if (g_composite && compositor_needs_paint()) {
             unsigned long long elapsed = now_us() - last_paint_us;
             wait_us = elapsed < frame_interval ? frame_interval - elapsed : 1000ULL;
         }
@@ -463,6 +493,12 @@ int main(void)
                 (unsigned long long)(next_second - now) * 1000ULL;
             if (clock_wait < wait_us)
                 wait_us = clock_wait;
+        }
+        if (next_fps > now) {
+            unsigned long long fps_wait =
+                (unsigned long long)(next_fps - now) * 1000ULL;
+            if (fps_wait < wait_us)
+                wait_us = fps_wait;
         }
         if (!g_composite && wait_us > 16000ULL)
             wait_us = 16000ULL;               /* smooth dock motion without a compositor */

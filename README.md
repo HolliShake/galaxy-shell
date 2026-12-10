@@ -4,13 +4,12 @@ GalaxyShell is a complete desktop-environment shell written **from scratch** in
 C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
 process, one X connection, one event loop. The visual identity pairs a
 **Gruvbox palette and Material-inspired glass surfaces** with a procedurally
-generated nebula wallpaper, drifting aurora curtains, a twinkling starfield
-and the occasional shooting star.
+generated nebula wallpaper, static aurora curtains and a static starfield.
 
 ![GalaxyShell desktop screenshot](docs/sample.png)
 
 ```
-   Compositor/   XComposite-based compositor (runtime-loaded) + animated galaxy wallpaper
+   Compositor/   XComposite-based compositor (runtime-loaded) + static galaxy wallpaper
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
@@ -39,10 +38,11 @@ verified; it is the checklist to consult before changing anything.
 ## Build
 
 Requires a C23-capable compiler, pkg-config, and development modules for
-X11, Xrender, Xft, Xext, Xrandr, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
+X11, Xrender, Xft, Xext, Xrandr, OpenGL, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
 `make check-deps` verifies the modules, headers and linkable libraries before
 compilation. Cairo draws the reusable controls and procedural internal icons;
-other shell surfaces remain on XRender.
+The live compositor presentation path is GLX; XRender remains for one-time
+server-side snapshots and static backing-pixmap preparation.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
@@ -100,21 +100,94 @@ factory values.
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
 | `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
 | `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
-| `[panel] height` | `36` | top panel height, 28..56 px |
+| `[panel] height` / `fullscreen_show` | `36` / `true` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden) |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
-| `[wallpaper] mode` / `color` | `tech` / `#28323f` | backdrop: animated `tech`, `nebula`, `gradient` or `solid` + its flat color |
-| `[wallpaper] aurora` / `stars` / `shooting` | `true` / `170` / `true` | aurora curtains, star count 0..400, shooting stars |
-| `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, fades 60..600 ms |
-| `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows |
+| `[wallpaper] mode` / `color` | `tech` / `#28323f` | static `tech`, `nebula`, `gradient` or `solid` backdrop + its flat color |
+| `[wallpaper] aurora` / `stars` | `true` / `170` | static aurora curtains and star count 0..400 |
+| `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, window open and close duration 60..600 ms |
+| `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows (the panel casts a minimal, square Material shadow) |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
 | `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
 
 The single top panel stays above managed application windows. The usable
-window area starts below the panel, so windows cannot overlap it.
+window area starts below the panel, so windows cannot overlap it. The
+bar is a full-bleed, square-cornered strip (never rounded) that casts only
+a minimal Material shadow — a tight few-pixel falloff below it, like a
+Material app bar lifting off the content scrolling underneath.
+
+### Animation
+
+Every effect below is frame-rate independent — it is driven by the time
+that actually passed, not by a frame count — and `[animation] enabled =
+false` turns all of them off (windows then appear and disappear at once).
+
+- **Open**: a window that maps fades in over `fade_ms` while it grows from
+  94% to 100% of its size on a back-out curve.  The curve crosses its final
+  size 37% of the way in, peaks 0.6% above it at 58% and settles back, so a
+  new window *lands* with a small pop instead of merely finishing.
+- **Close**: before a frame is destroyed the window manager asks the
+  compositor for a copy of the rectangle it occupied in the last painted
+  frame (`compositor_fade_out()`).  That copy stays in the window's stacking
+  slot, eases to transparent on an in-out cubic curve and shrinks to 96% on
+  an out-cubic curve, then is dropped.  A window that is minimized, hidden,
+  mid-genie or handed to another parent gets no copy.  Before this
+  existed a closing window vanished between two frames.
+- **Dock and OSD motion**: the magnification of dock icons, the dock's
+  slide when a window stops covering it and the travel of OSD bubbles run on
+  a critically damped spring (`anim_spring()` in `Common/anim.c`).  A
+  spring keeps its velocity when the pointer retargets an icon mid-motion,
+  so the icons swell and relax instead of stepping; being critically damped
+  it never swings past its target, which it reaches to within a pixel in
+  about 1.5 × its response time: 0.30 s for a dock icon, 0.45 s for the
+  dock slide, 0.38 s for an OSD bubble (computed with the shell's own step
+  and settle rule; the same at 24, 60 and 144 frames per second).
+- **Genie**: the minimize / restore warp runs on an out-cubic curve, so it
+  is visibly under way in the first frames (the earlier symmetric ease
+  covered 0.4% of its distance in the first tenth of the time).
+- **Panel**: the hover glow and the popover slide keep the exponential
+  glide, which suits a short, start-fast move.
+
+`make check-anim` runs `tests/anim-test.c`: 36 numerical checks of the
+curves and of the spring — settling, no overshoot when critically damped,
+the same path at 24, 60, 120 and 144 frames per second, retargeting
+mid-flight, and a 5-second frame.
+
+### Performance
+
+The compositor is damage-tracked and GLX-based.  It redirects root
+subwindows manually, acquires the XComposite overlay, and binds each
+`XCompositeNameWindowPixmap` directly with
+`GLX_EXT_texture_from_pixmap`.  XDamage controls when a new frame is
+submitted; window pixmaps are renamed only on map/resize and no window
+contents are copied into client memory during the live render path.
+Textured quads are drawn onto the overlay and swapped through an active
+GLX vsync interval.  Fullscreen clients are unredirected while active.
+
+Normal startup fails if the GLX context is indirect, the renderer is
+identified as llvmpipe/softpipe/software, texture-from-pixmap is
+unavailable, vsync is unavailable, or XDamage is missing.  This prevents
+silently falling back to a CPU-bound compositor.  `GALAXY_ALLOW_SOFTWARE_GL=1`
+is reserved for the Xvfb smoke test.
+
+Frosted surfaces use a dual-Kawase shader pipeline on the GPU.  The
+current framebuffer region is captured into an RGBA8 texture, downsampled
+through a persistent FBO chain with five-tap filters, then restored with
+eight-tap upsample filters.  Textures and framebuffer objects are grown
+and reused rather than allocated per frame; `GL_CLAMP_TO_EDGE`,
+region-sized viewports, and scissored presentation avoid wraparound and
+unnecessary pixels.  The blur path contains no `glReadPixels`, XImage
+readback, or CPU pixel loop, and skips opaque 24-bit windows.
+
+Measured on a 1280×800 software-rendered X server (one core's worth of
+CPU; shell process + X server): idle desktop 69% → 30%, three tiled
+clients 87% → 31%, a continuous window drag 101% → 32% — the drag no
+longer saturates a core, which is what made the shell feel laggy.
+Set `GALAXY_PERF_DEBUG=1` for a once-per-5 s stderr report of paints,
+skips, damage events and per-section timings.
 
 ## Features
 
@@ -137,27 +210,33 @@ window area starts below the panel, so windows cannot overlap it.
   named workspaces, focus cycling, Alt-Tab, fullscreen, ICCCM
   (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH client lists,
   desktop state and `_NET_SUPPORTING_WM_CHECK`. Non-dock app windows are
-  decorated regardless of client decoration hints.
+  decorated regardless of client decoration hints.  A fullscreen window —
+  whether it asks by ClientMessage, gets Super+F, or maps with
+  `_NET_WM_STATE_FULLSCREEN` already set, as video players and games do —
+  covers the whole screen with neither a border nor a corner radius.  In
+  composited mode the top panel stays above the fullscreen window
+  (i3-style, `[panel] fullscreen_show`); set it to `false` to let a
+  fullscreen window cover the panel completely and bypass composition
+  (the lower-GPU unredirect fast path).
 - **Robust by design**: a client that dies without the WM ever seeing its
   destruction notification is caught by the X error handler and unmanaged
   automatically; the harness (`--state`) tolerates dead windows; children
   are reaped, never zombie.
 - **Compiz-style minimize/restore genie**: the window funnels into its dock
-  button through smoothly scaled bands (configurable count and duration,
-  symmetric cubic ease) and restores in reverse. Requires the compositor.
-- **Enhanced compositor animation**: alpha fade-ins, a pop-in scale on
-  window map, ghost fade-outs on unmap (a pixel snapshot of the vanishing
-  window), soft shadows, frosted blur, rounded antialiased corners, and an
-  optional repaint-rate cap.
-- **Animated galaxy wallpaper**: the default Gruvbox technical line-art
-  wallpaper with rotating gears, moving packets along commit/branch paths,
-  breathing status lights and blinking terminal cursors, or a procedural
-  nebula / plain gradient / solid color.
-  The galaxy mode adds two drifting aurora curtains, a twinkling starfield of up
-  to 400 stars, and shooting stars that streak by every few seconds — all
-  refresh-rate-paced and live-configurable.
+  button through smoothly scaled bands (configurable count and duration)
+  on an out-cubic curve that is under way from the first frame, and
+  restores in reverse. Requires the compositor.
+- **Enhanced compositor animation**: alpha fade-ins, a timed pop-in scale
+  on window map that overshoots and settles, a close fade-out with a slight
+  zoom from a snapshot of the window's last painted pixels (see
+  *Animation*), soft shadows, frosted blur, rounded antialiased corners, and
+  an optional repaint-rate cap.
+- **Static galaxy wallpaper**: the default Gruvbox technical line-art
+  wallpaper, or a procedural nebula / plain gradient / solid color.
+  The galaxy mode adds two static aurora curtains and a static starfield of up
+  to 400 stars. All wallpaper settings are live-configurable.
 - **macOS-inspired floating dock**: centered icons, launcher button, running
-  indicators, frame-paced subpixel hover magnification, intellihide, click to
+  indicators, spring-driven subpixel hover magnification, intellihide, click to
   focus / minimize / restore, automatic height, and grouped app buttons.
   Repeated clicks cycle through grouped windows; hovering shows clickable
   window thumbnails. Dock icons are clipped and painted into one buffered
@@ -181,7 +260,18 @@ window area starts below the panel, so windows cannot overlap it.
   XEmbed tray itself is pinned to the bar and capped at 200 px, like a
   real tray.  Applet positions glide to their new places whenever the
   content changes (tray icon docks, pill widens, applet hidden in
-  Settings) instead of snapping. Status applets:
+  Settings) instead of snapping. Tray applets run under supervision: one
+  that crashes or fails to start is restarted after a delay that doubles
+  from 1 s to 30 s, one that exits cleanly after at least 10 s of life is
+  taken for a deliberate quit and stays closed, and each one is started
+  with a clean descriptor table so it cannot keep the shell's X connection
+  and session bus open. The tray area is kept above the bar, so
+  `nm-applet` and `pasystray` neither vanish nor get buried.
+  Clicking a StatusNotifierItem that publishes a menu (pasystray does)
+  opens that menu natively, drawn by the shell with its pages and
+  sub-pages, instead of calling methods the item does not have, which used
+  to crash the shell and end the session; a double click is two clicks on
+  that item and never reaches the session menu. Status applets:
   **sysmon** (CPU/RAM from /proc, click for details),
   **audio** (volume across PulseAudio, PipeWire and plain ALSA — auto-detected
   between `pactl` and `amixer`; the speaker toggles mute, `pasystray` provides
@@ -253,8 +343,10 @@ window area starts below the panel, so windows cannot overlap it.
 ## Testing
 
 ```sh
-make test       # or: tests/smoke.sh
-make asan       # the same run under AddressSanitizer + UBSan + LeakSanitizer
+make test        # or: tests/smoke.sh
+make asan        # the same run under AddressSanitizer + UBSan + LeakSanitizer
+make check-cairo # panel surfaces draw through Cairo only (no display needed)
+make check-anim  # numerical checks of Common/anim.c (no display needed)
 ```
 
 `make test` runs the shell inside Xvfb, drives it with `tools/galaxy-test`
@@ -269,7 +361,13 @@ galaxy-settings tool**, and the software fallback — plus a narrow-screen
 really paint, its popover must open below the bar and toggle closed
 again. The suite also verifies edge resizing, client-content anchoring,
 left titlebar geometry, OSD body text, audio mute state, session actions,
-notification actions, and dock/taskbar behavior. The main lifecycle assertions are:
+notification actions, and dock/taskbar behavior. The tray is asserted with
+two test items from `tools/`: a plain StatusNotifierItem (`sni-test`) must
+paint and receive `Activate` when clicked, and an item that publishes a
+DBusMenu (`sni-menu-test`, what pasystray and nm-applet do) must get the
+shell's own menu on a click while the shell never calls the `Activate` it
+does not have; a double click on it may activate no row and must leave the
+session commands alone. The main lifecycle assertions are:
 `_NET_CLIENT_LIST` must grow from 3 to 4 clients after launch and shrink
 back after Super+Q (external apps open, get managed and close cleanly), the
 genie step must leave exactly one window iconic while all three stay
@@ -280,8 +378,17 @@ the toggle must close it again, and the whole run must survive querying
 a dead window.
 
 `make asan` rebuilds everything from scratch with `-fsanitize=address,
-undefined -fno-omit-frame-pointer` and reruns the same suite underneath;
-the current tree reports **no leaks and no undefined behavior**.
+undefined -fno-omit-frame-pointer` and reruns the same suite underneath.
+One such run here reported **no memory errors and no undefined behavior**
+(no AddressSanitizer or UBSan finding anywhere in the suite). LeakSanitizer
+is quiet now as well: the shutdown path releases the process-wide
+PangoCairo font map (it owned every loaded face and its fontconfig
+patterns), resets cairo's static font-face cache, and `dbus_shutdown()`
+runs after the last connection closes, and every test tool closes its X
+display on each exit path. What remains at exit is a residue inside
+libdbus itself — 7,955 bytes in 15 blocks for the composited run, 208
+bytes for the 640 px run, none for the software fallback and none for the
+tools — with no GalaxyShell frame in any of its stacks.
 
 `tools/xshot` dumps the root window to a PPM for quick manual checks.
 `GalaxyShell Screenshot` is available in the app launcher after installation.
@@ -294,12 +401,11 @@ suffix rather than overwriting a screenshot from the same day.
 
 - Single monitor, fixed screen size at startup (refresh-rate changes are
   detected through RandR, but screen-size changes are not applied yet).
-- The compositor repaints the full scene at the capped/display refresh
-  rate; client updates appear on the next frame.  Blur is opt-in because it
-  is expensive on some X11 drivers. Rounded corners,
-  the minimize genie, pop-ins and ghost fade-outs apply in composited mode
-  only (the software fallback renders square, unblurred surfaces and
-  minimizes without animation).
+- The compositor submits frames only for XDamage, geometry changes, or
+  active window animations.  A direct hardware GLX context,
+  `GLX_EXT_texture_from_pixmap`, `GLX_EXT_swap_control`, and XDamage are
+  mandatory.  The XRender/Cairo surface path remains available only when
+  compositing is explicitly disabled for fallback/testing.
 - SVG rasterization uses the optional GdkPixbuf runtime and installed SVG
   loader.
 - `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH;

@@ -352,6 +352,36 @@ bool ewmh_is_dock(Window w)
 }
 
 /*
+ * ewmh_mapped_fullscreen() — did <w> map with _NET_WM_STATE_FULLSCREEN
+ * already in its _NET_WM_STATE property?  The EWMH expects a window
+ * manager to honor the state a window carries when it maps: a video
+ * player that goes fullscreen before showing its window, or an
+ * application that re-maps a fullscreen window, arrives this way.
+ * Until this was read, such a window was tiled like any other, with a
+ * title bar and rounded corners.  It has to be read before the shell
+ * writes its own state list: ewmh_set_client_states() replaces the
+ * property with what the shell tracks.
+ */
+bool ewmh_mapped_fullscreen(Window w)
+{
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    bool full = false;
+    if (XGetWindowProperty(dpy, w, a_net_wm_state, 0, 32, False, XA_ATOM,
+                          &type, &fmt, &nitems, &bytes, &data) == Success &&
+            data) {
+        Atom *states = (Atom *)data;
+        for (unsigned long i = 0; i < nitems; i++)   /* scan the list */
+            if (states[i] == a_net_wm_state_fullscreen)
+                full = true;
+        XFree(data);
+    }
+    return full;
+}
+
+/*
  * ewmh_client_message() — act on an external _NET request.
  *
  * Root messages: switch the visible desktop, or a private

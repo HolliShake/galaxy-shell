@@ -3,3 +3,13 @@
 *.dll
 *.so
 *.dylib
+
+# Build outputs
+/galaxy
+/tools/xshot
+/tools/galaxy-test
+/tools/galaxy-settings
+/tools/galaxy-screenshot
+/tools/sni-test
+/tools/galaxyctl
+/tests/artifacts/

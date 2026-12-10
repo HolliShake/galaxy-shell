@@ -50,6 +50,7 @@ typedef struct Osd {
     GWindow w;
     int    x, y, target_x, target_y, wd, ht;
     double motion_x, motion_y;
+    double vel_x, vel_y;         /* the motion spring's velocity */
     int    body_baseline, body_width;
     char   title[96];
     char   body[160];               /* notification bodies hold Pango markup */
@@ -633,23 +634,20 @@ void osd_tick(void)
     if (elapsed > 100)
         elapsed = 100;
     bool restack = false;
+    double dt = (double)elapsed / 1000.0;
 
     for (int i = 0; i < OSD_MAX_MSGS; i++) {   /* every live bubble */
         Osd *o = msgs[i];
         if (!o)
             continue;
 
-        double next_x = anim_exp_approach(o->motion_x, o->target_x,
-                                          115.0, elapsed);
-        double next_y = anim_exp_approach(o->motion_y, o->target_y,
-                                          115.0, elapsed);
-        if (fabs(next_x - o->target_x) < 0.5)
-            next_x = o->target_x;
-        if (fabs(next_y - o->target_y) < 0.5)
-            next_y = o->target_y;
-        int x = (int)lround(next_x), y = (int)lround(next_y);
-        o->motion_x = next_x;
-        o->motion_y = next_y;
+        /* A spring carries the bubble's velocity, so a bubble whose
+         * neighbours closed (its target moves up by a whole slot) glides
+         * up instead of setting off at full speed.  Critically damped:
+         * no swinging past the slot, settled in ~0.25 s. */
+        anim_spring(&o->motion_x, &o->vel_x, o->target_x, 0.25, 1.0, dt, 0.5);
+        anim_spring(&o->motion_y, &o->vel_y, o->target_y, 0.25, 1.0, dt, 0.5);
+        int x = (int)lround(o->motion_x), y = (int)lround(o->motion_y);
         if (x != o->x || y != o->y) {
             o->x = x;
             o->y = y;

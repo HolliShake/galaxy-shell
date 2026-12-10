@@ -110,6 +110,11 @@ int frame_corner_radius(void)
     return frame_radius();
 }
 
+int frame_client_corner_radius(const Client *c)
+{
+    return c && (c->fullscreen || c->dock) ? 0 : frame_radius();
+}
+
 static bool frame_title_left(void)
 {
     const char *position = cfg_str("windows.titlebar_position", "top");
@@ -202,8 +207,8 @@ static void frame_apply_shape(Client *c)
     if (!frame_shape_available())
         return;
     XRectangle rects[49];
-    int count = c->fullscreen || c->dock ? 0
-        : frame_shape_rectangles(c->w, c->h, rects, 49);
+    int count = frame_client_corner_radius(c) > 0
+        ? frame_shape_rectangles(c->w, c->h, rects, 49) : 0;
     if (count > 0) {
         /* Keep hit-testing rounded; the compositor applies antialiased pixels. */
         XShapeCombineRectangles(dpy, c->frame, ShapeInput, 0, 0,
@@ -212,6 +217,9 @@ static void frame_apply_shape(Client *c)
         XShapeCombineMask(dpy, c->frame, ShapeInput, 0, 0,
                           None, ShapeSet);
     }
+    if (c->fullscreen)
+        XShapeCombineMask(dpy, c->frame, ShapeBounding, 0, 0,
+                          None, ShapeSet);
 }
 
 /* ------------------------------------------------------------------ */
@@ -406,7 +414,8 @@ static void frame_constrain_size(Client *c, int *width, int *height)
 
 void frame_set_geometry(Client *c, int x, int y, int w, int h)
 {
-    frame_constrain_size(c, &w, &h);
+    if (!c->fullscreen)
+        frame_constrain_size(c, &w, &h);
     if (!c->fullscreen) {                     /* fullscreen: no clamps */
         if (y < panel_height()) y = panel_height();
         if (x + w > sw && x > 4) x = (w < sw) ? sw - w : 0;
@@ -491,7 +500,7 @@ void frame_draw(Client *c)
     c->frame_draw_h = H;
     galaxy_cairo_resize(f, W, H);
     bool active = (g_focused == c);            /* primary tones = focus */
-    int R = frame_radius();                    /* Material corner radius */
+    int R = frame_client_corner_radius(c);
 
     /* start from transparent (rounded corners leave uncovered pixels) */
     win_fill(f, rc8(0, 0, 0, 0), 0, 0, W, H);

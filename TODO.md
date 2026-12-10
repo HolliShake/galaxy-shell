@@ -74,10 +74,11 @@ Modern apps (Electron, Qt6, many GNOME apps) no longer use XEmbed, so they never
 - [x] Read item properties: `Id`, `Title`, `Status`, `IconName`, `IconPixmap`, `OverlayIconName`, `AttentionIconName`, `ToolTip`
 - [x] Subscribe to `NewIcon`, `NewStatus`, `NewToolTip` signals and repaint
 - [x] Left click -> `Activate`, middle click -> `SecondaryActivate`, scroll -> `Scroll`
-- [ ] Right click -> `ContextMenu`, or render the `com.canonical.dbusmenu` menu natively
+- [x] Right click -> `ContextMenu`, and render the `com.canonical.dbusmenu` menu natively (`Applets/sni_menu.c`: pages, sub-pages, separators, toggle rows).  Items built on libdbusmenu (pasystray, nm-applet) have no `Activate` / `ContextMenu` method; they get the native menu on left and right click instead of a call to a method they do not have
 - [x] Merge SNI icons with the existing XEmbed tray in `Applets/tray.c` (one layout, one overflow rule)
 - [x] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
-- [x] Smoke test: spawn a test SNI client and assert the icon paints
+- [x] Smoke test: spawn a test SNI client and assert the icon paints; with a menu-bearing item assert that one click paints the native menu and that a double click sends no session command
+- [x] Keep the tray applets alive and in the panel: `nm-applet` and `pasystray` are started under a supervisor, restarted after a growing delay (1 s, doubling to 30 s) when they die or fail to start, left alone when they exit cleanly after a stable run, and started with a clean descriptor table so they do not keep the shell's X and D-Bus sockets open
 
 ## 2. Backend and canvas abstraction (P0)
 
@@ -156,6 +157,8 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Configurable titlebar position (`top` or `left`) with live geometry and saved Settings state
 - [x] Stable client anchoring inside frame decorations
 - [x] Flicker-resistant drag/move snapshots and immediate compositor repaint
+- [x] Honor `_NET_WM_STATE_FULLSCREEN` on a window that maps with it set: it covers the screen at once, with no decoration and no corner radius (the EWMH state used to be read only from a ClientMessage and the Super+F key)
+- [x] Timed animation curves: a back-out pop-in on map, a close fade-out (a snapshot of the window's last painted pixels shrinks to 96% and eases out over `fade_ms`; before, a closing window vanished between two frames), an out-cubic genie that starts at once, and a critically damped spring for dock magnification, the dock slide and OSD motion (`Common/anim.c`: `anim_spring`)
 - [ ] Sticky windows, "show desktop", and window overview
 - [ ] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`)
 - [ ] HiDPI scaling (`Xft.dpi`, scale factor config)
@@ -208,6 +211,7 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 
 - [ ] Extend `tests/smoke.sh` for each new feature above (screenshot plus assertion)
 - [x] Add a `make check-cairo` target that fails if panel code uses Xft or Xrender directly
+- [x] Add `make check-anim` (`tests/anim-test.c`): numerical checks of the easing curves and of the spring — settling, no overshoot when critically damped, the same path at 24 / 60 / 120 / 144 Hz, retargeting mid-flight
 - [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher)
 - [ ] Fuzz the D-Bus message parsing paths and the icon loaders (PNG/XPM)
 - [ ] CI: build with gcc and clang, run `make test` and `make asan`

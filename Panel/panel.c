@@ -100,6 +100,7 @@ static int    s_region_applet;
 
 /* Animation clock for the glide and the hover easing. */
 static unsigned long s_last_tick;
+static int s_displayed_fps = -1;
 
 /* Per-applet interactive state (hover glow / press feedback), eased by
  * panel_tick and repainted only over the applet's dirty rectangle. */
@@ -453,7 +454,10 @@ static void paint(void)
     Window w = g_panel_win;
     int H = panel_height();
 
-    /* solid surface prevents content behind the panel showing through */
+    /* Solid surface prevents content behind the panel showing through.
+     * The bar is deliberately square and full-bleed: no rounded corners,
+     * no side margins — any elevation comes from the compositor's
+     * minimal Material shadow, not from the bar's own shape. */
     gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, sw, H);
 
     /* applets at their animated positions; each draw hook registers
@@ -598,6 +602,20 @@ void panel_expose(int x, int y, int w, int h)
     gdraw_clip_push(g_panel_win, x, y, w, h);
     paint();
     gdraw_clip_pop(g_panel_win);
+}
+
+void panel_refresh_fps(void)
+{
+    int fps = compositor_render_fps();
+    if (fps == s_displayed_fps)
+        return;
+    s_displayed_fps = fps;
+    for (int i = 0; i < napplets(); i++) {
+        if (strcmp(g_panel_applets[i].name, "fps") != 0)
+            continue;
+        paint_dirty(i, -1);
+        return;
+    }
 }
 
 /*

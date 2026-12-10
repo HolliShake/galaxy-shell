@@ -272,6 +272,35 @@ int main(int argc, char **argv)
     }
 
     /*
+     * --solid W H RRGGBB MS — map one solid-colour client for MS
+     * milliseconds and let it be destroyed at the end.  A bright, fully
+     * opaque target: the per-window opacity step needs a tile whose
+     * pixels differ from the wallpaper, and the sample clients are
+     * painted in near-wallpaper shades.
+     */
+    if (argc >= 6 && strcmp(argv[1], "--solid") == 0) {
+        int w = atoi(argv[2]), h = atoi(argv[3]);
+        unsigned long col = strtoul(argv[4], nullptr, 16);
+        int ms = atoi(argv[5]);
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        if (w > 4000) w = 4000;
+        if (h > 4000) h = 4000;
+        if (ms < 100) ms = 100;
+        XSetWindowAttributes attrs = {0};
+        attrs.background_pixel = col;
+        Window win = XCreateWindow(d, root, 0, 0, (unsigned)w, (unsigned)h,
+                                   0, CopyFromParent, InputOutput,
+                                   CopyFromParent, CWBackPixel, &attrs);
+        XStoreName(d, win, "Opacity target");
+        XMapWindow(d, win);
+        XFlush(d);
+        usleep((useconds_t)ms * 1000);
+        XCloseDisplay(d);            /* the window dies with us, on purpose */
+        return 0;
+    }
+
+    /*
      * --active-geometry — print "x y w h" of the active client's
      * frame (root coordinates), for snapping assertions.
      */
@@ -608,6 +637,7 @@ int main(int argc, char **argv)
         }
         if (!target) {
             fprintf(stderr, "galaxy-test: no shell window at %d,%d\n", px, py);
+            XCloseDisplay(d);
             return 1;
         }
         XWindowAttributes wa;
@@ -629,6 +659,7 @@ int main(int argc, char **argv)
         ev.state = 0;
         XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
         XFlush(d);
+        XCloseDisplay(d);
         return 0;
     }
 
@@ -654,6 +685,7 @@ int main(int argc, char **argv)
         }
         if (!strip) {
             fprintf(stderr, "galaxy-test: shell strip not found\n");
+            XCloseDisplay(d);
             return 1;
         }
         XButtonEvent ev;

@@ -118,11 +118,9 @@ static const SettingRow s_rows[] = {
       .n_choices = 4, .on_change = hook_wallpaper },
     { .kind = SET_TOGGLE,  .label = "Aurora curtains", .key = "wallpaper.aurora",
       .def_bool = true, .on_change = hook_wallpaper },
-    { .kind = SET_STEPPER, .label = "Twinkling stars", .key = "wallpaper.stars",
+    { .kind = SET_STEPPER, .label = "Stars", .key = "wallpaper.stars",
       .def = 170, .lo = 0, .hi = 400, .step = 10,
       .on_change = hook_wallpaper },
-    { .kind = SET_TOGGLE,  .label = "Shooting stars", .key = "wallpaper.shooting",
-      .def_bool = true, .on_change = hook_wallpaper },
 
     /* Animation */
     { .kind = SET_TOGGLE,  .label = "Animations", .key = "animation.enabled",

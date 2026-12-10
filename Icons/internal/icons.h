@@ -36,5 +36,6 @@ void icon_session_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_sleep_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_logout_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_shutdown_draw(Window w, int x, int y, int size, GalaxyColor color);
+void icon_restart_draw(Window w, int x, int y, int size, GalaxyColor color);
 
 #endif
