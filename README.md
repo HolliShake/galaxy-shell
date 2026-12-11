@@ -7,7 +7,10 @@ process, one X connection, one event loop. The visual identity pairs a
 **Gruvbox palette and Material-inspired glass surfaces** with a procedurally
 generated nebula wallpaper, static aurora curtains and a static starfield.
 
-![GalaxyShell desktop screenshot](Docs/sample.png)
+![GalaxyShell desktop with its top panel, Gruvbox-styled windows, floating dock, and screenshot dialog](Docs/sample.png)
+
+The desktop screenshot shows GalaxyShell managing a coding workspace, with
+its panel and status applets, floating dock, and built-in screenshot tool.
 
 ```
    Compositor/   XComposite-based compositor (runtime-loaded) + static galaxy wallpaper
