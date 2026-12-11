@@ -448,6 +448,7 @@ void frame_pointer_motion(XMotionEvent *m);
 void frame_cancel_drag(Client *c);
 void frame_pointer_release(void);
 bool frame_dragging(void);
+Client *frame_drag_client(void);   /* the frame the drag moves, or null */
 void frame_reconfigure_all(void);
 void frame_begin_external_drag(Client *c, int direction,
                                int root_x, int root_y);

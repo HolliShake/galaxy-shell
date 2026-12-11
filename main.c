@@ -212,11 +212,18 @@ static void dispatch(XEvent *e)
         }
         break;
     case ConfigureNotify:
-        /* During a pointer drag the frame path has already installed the
-         * latest geometry.  ConfigureNotify events from earlier motion
-         * samples can still be queued behind it and must not rewind the
-         * compositor to an older position for a frame. */
-        if (!frame_dragging() || !wm_find_frame(e->xconfigure.window))
+        /* During a pointer drag the drag path (frames.c) installs the
+         * dragged frame's geometry itself, ahead of this event loop;
+         * ConfigureNotifies from earlier motion samples can still be
+         * queued behind it and must not rewind the compositor to an
+         * older position — but only for THAT frame.  A drag can also
+         * re-tile every other window at its very start (dragging a
+         * tiled client pops it out of the layout), and dropping those
+         * frames' notifies left the survivors drawn at their old
+         * tiles, unrepaired until some later retile happened to move
+         * them. */
+        if (!frame_dragging() ||
+                wm_find_frame(e->xconfigure.window) != frame_drag_client())
             compositor_track_configure(e->xconfigure.window,
                     e->xconfigure.x, e->xconfigure.y,
                     e->xconfigure.width, e->xconfigure.height);
