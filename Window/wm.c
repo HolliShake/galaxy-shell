@@ -814,8 +814,19 @@ void wm_minimize(Client *c)
 {
     if (!c || c->hidden || c->minimized || c->dock || c->fullscreen)
         return;
-    if (compositor_warp_active(c->frame))
-        return;                               /* already mid-genie */
+    if (compositor_warp_active(c->frame)) {
+        /* A MINIMIZE genie still funneling this window in: a second
+         * minimize request (the dock button, Super+I, the titlebar
+         * button) means the user changed their mind — cancel it and
+         * keep the window on screen.  Nothing has been hidden yet,
+         * so the cancel alone is a full undo.  A RESTORE genie is
+         * just finishing; let it land. */
+        if (compositor_warp_mode(c->frame) == WARP_MINIMIZE) {
+            compositor_warp_cancel(c->frame);
+            taskbar_update();         /* the button leaves its dim state */
+        }
+        return;
+    }
 
     if (!g_composite) {
         wm_minimize_finish(c);
@@ -858,6 +869,13 @@ void wm_restore(Client *c)
         return;
     if (compositor_warp_active(c->frame))
         return;                               /* already mid-genie */
+
+    /* An application that remaps a window living on another desktop
+     * wants it seen (EWMH activation): follow it there first, instead
+     * of mapping the frame onto a desktop the user is not looking
+     * at. */
+    if (c->ws != ws_current)
+        wm_switch_ws(c->ws, true);
 
     c->minimized = false;
     frame_show(c);                            /* map + ICCCM NormalState */
@@ -919,15 +937,28 @@ void wm_switch_ws(int target, bool show_osd)
     if (target < 0 || target >= ws_count)
         return;
     if (target != ws_current) {
+        /* A minimized client is already out of sight (its frame is
+         * unmapped and its child deliberately kept mapped): only its
+         * hidden flag must flip — frame_hide() would also unmap the
+         * child, which frame_iconify() avoided on purpose, and the
+         * return pass would never bring a minimized client's flag
+         * back, dropping it from the dock for good. */
         for (Client *c = g_clients; c; c = c->next)
             if (c->ws == ws_current && !c->hidden) {
                 compositor_warp_cancel(c->frame);   /* genies land now */
-                frame_hide(c);                /* old desktop leaves sight */
+                if (c->minimized)
+                    c->hidden = true;        /* left sight, still iconic */
+                else
+                    frame_hide(c);            /* old desktop leaves sight */
             }
         ws_current = target;
         for (Client *c = g_clients; c; c = c->next)
-            if (c->ws == ws_current && c->hidden && !c->minimized)
-                frame_show(c);                /* new desktop comes back   */
+            if (c->ws == ws_current && c->hidden) {
+                if (c->minimized)
+                    c->hidden = false;   /* back here, still in the dock */
+                else
+                    frame_show(c);        /* new desktop comes back   */
+            }
     }
     Client *first = first_on_ws(ws_current);   /* pick the new focus */
     if (first)
@@ -959,16 +990,25 @@ void wm_send_to_ws(Client *c, int target)
     if (!c || target < 0 || target >= ws_count || target == c->ws)
         return;
     bool was_here = (c->ws == ws_current);
-    if (was_here && !c->hidden)
-        frame_hide(c);                        /* leave the old desktop */
+    bool was_iconic = c->minimized;          /* snapshot before the move */
+    if (was_here && !c->hidden) {
+        if (was_iconic)
+            c->hidden = true;    /* already out of sight; flag it left */
+        else
+            frame_hide(c);                   /* leave the old desktop */
+    }
     c->ws = target;
     ewmh_set_client_states(c);                /* _NET_WM_DESKTOP moved */
     if (target == ws_current) {
-        frame_show(c);                        /* arrived here: visible  */
-        wm_focus(c);
+        if (c->minimized)
+            c->hidden = false;   /* arrives iconified, dock-visible */
+        else {
+            frame_show(c);                    /* arrived here: visible  */
+            wm_focus(c);
+        }
         wm_arrange();
-    } else if (was_here) {
-        Client *next = first_on_ws(ws_current);   /* it left us: refocus */
+    } else if (was_here && !was_iconic) {  /* a visible window left us: refocus */
+        Client *next = first_on_ws(ws_current);
         if (next)
             wm_focus(next);
         else {

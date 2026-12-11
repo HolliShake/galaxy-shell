@@ -38,7 +38,7 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 **Tasks**
 
 - [x] Add Cairo to the build and document the dependency
-- [x] Create `Common/draw.c` and `include/galaxy/draw.h` as the shared canvas
+- [x] Create `Common/draw.c` and `Include/galaxy/draw.h` as the shared canvas
 - [x] Double-buffer shell surfaces and blit completed frames once
 - [x] Use a 32-bit ARGB visual for glass shell surfaces
 - [x] Resize canvas buffers when panel/surface dimensions change
@@ -90,7 +90,7 @@ All of `Window/`, `Compositor/`, `Panel/`, `Taskbar/` and `main.c` use Xlib type
 - [x] Define a `Backend` vtable: outputs, input grabs, window list, workspaces, idle, lock
 - [x] Move X11 code behind `backend_x11.c`; keep behavior identical (all existing tests must stay green)
 - [x] Keep these modules backend-neutral: `Panel/`, `Applets/`, `Launcher/`, `Settings/`, `Components/`, `OSD/`, `Common/`
-- [x] Document the interface in `docs/BACKEND.md`
+- [x] Document the interface in `Docs/BACKEND.md`
 
 ## 3. Multi-monitor support (P1)
 
@@ -209,16 +209,16 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 
 ## 11. Quality, packaging and documentation (ongoing)
 
-- [ ] Extend `tests/smoke.sh` for each new feature above (screenshot plus assertion)
+- [ ] Extend `Tests/smoke.sh` for each new feature above (screenshot plus assertion)
 - [x] Add a `make check-cairo` target that fails if panel code uses Xft or Xrender directly
-- [x] Add `make check-anim` (`tests/anim-test.c`): numerical checks of the easing curves and of the spring — settling, no overshoot when critically damped, the same path at 24 / 60 / 120 / 144 Hz, retargeting mid-flight
+- [x] Add `make check-anim` (`Tests/anim-test.c`): numerical checks of the easing curves and of the spring — settling, no overshoot when critically damped, the same path at 24 / 60 / 120 / 144 Hz, retargeting mid-flight
 - [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher)
 - [ ] Fuzz the D-Bus message parsing paths and the icon loaders (PNG/XPM)
 - [ ] CI: build with gcc and clang, run `make test` and `make asan`
 - [ ] Accessibility: AT-SPI exposure for shell-owned windows (long-term)
 - [ ] Packaging: distro packages, a PKGBUILD, and a release process
 - [ ] Update `README.md` and `MEMORY.md` with every landed feature
-- [ ] `docs/` pages: architecture, config reference, keybindings, backend interface
+- [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface
 
 ---
 

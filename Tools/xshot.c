@@ -1,6 +1,6 @@
 /*
- * xshot.c — tiny screenshot tool (tools/): dumps the root window to a
- * binary PPM (P6).  Used by tests/smoke.sh to verify the shell visually.
+ * xshot.c — tiny screenshot tool (Tools/): dumps the root window to a
+ * binary PPM (P6).  Used by Tests/smoke.sh to verify the shell visually.
  *
  * Usage: xshot [out.ppm]      (default: galaxy.ppm)
  *

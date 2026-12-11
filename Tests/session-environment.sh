@@ -55,7 +55,7 @@ env -i \
     GALAXY_TEST_ACTIVATION_ARGS="$TMP/activation-args" \
     GALAXY_TEST_ACTIVATION_ENV="$TMP/activation-env" \
     GALAXY_TEST_SHELL_ENV="$TMP/shell-env" \
-    /bin/bash "$ROOT/tools/galaxy-session"
+    /bin/bash "$ROOT/Tools/galaxy-session"
 
 grep -qx -- '--systemd --all' "$TMP/activation-args"
 printf '%s\n' \

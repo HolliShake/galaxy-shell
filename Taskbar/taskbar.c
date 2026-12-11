@@ -82,7 +82,86 @@ static char s_pins[TB_MAX_PINS][96];
 static int s_pin_n;
 static cairo_user_data_key_t s_client_icon_data_key;
 
+/*
+ * s_prev — a copy of the previous rebuild's buttons, taken before
+ * taskbar_update() overwrites s_btn.  The client list is MRU-ordered,
+ * so a plain walk reshuffles the dock on every focus change: a button
+ * that trades places while the user aims at it delivers the click to
+ * a different application — the classic "clicked the minimized
+ * window's button and the wrong app came up".  taskbar_update()
+ * therefore reuses the previous button and member order and appends
+ * anything new, keeping the buttons where the user last saw them.
+ *
+ * The member pointers are only ever compared (never dereferenced), so
+ * a client that unmanaged between rebuilds cannot crash the lookup.
+ */
+static struct {
+    char    app_id[96];
+    bool    launcher;
+    bool    pinned;
+    Client *members[TB_MAX_CLIENTS];
+    int     member_count;
+} s_prev[TB_MAX_BUTTONS];
+static int s_prev_n = 0;
+
 static void taskbar_preview_hide(void);
+
+/* prev_button_for() — the previous button that represented <app_id>
+ * (or the id-less solo client <solo>), or -1.  Pinned and unpinned
+ * buttons are both searched: members keep their relative order when a
+ * group moves between the pinned and the free area of the dock. */
+static int taskbar_prev_button_for(const char *app_id, Client *solo)
+{
+    for (int p = 1; p < s_prev_n; p++) {
+        if (s_prev[p].launcher)
+            continue;
+        if (app_id[0]) {
+            if (s_prev[p].app_id[0] &&
+                    strcmp(s_prev[p].app_id, app_id) == 0)
+                return p;
+        } else if (!s_prev[p].app_id[0] && s_prev[p].member_count == 1 &&
+                   s_prev[p].members[0] == solo) {
+            return p;
+        }
+    }
+    return -1;
+}
+
+/*
+ * taskbar_stable_members() — reorder <members>/<count> so windows the
+ * previous rebuild already showed keep their slots (and with them
+ * their place in the group preview and the click cycle); windows new
+ * to the group append, in the order the MRU walk found them.  The
+ * group is identified by its <app_id>, or — for an id-less group of
+ * one — by the client itself.
+ */
+static void taskbar_stable_members(const char *app_id, Client *members[],
+                                   int count)
+{
+    if (count < 2)
+        return;
+    int prev = taskbar_prev_button_for(app_id ? app_id : "", members[0]);
+    if (prev < 0)
+        return;                       /* nothing remembered for this group */
+    Client *ordered[TB_MAX_CLIENTS];
+    int n = 0;
+    /* previous order first, oldest slot first */
+    for (int m = 0; m < s_prev[prev].member_count && n < count; m++) {
+        Client *old = s_prev[prev].members[m];
+        for (int i = 0; i < count; i++)
+            if (members[i] == old) {
+                ordered[n++] = old;
+                members[i] = nullptr;         /* taken */
+                break;
+            }
+    }
+    /* then the windows new to the group, in walk order */
+    for (int i = 0; i < count; i++)
+        if (members[i])
+            ordered[n++] = members[i];
+    for (int i = 0; i < n; i++)
+        members[i] = ordered[i];
+}
 
 /*
  * taskbar_client_alive() — true while <client> is still on the managed
@@ -875,6 +954,26 @@ void taskbar_update(void)
     Window w = tb_win;
     int dock_h = taskbar_height() - TB_BOTTOM_GAP;
 
+    /* Snapshot the previous buttons before this rebuild overwrites
+     * them, so the layout below can keep their order stable (s_prev).
+     * A rebuild with no application buttons (the desktop went empty —
+     * e.g. a workspace switch) has nothing new to remember and must
+     * not wipe the memory: the remembered order has to survive a
+     * round-trip through an empty workspace.  Dead member pointers
+     * are safe here; the lookups compare them, they never follow. */
+    if (s_btn_n > 1) {
+        s_prev_n = s_btn_n;
+        for (int i = 0; i < s_btn_n; i++) {
+            snprintf(s_prev[i].app_id, sizeof s_prev[i].app_id, "%s",
+                     s_btn[i].app_id);
+            s_prev[i].launcher = s_btn[i].launcher;
+            s_prev[i].pinned = s_btn[i].pinned;
+            s_prev[i].member_count = s_btn[i].member_count;
+            for (int m = 0; m < s_btn[i].member_count; m++)
+                s_prev[i].members[m] = s_btn[i].members[m];
+        }
+    }
+
     Client *pinned_clients[TB_MAX_PINS][TB_MAX_CLIENTS] = {{0}};
     int pinned_counts[TB_MAX_PINS] = {0};
     bool pin_valid[TB_MAX_PINS] = {false};
@@ -898,6 +997,10 @@ void taskbar_update(void)
                     pinned_clients[i][pinned_counts[i]++] = c;
             }
         }
+        /* keep the preview thumbs and the click cycle steady: the
+         * MRU walk above reshuffles on every focus change */
+        taskbar_stable_members(s_pins[i], pinned_clients[i],
+                               pinned_counts[i]);
     }
     for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next) {
         if (c->ws != ws_current || c->dock || c->hidden)
@@ -926,6 +1029,53 @@ void taskbar_update(void)
             list[group] = c;
             if (has_id)
                 snprintf(group_ids[group], sizeof group_ids[group], "%s", id);
+        }
+    }
+
+    /* Order the free groups the way the previous rebuild showed them:
+     * the MRU walk above makes buttons trade places on every focus
+     * change, and a button that moves while the user aims at it
+     * delivers the click to the wrong application (the minimized
+     * window then never comes back while the panel title reports the
+     * wrong one active).  Groups the dock has never shown append at
+     * the end, in the order they were found. */
+    {
+        int order[TB_MAX_CLIENTS];
+        bool used[TB_MAX_CLIENTS] = {false};
+        int ordered_n = 0;
+        for (int p = 1; p < s_prev_n && ordered_n < n_clients; p++) {
+            if (s_prev[p].launcher || s_prev[p].pinned)
+                continue;
+            for (int g = 0; g < n_clients; g++) {
+                if (used[g])
+                    continue;
+                bool match;
+                if (group_ids[g][0])
+                    match = s_prev[p].app_id[0] &&
+                            strcmp(s_prev[p].app_id, group_ids[g]) == 0;
+                else
+                    match = !s_prev[p].app_id[0] &&
+                            s_prev[p].member_count == 1 &&
+                            s_prev[p].members[0] == list[g];
+                if (match) {
+                    order[ordered_n++] = g;
+                    used[g] = true;
+                    break;
+                }
+            }
+        }
+        for (int g = 0; g < n_clients; g++)
+            if (!used[g])
+                order[ordered_n++] = g;
+        Client *new_list[TB_MAX_CLIENTS];
+        char new_ids[TB_MAX_CLIENTS][96] = {{0}};
+        for (int g = 0; g < n_clients; g++) {
+            new_list[g] = list[order[g]];
+            snprintf(new_ids[g], sizeof new_ids[g], "%s", group_ids[order[g]]);
+        }
+        for (int g = 0; g < n_clients; g++) {
+            list[g] = new_list[g];
+            memcpy(group_ids[g], new_ids[g], sizeof group_ids[g]);
         }
     }
 
@@ -995,8 +1145,8 @@ void taskbar_update(void)
     }
     for (int i = 0; i < n_clients; i++) {
         char *app_id = group_ids[i];
-        taskbar_set_button(index, list[i], false,
-                           app_id[0] ? app_id : nullptr, false, x, cell);
+        Client *members[TB_MAX_CLIENTS];
+        int member_count = 0;
         if (app_id[0]) {
             for (Client *c = g_clients; c; c = c->next) {
                 if (c->ws != ws_current || c->hidden || c->dock)
@@ -1012,12 +1162,20 @@ void taskbar_update(void)
                         pinned = true;
                         break;
                     }
-                if (!pinned)
-                    taskbar_button_add_member(index, c);
+                if (!pinned && member_count < TB_MAX_CLIENTS)
+                    members[member_count++] = c;
             }
         } else {
-            taskbar_button_add_member(index, list[i]);
+            members[member_count++] = list[i];
         }
+        /* steady preview thumbs / click cycle across focus changes */
+        taskbar_stable_members(app_id[0] ? app_id : nullptr,
+                               members, member_count);
+        taskbar_set_button(index,
+                           member_count ? members[0] : nullptr, false,
+                           app_id[0] ? app_id : nullptr, false, x, cell);
+        for (int member = 0; member < member_count; member++)
+            taskbar_button_add_member(index, members[member]);
         index++;
         x += cell + tb_gap;
     }

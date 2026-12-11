@@ -3,8 +3,8 @@
 How GalaxyShell keeps its UI code backend-neutral so an X11 shell can
 grow a Wayland backend without rewriting the panel, applets, launcher,
 Settings, OSD or the drawing layer.  This documents the interfaces from
-`include/galaxy/backend.h` (surfaces, events, the backend vtable) and
-the canvas from `include/galaxy/draw.h`, which module may touch what,
+`Include/galaxy/backend.h` (surfaces, events, the backend vtable) and
+the canvas from `Include/galaxy/draw.h`, which module may touch what,
 and how the event loop connects the two worlds.
 
 ## The seam map
@@ -24,7 +24,7 @@ review: the UI modules' only window calls are
 
 ## The three interfaces
 
-### 1. Canvas — `include/galaxy/draw.h` (Cairo + PangoCairo)
+### 1. Canvas — `Include/galaxy/draw.h` (Cairo + PangoCairo)
 
 Every pixel the UI layer paints goes through `gdraw_*` (Common/draw.c):
 primitives (`gdraw_fill`, `gdraw_round_rect`, `gdraw_gradient`, …),

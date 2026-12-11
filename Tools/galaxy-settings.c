@@ -1,8 +1,8 @@
 /*
  * galaxy-settings.c — standalone opener for the shell's Settings GUI
- * (tools/).
+ * (Tools/).
  *
- * A freedesktop.org menu entry (data/galaxyshell-settings.desktop)
+ * A freedesktop.org menu entry (Data/galaxyshell-settings.desktop)
  * points at this binary.  It talks to the running shell the same way
  * pagers talk to any EWMH window manager: a _GALAXY_COMMAND
  * ClientMessage on the root window, which the X server delivers

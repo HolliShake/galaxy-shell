@@ -3,7 +3,7 @@
  *
  * Each applet lives in its own file inside Applets/ and registers itself
  * in applets.c.  The struct and semantics are documented in
- * include/galaxy/galaxy.h (PanelApplet); this header only declares the
+ * Include/galaxy/galaxy.h (PanelApplet); this header only declares the
  * per-applet hooks so applets.c can build the registry.
  *
  * Every applet provides width() (desired on-bar width, 0 = hidden) and

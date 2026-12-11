@@ -1,6 +1,6 @@
 /*
  * draw.h — the Cairo canvas layer for panel surfaces
- * (include/galaxy/, implemented in Common/draw.c).
+ * (Include/galaxy/, implemented in Common/draw.c).
  *
  * The mandatory drawing layer for Panel/, Applets/ and the panel
  * popovers: every pixel those modules paint goes through this thin

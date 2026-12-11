@@ -6,7 +6,7 @@ process, one X connection, one event loop. The visual identity pairs a
 **Gruvbox palette and Material-inspired glass surfaces** with a procedurally
 generated nebula wallpaper, static aurora curtains and a static starfield.
 
-![GalaxyShell desktop screenshot](docs/sample.png)
+![GalaxyShell desktop screenshot](Docs/sample.png)
 
 ```
    Compositor/   XComposite-based compositor (runtime-loaded) + static galaxy wallpaper
@@ -23,11 +23,11 @@ generated nebula wallpaper, static aurora curtains and a static starfield.
    OSD/          notification bubbles, workspace/alt-tab pills
    Common/       theme engine, config loader, easing curves, async system
                  poller, icon themes, utilities, state
-   include/galaxy/  shared internal header (the module contract)
-   tools/        xshot (test screenshots), galaxy-screenshot (PNG capture),
+   Include/galaxy/  shared internal header (the module contract)
+   Tools/        xshot (test screenshots), galaxy-screenshot (PNG capture),
                  galaxy-test (test clients + remote control), galaxy-settings
-   data/         freedesktop.org .desktop entries (X session, Settings, Screenshot)
-   tests/        smoke.sh — full Xvfb run with screenshot verification
+   Data/         freedesktop.org .desktop entries (X session, Settings, Screenshot)
+   Tests/        smoke.sh — full Xvfb run with screenshot verification
 ```
 
 Every file carries a header comment explaining its role, and every
@@ -90,7 +90,7 @@ GalaxyShell reads INI-style config from the XDG locations —
 `galaxy.conf.example` for every key with documentation.
 
 **Every setting below is editable live in the Settings GUI** — Super+S or
-the "GalaxyShell Settings" application (`tools/galaxy-settings`, launched by
+the "GalaxyShell Settings" application (`Tools/galaxy-settings`, launched by
 its .desktop entry).  Changes apply immediately; *Save* persists them to the
 user's galaxy.conf, preserving everything else in the file; *Reset* restores
 factory values.
@@ -151,7 +151,7 @@ false` turns all of them off (windows then appear and disappear at once).
 - **Panel**: the hover glow and the popover slide keep the exponential
   glide, which suits a short, start-fast move.
 
-`make check-anim` runs `tests/anim-test.c`: 36 numerical checks of the
+`make check-anim` runs `Tests/anim-test.c`: 36 numerical checks of the
 curves and of the spring — settling, no overshoot when critically damped,
 the same path at 24, 60, 120 and 144 frames per second, retargeting
 mid-flight, and a 5-second frame.
@@ -319,8 +319,8 @@ skips, damage events and per-section timings.
 - **freedesktop.org compliance**: EWMH and ICCCM support, the XEmbed system
   tray, the Icon Theme and Desktop Entry specifications, XDG config/data
   dirs, and an install target that lays out an X session entry
-  (`data/galaxyshell.desktop`) and the Settings application entry
-  (`data/galaxyshell-settings.desktop`).
+  (`Data/galaxyshell.desktop`) and the Settings application entry
+  (`Data/galaxyshell-settings.desktop`).
 
 ## Key bindings (Super = Mod4)
 
@@ -343,15 +343,15 @@ skips, damage events and per-section timings.
 ## Testing
 
 ```sh
-make test        # or: tests/smoke.sh
+make test        # or: Tests/smoke.sh
 make asan        # the same run under AddressSanitizer + UBSan + LeakSanitizer
 make check-cairo # panel surfaces draw through Cairo only (no display needed)
 make check-anim  # numerical checks of Common/anim.c (no display needed)
 ```
 
-`make test` runs the shell inside Xvfb, drives it with `tools/galaxy-test`
+`make test` runs the shell inside Xvfb, drives it with `Tools/galaxy-test`
 (sample clients with `_NET_WM_ICON`s, synthetic key presses, EWMH messages)
-and captures screenshots into `tests/artifacts/`: tiling, workspace
+and captures screenshots into `Tests/artifacts/`: tiling, workspace
 switch, launcher, filtered launcher, a **real external app** (a Tk window
 launched through the launcher's "Run:" row, verified to be managed *and*
 decorated), OSD bubbles, the taskbar with icon buttons, the minimize genie
@@ -362,7 +362,7 @@ really paint, its popover must open below the bar and toggle closed
 again. The suite also verifies edge resizing, client-content anchoring,
 left titlebar geometry, OSD body text, audio mute state, session actions,
 notification actions, and dock/taskbar behavior. The tray is asserted with
-two test items from `tools/`: a plain StatusNotifierItem (`sni-test`) must
+two test items from `Tools/`: a plain StatusNotifierItem (`sni-test`) must
 paint and receive `Activate` when clicked, and an item that publishes a
 DBusMenu (`sni-menu-test`, what pasystray and nm-applet do) must get the
 shell's own menu on a click while the shell never calls the `Activate` it
@@ -390,7 +390,7 @@ libdbus itself — 7,955 bytes in 15 blocks for the composited run, 208
 bytes for the 640 px run, none for the software fallback and none for the
 tools — with no GalaxyShell frame in any of its stacks.
 
-`tools/xshot` dumps the root window to a PPM for quick manual checks.
+`Tools/xshot` dumps the root window to a PPM for quick manual checks.
 `GalaxyShell Screenshot` is available in the app launcher after installation.
 It captures the whole screen or active window and saves PNGs under
 `$XDG_PICTURES_DIR` (or the configured XDG Pictures directory, falling back
@@ -421,6 +421,6 @@ suffix rather than overwriting a screenshot from the same day.
 
 `galaxyctl launcher | settings | ws N | dnd on|off | state | reload`
 drives the shell over `org.galaxyshell.Control` on the session bus;
-`kill -HUP <pid>` reloads `galaxy.conf` live.  See `docs/BACKEND.md`
+`kill -HUP <pid>` reloads `galaxy.conf` live.  See `Docs/BACKEND.md`
 for the backend-neutral event/surface interfaces and
 `Settings/TODO.md` for the roadmap status.

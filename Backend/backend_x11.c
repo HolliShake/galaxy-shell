@@ -1,6 +1,6 @@
 /*
  * backend_x11.c — the X11 implementation of the backend contract
- * (Backend/, see include/galaxy/backend.h and docs/BACKEND.md).
+ * (Backend/, see Include/galaxy/backend.h and Docs/BACKEND.md).
  *
  * This is where the X11 lives so the UI modules do not have to:
  *   - connection: opens the display, claims the globals (dpy, root,
@@ -20,7 +20,7 @@
  * The WM (Window/), the compositor (Compositor/) and the taskbar
  * (Taskbar/) remain native X11 consumers — they receive the raw
  * XEvent alongside the neutral one, because they manage the very
- * objects the backend abstracts (see docs/BACKEND.md for the seam
+ * objects the backend abstracts (see Docs/BACKEND.md for the seam
  * map).
  */
 #include "galaxy/galaxy.h"
@@ -652,7 +652,7 @@ static GalaxyBackend backend_x11 = {
     .lock_screen     = nullptr,     /* section 4: the lock surface */
 };
 
-/* The active backend (include/galaxy/backend.h's global). */
+/* The active backend (Include/galaxy/backend.h's global). */
 GalaxyBackend *backend = &backend_x11;
 
 bool backend_x11_init(void)

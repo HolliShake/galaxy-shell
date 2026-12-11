@@ -1,6 +1,6 @@
 /*
  * sni-menu-test.c — a StatusNotifierItem that publishes a DBusMenu
- * (tools/), for the tray part of the smoke test.
+ * (Tools/), for the tray part of the smoke test.
  *
  * Tray applications built on libappindicator (pasystray, nm-applet)
  * publish a com.canonical.dbusmenu object instead of an Activate method.

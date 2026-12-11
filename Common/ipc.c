@@ -3,7 +3,7 @@
  *
  * A scriptable remote control on the session bus: opening the launcher
  * and Settings, switching workspaces, reading the shell state, the
- * do-not-disturb toggle and a config reload — everything tools/
+ * do-not-disturb toggle and a config reload — everything Tools/
  * galaxyctl calls, so scripts and external bars drive the shell
  * without private X atoms (the _GALAXY_COMMAND protocol stays for
  * compatibility).  Same select()-loop integration as notifications.c

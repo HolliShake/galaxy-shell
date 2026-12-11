@@ -1458,28 +1458,43 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height)
 static bool gl_top_texture(Top *t)
 {
     if (!t->glx_pix) {
-        if (!t->pm && t->w != None)
-            t->pm = f_name_window_pixmap(dpy, t->w);
-        if (!t->pm)
-            return false;
         if (t->w != None) {
             XWindowAttributes wa;
             if (!XGetWindowAttributes(dpy, t->w, &wa) ||
                     wa.class != InputOutput) {
-                XFreePixmap(dpy, t->pm);
-                t->pm = None;
                 t->no_pic = true;
                 return false;
             }
             t->gl_has_alpha = wa.depth == 32;
+            /* Only name a pixmap off a VIEWABLE window.  A paint can
+             * run while a frame is already unmapped server-side but
+             * its UnmapNotify has not been read yet (rapid taskbar
+             * minimize/restore): naming an unviewable window yields a
+             * dead pixmap id that GLX rejects — and the id would be
+             * cached below and rejected every frame after, leaving a
+             * mapped window forever unpainted.  Retry next frame. */
+            if (!t->pm) {
+                if (wa.map_state != IsViewable)
+                    return false;
+                t->pm = f_name_window_pixmap(dpy, t->w);
+            }
             XRenderPictFormat *format =
                 XRenderFindVisualFormat(dpy, wa.visual);
             if (format && !t->pic)
                 t->pic = XRenderCreatePicture(dpy, t->pm, format, 0, nullptr);
         }
-        if (!gl_texture_from_pixmap(t->pm, t->gl_has_alpha,
-                                    &t->glx_pix, &t->gl_texture))
+        if (!t->pm)
             return false;
+        if (!gl_texture_from_pixmap(t->pm, t->gl_has_alpha,
+                                    &t->glx_pix, &t->gl_texture)) {
+            /* The bind failed (a transient driver hiccup, or an unmap
+             * raced the naming).  The pixmap must NOT stay cached:
+             * re-binding the same dead id would fail every frame and
+             * the window would never show again.  Drop it so the next
+             * frame names a fresh one. */
+            top_release_buffers(t);
+            return false;
+        }
         t->gl_bound = true;
         t->gl_dirty = false;
         if (t->w != None && damage_available && !t->dmg && f_damage_create)
@@ -1992,6 +2007,30 @@ void compositor_track_map(Window w)
         return;
     Top *t = top_get(w);
     t->mapped = true;
+    /* A (re)map starts a new server-side backing store: any pixmap the
+     * previous map generation named is dead by now.  Normally the
+     * matching UnmapNotify released it already (compositor_track_unmap
+     * → top_release_buffers), but rapid minimize/restore spam can name
+     * a pixmap in the race right after the server-side unmap — an id
+     * that never binds again.  Dropping it here is the safety net that
+     * keeps a restored window from staying invisible forever. */
+    if (t->pm || t->glx_pix)
+        top_release_buffers(t);
+    if (compositor_warp_active(w)) {
+        /* A restore genie is already carrying this window back out of
+         * its dock button: compositor_warp_start() pinned it opaque so
+         * no fade fights the strips.  The MapNotify arrives after that
+         * pin (the map was requested before the warp started), and the
+         * generic fade-in/pop-in below would clobber it — the window
+         * would then fade and bounce on top of the genie.  The warp
+         * owns this window's visibility; hand it over as-is. */
+        t->alpha = 1.0;
+        t->target = 1.0;
+        t->pop_done = true;
+        t->ghost = false;
+        damage_add(t->x - 4, t->y - 4, t->wd + 8, t->ht + 8);
+        return;
+    }
     t->alpha = 0.0;
     t->target = 1.0;           /* every map fades in */
     t->ghost = false;
@@ -2018,6 +2057,12 @@ void compositor_track_unmap(Window w)
     int m = t->shadow_pic ? top_shadow_margin(t) : 4;
     damage_add(t->dx - m, t->dy - m, t->dw + 2 * m, t->dh + 2 * m);
     t->mapped = false;
+    /* a layout glide dies with its window: top_release_buffers() below
+     * already freed the move snapshot it drew from, so leaving the
+     * flags set would make the window resume a bogus animation from
+     * stale coordinates when it is mapped again (a restore). */
+    t->layout_pending = false;
+    t->layout_animating = false;
     top_release_buffers(t);    /* unviewable: named pixmap is dead */
 }
 
@@ -2632,9 +2677,23 @@ bool compositor_warp_active(Window frame)
 }
 
 /*
+ * compositor_warp_mode() — which direction <frame>'s genie runs
+ * (WARP_MINIMIZE / WARP_RESTORE), or -1 when it has none.  Lets the
+ * WM tell a still-funneling minimize from a finishing restore.
+ */
+int compositor_warp_mode(Window frame)
+{
+    Warp *w = warp_find(frame);
+    return w ? w->mode : -1;
+}
+
+/*
  * compositor_warp_cancel() — drop <frame>'s animation silently (used
  * when the window unmanages or switches workspaces: nobody is left to
- * receive the completion).
+ * receive the completion).  The strips the genie painted last frame
+ * and the window's own rectangle are marked damaged so the next paint
+ * clears them — without it, a warp canceled in flight (e.g. the user
+ * undoing a minimize mid-genie) leaves frozen strips on screen.
  */
 void compositor_warp_cancel(Window frame)
 {
@@ -2642,6 +2701,14 @@ void compositor_warp_cancel(Window frame)
     while (*pp) {
         if ((*pp)->frame == frame) {
             Warp *dead = *pp;
+            /* damage what this genie was painting before it goes */
+            if (dead->px0 < dead->px1)
+                damage_add(dead->px0, dead->py0,
+                           dead->px1 - dead->px0,
+                           dead->py1 - dead->py0);
+            else
+                damage_add(dead->fx - 4, dead->fy - 4,
+                           dead->fw + 8, dead->fh + 8);
             *pp = dead->next;
             free(dead);
             return;
@@ -2977,7 +3044,17 @@ static void draw_top(Top *t)
     }
     XRenderPictFormat *fmt = nullptr;
     if (!t->pic) {
-        t->pm = f_name_window_pixmap(dpy, t->w);
+        if (!t->pm) {
+            /* Never name a pixmap off an unviewable window: during
+             * rapid minimize/restore a paint can race the UnmapNotify,
+             * and a dead pixmap id would be cached (and rejected or
+             * drawn stale) forever.  Retry next frame instead. */
+            XWindowAttributes vwa;
+            if (!XGetWindowAttributes(dpy, t->w, &vwa) ||
+                    vwa.map_state != IsViewable)
+                return;                      /* not viewable yet */
+            t->pm = f_name_window_pixmap(dpy, t->w);
+        }
         if (!t->pm) {                    /* not viewable yet: try next frame */
             t->no_pic = false;
             return;
@@ -3334,9 +3411,22 @@ static void gl_draw_top(Top *t)
         damage_full = true;
         return;
     }
-    if (t->unredirected ||
-            (!t->ghost && !gl_top_texture(t)) ||
-            (t->ghost && !t->gl_texture && !gl_top_texture(t)))
+    if (t->unredirected)
+        return;
+    /* A texture that could not be bound this frame (the pixmap naming
+     * raced an unmap, or a transient GLX failure) must be retried —
+     * without new damage the compositor would stop painting and leave
+     * the window invisible until something else happened to damage
+     * the screen.  Damage its rectangle so the next frame tries again
+     * (gl_top_texture drops the dead pixmap, so the retry names a
+     * fresh one).  no_pic means the window is genuinely unfetchable;
+     * not retrying then avoids a pointless paint loop. */
+    if (!t->no_pic && !gl_top_texture(t)) {
+        if (!t->no_pic)
+            damage_add(t->x - 4, t->y - 4, t->wd + 8, t->ht + 8);
+        return;
+    }
+    if (t->ghost && !t->gl_texture && !gl_top_texture(t))
         return;
 
     if (t->ghost) {

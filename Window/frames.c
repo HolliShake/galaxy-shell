@@ -86,6 +86,19 @@ bool frame_dragging(void)
 }
 
 /*
+ * frame_drag_client() — the client whose frame the active drag is
+ * moving/resizing, or nullptr when no drag runs.  The main loop uses
+ * this to suppress only the dragged frame's queued ConfigureNotifies
+ * (they lag the geometry the drag path installs itself) — every other
+ * frame's notifies must still reach the compositor, because a drag can
+ * re-tile the rest of the desktop at its very start.
+ */
+Client *frame_drag_client(void)
+{
+    return drag.c;
+}
+
+/*
  * frame_radius() — the configured window corner radius (galaxy.conf
  * [material] corner_radius, 0..24, default 16), read once.  Rounded
  * corners need the ARGB frame only the composited mode provides, so
@@ -966,6 +979,22 @@ void frame_cancel_drag(Client *c)
     drag.c = nullptr;
     drag.mode = DRAG_NONE;
     drag.edge = 0;
+
+    /* Dragging a tiled client pops it out of the layout and re-tiles
+     * every other window right at drag_begin() — while the drag runs,
+     * the main loop suppresses the dragged frame's queued
+     * ConfigureNotifies (they lag the geometry the drag path installs
+     * itself).  Belt and braces: now that the drag has ended, re-assert
+     * every frame's geometry straight from the WM's own bookkeeping so
+     * no stale compositor state can outlive the drag, whatever notify
+     * was lost or suppressed on the way.  track_configure() is
+     * idempotent: a resize it learns about releases the buffers, a
+     * match is a no-op.  Without this, a dropped notify left its window
+     * drawn at an old tile until some later retile touched it. */
+    for (Client *cc = g_clients; cc; cc = cc->next)
+        if (cc->frame)
+            compositor_track_configure(cc->frame, cc->x, cc->y,
+                                       cc->w, cc->h);
 }
 
 /*

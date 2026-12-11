@@ -25,7 +25,7 @@
  */
 #include "applets.h"
 
-/* See include/galaxy/galaxy.h for the PanelApplet contract.  Status
+/* See Include/galaxy/galaxy.h for the PanelApplet contract.  Status
  * applets can be hidden with their [applets] key (their width hook
  * then reports 0 and they drop out of the layout). */
 const PanelApplet g_panel_applets[] = {

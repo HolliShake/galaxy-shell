@@ -6,7 +6,7 @@
  * window lifecycle event before the WM mangles the tree), then the
  * backend translates the native event into the neutral GalaxyEvent
  * and the UI layer (panel + popovers, launcher, Settings, taskbar,
- * OSD — see include/galaxy/backend.h) gets it first; whatever it does
+ * OSD — see Include/galaxy/backend.h) gets it first; whatever it does
  * not consume falls through to the WM dispatch.  A select() timeout
  * drives the compositor's animation clock, the panel's second hand
  * and OSD expiry.
@@ -50,7 +50,7 @@ static void on_signal(int sig)
  * section 2 of Settings/TODO.md: Panel/, Applets/, Launcher/,
  * Settings/, OSD/ and Components/ receive GalaxyEvents through these
  * calls, never XEvents.  (The dock still takes the raw X button/
- * motion structs — Taskbar/ is an X11 module per docs/BACKEND.md —
+ * motion structs — Taskbar/ is an X11 module per Docs/BACKEND.md —
  * but the ROUTING decision is made here on the neutral event.)
  */
 static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
@@ -212,11 +212,18 @@ static void dispatch(XEvent *e)
         }
         break;
     case ConfigureNotify:
-        /* During a pointer drag the frame path has already installed the
-         * latest geometry.  ConfigureNotify events from earlier motion
-         * samples can still be queued behind it and must not rewind the
-         * compositor to an older position for a frame. */
-        if (!frame_dragging() || !wm_find_frame(e->xconfigure.window))
+        /* During a pointer drag the drag path (frames.c) installs the
+         * dragged frame's geometry itself, ahead of this event loop;
+         * ConfigureNotifies from earlier motion samples can still be
+         * queued behind it and must not rewind the compositor to an
+         * older position — but only for THAT frame.  A drag can also
+         * re-tile every other window at its very start (dragging a
+         * tiled client pops it out of the layout), and dropping those
+         * frames' notifies left the survivors drawn at their old
+         * tiles, unrepaired until some later retile happened to move
+         * them. */
+        if (!frame_dragging() ||
+                wm_find_frame(e->xconfigure.window) != frame_drag_client())
             compositor_track_configure(e->xconfigure.window,
                     e->xconfigure.x, e->xconfigure.y,
                     e->xconfigure.width, e->xconfigure.height);
