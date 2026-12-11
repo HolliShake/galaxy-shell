@@ -1,12 +1,59 @@
 #!/usr/bin/env bash
 set -u
 
-gtk_theme=Gruvbox-Orange-Dark
-icon_theme=Gruvbox-Dark
-cursor_theme=Gruvbox-Charcoal
-
 warn() {
     printf 'galaxy-session: %s\n' "$*" >&2
+}
+
+script_path="${BASH_SOURCE[0]}"
+if [[ "$script_path" != */* ]]; then
+    script_path=$(command -v -- "$script_path") || {
+        warn "cannot locate the session launcher"
+        exit 1
+    }
+fi
+script_dir=$(cd -- "$(dirname -- "$script_path")" && pwd) || {
+    warn "cannot locate the session launcher directory"
+    exit 1
+}
+defaults_header=""
+for candidate in \
+        "$script_dir/../Include/galaxy/default_config_value.h" \
+        "$script_dir/../share/galaxyshell/default_config_value.h"; do
+    if [[ -r "$candidate" ]]; then
+        defaults_header="$candidate"
+        break
+    fi
+done
+if [[ -z "$defaults_header" ]]; then
+    warn "cannot find default_config_value.h"
+    exit 1
+fi
+default_config_value() {
+    awk -v key="$1" '
+        $1 == "#define" && $2 == key {
+            value = $3
+            sub(/^"/, "", value)
+            sub(/"$/, "", value)
+            print value
+            found = 1
+            exit
+        }
+        END { if (!found) exit 1 }
+    ' "$defaults_header"
+}
+
+gtk_theme=$(default_config_value DEFAULT_CONFIG_GTK_THEME) || {
+    warn "GTK theme default is missing from default_config_value.h"
+    exit 1
+}
+icon_theme=$(default_config_value DEFAULT_CONFIG_ICONS_THEME) || {
+    warn "icon theme default is missing from default_config_value.h"
+    exit 1
+}
+cursor_theme=$(default_config_value DEFAULT_CONFIG_CURSOR_THEME) || {
+    warn "cursor theme default is missing from default_config_value.h"
+    exit 1
 }
 
 export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
@@ -49,6 +96,20 @@ if [[ -n "${GTK_THEME_PATH:-}" ]]; then
 fi
 export GTK_THEME_PATH="$gtk_theme_path"
 export XCURSOR_THEME="$cursor_theme"
+xcursor_path="${XCURSOR_PATH:-}"
+append_xcursor_path() {
+    local path="$1"
+    [[ -n "$path" ]] || return 0
+    case ":$xcursor_path:" in
+        *":$path:"*) return 0 ;;
+    esac
+    xcursor_path+="${xcursor_path:+:}$path"
+}
+append_xcursor_path "$XDG_DATA_HOME/icons"
+for data_dir in "${xdg_data_dirs[@]}" /usr/local/share /usr/share; do
+    [[ -n "$data_dir" ]] && append_xcursor_path "$data_dir/icons"
+done
+export XCURSOR_PATH="$xcursor_path"
 export XDG_CURRENT_DESKTOP="Galaxy:GNOME"
 export XDG_SESSION_DESKTOP="galaxyshell"
 export DESKTOP_SESSION="galaxyshell"
@@ -60,8 +121,8 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     fi
 elif command -v systemctl >/dev/null 2>&1; then
     if ! systemctl --user import-environment \
-            DISPLAY XAUTHORITY GALAXY_SESSION GTK_THEME GTK_THEME_PATH \
-            XCURSOR_THEME \
+        DISPLAY XAUTHORITY GALAXY_SESSION GTK_THEME GTK_THEME_PATH \
+        XCURSOR_THEME XCURSOR_PATH \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
             XDG_SESSION_TYPE; then
         warn "could not import the session environment into systemd"

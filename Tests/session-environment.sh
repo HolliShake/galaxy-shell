@@ -3,6 +3,22 @@ set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+config_default() {
+    awk -v key="$1" '
+        $1 == "#define" && $2 == key {
+            value = $3
+            sub(/^"/, "", value)
+            sub(/"$/, "", value)
+            print value
+            found = 1
+            exit
+        }
+        END { if (!found) exit 1 }
+    ' "$ROOT/Include/galaxy/default_config_value.h"
+}
+gtk_theme=$(config_default DEFAULT_CONFIG_GTK_THEME)
+icon_theme=$(config_default DEFAULT_CONFIG_ICONS_THEME)
+cursor_theme=$(config_default DEFAULT_CONFIG_CURSOR_THEME)
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -12,6 +28,7 @@ cat >"$TMP/bin/dbus-update-activation-environment" <<'MOCK_DBUS'
 printf '%s\n' "$*" >"$GALAXY_TEST_ACTIVATION_ARGS"
 printf '%s\n' \
     "$GALAXY_SESSION" "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
+    "$XCURSOR_PATH" \
     "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
     "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" "$DISPLAY" \
     "$HOME" "$USER" "$LOGNAME" "$SHELL" "$PATH" \
@@ -32,6 +49,7 @@ cat >"$TMP/bin/galaxy" <<'MOCK_GALAXY'
 #!/usr/bin/env bash
 printf '%s\n' \
     "$GALAXY_SESSION" "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
+    "$XCURSOR_PATH" \
     "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
     "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" \
     "$HOME" "$USER" "$LOGNAME" "$SHELL" "$PATH" \
@@ -60,9 +78,10 @@ env -i \
 grep -qx -- '--systemd --all' "$TMP/activation-args"
 printf '%s\n' \
     1 \
-    Gruvbox-Orange-Dark \
+    "$gtk_theme" \
     "/usr/local/share/themes:/usr/share/themes:/usr/local/share/themes:/usr/share/themes:$expected_home/.local/share/themes" \
-    Gruvbox-Charcoal \
+    "$cursor_theme" \
+    "$expected_home/.local/share/icons:/usr/local/share/icons:/usr/share/icons" \
     Galaxy:GNOME \
     galaxyshell \
     galaxyshell \
@@ -79,18 +98,25 @@ printf '%s\n' \
 diff -u "$TMP/expected-activation-env" "$TMP/activation-env"
 cp "$TMP/shell-env" "$TMP/actual-shell-env"
 {
-    head -n 8 "$TMP/expected-activation-env"
+    head -n 9 "$TMP/expected-activation-env"
     tail -n 8 "$TMP/expected-activation-env"
 } >"$TMP/expected-shell-env"
 diff -u "$TMP/expected-shell-env" "$TMP/actual-shell-env"
-grep -qx -- '-c xsettings -p /Net/ThemeName --create -t string -s Gruvbox-Orange-Dark' \
+grep -qx -- "-c xsettings -p /Net/ThemeName --create -t string -s $gtk_theme" \
+    "$TMP/xfconf-args"
+grep -qx -- "-c xsettings -p /Net/IconThemeName --create -t string -s $icon_theme" \
+    "$TMP/xfconf-args"
+grep -qx -- "-c xsettings -p /Gtk/CursorThemeName --create -t string -s $cursor_theme" \
     "$TMP/xfconf-args"
 test ! -s "$TMP/gsettings-args"
 
 for gtk_version in gtk-3.0 gtk-4.0; do
     settings="$TMP/config/$gtk_version/settings.ini"
-    grep -qx 'gtk-theme-name=Gruvbox-Orange-Dark' "$settings"
+    grep -qx "gtk-theme-name=$gtk_theme" "$settings"
+    grep -qx "gtk-icon-theme-name=$icon_theme" "$settings"
+    grep -qx "gtk-cursor-theme-name=$cursor_theme" "$settings"
     grep -qx 'gtk-application-prefer-dark-theme=true' "$settings"
+    test "$(stat -c '%a' "$settings")" = 644
 done
 
 echo "session environment: OK"

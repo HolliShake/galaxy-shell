@@ -14,6 +14,8 @@
 
 #define DEFAULT_CONFIG_ICONS_THEME "Gruvbox-Dark"
 #define DEFAULT_CONFIG_ICONS_SIZE 24
+#define DEFAULT_CONFIG_GTK_THEME "Gruvbox-Orange-Dark"
+#define DEFAULT_CONFIG_CURSOR_THEME "Gruvbox-Charcoal"
 
 #define DEFAULT_CONFIG_TASKBAR_ICON_SIZE 44
 
