@@ -1,5 +1,6 @@
 # GalaxyShell — a Material, galaxy-themed X11 desktop shell in C23
 
+
 GalaxyShell is a complete desktop-environment shell written **from scratch** in
 C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
 process, one X connection, one event loop. The visual identity pairs a
