@@ -5,7 +5,7 @@
 # ("failed to create drawable", "rejected pixmap", GL errors).
 set -u
 # relocatable: probes live next to this script; the shell tree defaults to
-# two levels up (tarball layout tests/spam/) or the sandbox work tree.
+# two levels up (tarball layout Tests/spam/) or the sandbox work tree.
 SD="$(cd "$(dirname "$0")" && pwd)"
 PROBE="${PROBE:-$SD}"
 GS="${GS:-}"
@@ -66,7 +66,7 @@ def click(x):
     run(f"{P}/wminfo","--click-dock",str(x),"750","fast")
 def paint_bad(s):
     """screenshot + every mapped window's tile must show its color"""
-    run(f"{GS}/tools/xshot",f"{ART}/live.ppm")
+    run(f"{GS}/Tools/xshot",f"{ART}/live.ppm")
     try:
         with open(f"{ART}/live.ppm","rb") as f:
             d=f.read()
@@ -128,7 +128,7 @@ for r in range(rounds):
             if not c or not c["mapped"] or c["st"]!=1:
                 print(f"  R{r}: {t} STUCK minimized (mapped={c and c['mapped']} "
                       f"state={c and c['st']}) — FAIL"); fails+=1
-                run(f"{GS}/tools/xshot",f"{ART}/stuck-r{r}.ppm")
+                run(f"{GS}/Tools/xshot",f"{ART}/stuck-r{r}.ppm")
                 click(BTN[t]); time.sleep(0.9); click(BTN[t]); time.sleep(0.9)
                 continue
     # settle, then verify paint of every mapped window

@@ -1,7 +1,7 @@
 /*
- * galaxy-test.c — GalaxyShell test harness (tools/): opens sample
+ * galaxy-test.c — GalaxyShell test harness (Tools/): opens sample
  * clients, and can drive the shell remotely via synthetic key events
- * and EWMH messages (used by tests/smoke.sh to capture screenshots of
+ * and EWMH messages (used by Tests/smoke.sh to capture screenshots of
  * every feature).
  *
  * Every mode is a one-shot command except the default (no arguments),

@@ -6,7 +6,7 @@
  * window lifecycle event before the WM mangles the tree), then the
  * backend translates the native event into the neutral GalaxyEvent
  * and the UI layer (panel + popovers, launcher, Settings, taskbar,
- * OSD — see include/galaxy/backend.h) gets it first; whatever it does
+ * OSD — see Include/galaxy/backend.h) gets it first; whatever it does
  * not consume falls through to the WM dispatch.  A select() timeout
  * drives the compositor's animation clock, the panel's second hand
  * and OSD expiry.
@@ -50,7 +50,7 @@ static void on_signal(int sig)
  * section 2 of Settings/TODO.md: Panel/, Applets/, Launcher/,
  * Settings/, OSD/ and Components/ receive GalaxyEvents through these
  * calls, never XEvents.  (The dock still takes the raw X button/
- * motion structs — Taskbar/ is an X11 module per docs/BACKEND.md —
+ * motion structs — Taskbar/ is an X11 module per Docs/BACKEND.md —
  * but the ROUTING decision is made here on the neutral event.)
  */
 static bool shell_dispatch(GalaxyEvent *g, XEvent *x)

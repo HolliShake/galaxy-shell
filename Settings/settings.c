@@ -18,7 +18,7 @@
  * restores factory values for the managed keys only.
  *
  * Open with Super+S, the galaxyshell-settings .desktop entry (which
- * runs tools/galaxy-settings), or any launcher.  Esc closes.
+ * runs Tools/galaxy-settings), or any launcher.  Esc closes.
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/components.h"

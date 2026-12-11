@@ -3,7 +3,7 @@
 # with the given seed. Usage: GS=<dir> ART=<dir> spam-run3.sh <seed>
 set -u
 # relocatable: probes live next to this script; the shell tree defaults to
-# two levels up (tarball layout tests/spam/) or the sandbox work tree.
+# two levels up (tarball layout Tests/spam/) or the sandbox work tree.
 SD="$(cd "$(dirname "$0")" && pwd)"
 PROBE="${PROBE:-$SD}"
 GS="${GS:-}"

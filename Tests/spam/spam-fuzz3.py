@@ -47,7 +47,7 @@ def click(x, y=750):
 
 def paint_bad(s):
     """screenshot + check every mapped window's tile shows its color"""
-    run(f"{GS}/tools/xshot", f"{ART}/live.ppm")
+    run(f"{GS}/Tools/xshot", f"{ART}/live.ppm")
     try:
         with open(f"{ART}/live.ppm", "rb") as f:
             d = f.read()
@@ -102,13 +102,13 @@ for r in range(rounds):
         s = state(); c = s.get(t)
         if not c or not c["mapped"] or c["st"] != 1:
             print(f"R{r}: {t} STUCK minimized  FAIL")
-            run(f"{GS}/tools/xshot", f"{ART}/stuck-r{r}.ppm")
+            run(f"{GS}/Tools/xshot", f"{ART}/stuck-r{r}.ppm")
             fails += 1
             click(x); time.sleep(0.9); click(x); time.sleep(0.9)
     bad = paint_bad(state())
     if bad:
         print(f"R{r}: PAINT FAIL {bad}")
-        run(f"{GS}/tools/xshot", f"{ART}/paint-r{r}.ppm")
+        run(f"{GS}/Tools/xshot", f"{ART}/paint-r{r}.ppm")
         s2 = state()
         for t2, c2 in s2.items():
             print(f"    {t2}: mapped={c2['mapped']} st={c2['st']} "

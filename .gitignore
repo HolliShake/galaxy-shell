@@ -6,10 +6,10 @@
 
 # Build outputs
 /galaxy
-/tools/xshot
-/tools/galaxy-test
-/tools/galaxy-settings
-/tools/galaxy-screenshot
-/tools/sni-test
-/tools/galaxyctl
-/tests/artifacts/
+/Tools/xshot
+/Tools/galaxy-test
+/Tools/galaxy-settings
+/Tools/galaxy-screenshot
+/Tools/sni-test
+/Tools/galaxyctl
+/Tests/artifacts/

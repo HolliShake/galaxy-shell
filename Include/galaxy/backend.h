@@ -1,5 +1,5 @@
 /*
- * backend.h — the backend-neutral shell contract (include/galaxy/).
+ * backend.h — the backend-neutral shell contract (Include/galaxy/).
  *
  * Section 2 of Settings/TODO.md: everything the shell draws or reacts
  * to goes through three interfaces so the X11 code sits behind one
@@ -10,7 +10,7 @@
  *                  cycle, output changes) — produced by translating
  *                  the backend's native events in dispatch() in main.c
  *   Canvas         the drawing interface — Common/draw.c (gdraw_*),
- *                  implemented on Cairo + PangoCairo (include/galaxy/draw.h,
+ *                  implemented on Cairo + PangoCairo (Include/galaxy/draw.h,
  *                  section 0).  Panel/, Applets/, Launcher/, Settings/,
  *                  Components/ and OSD/ draw through it exclusively.
  *   GalaxySurface  window lifecycle for shell-owned surfaces (create,
@@ -28,7 +28,7 @@
  *                       (the conversion seam: it owns the XEvent ⇄
  *                       GalaxyEvent translation via the backend)
  *
- * See docs/BACKEND.md for the full contract, the migration policy and
+ * See Docs/BACKEND.md for the full contract, the migration policy and
  * the Wayland plan.
  */
 #ifndef GALAXY_BACKEND_H

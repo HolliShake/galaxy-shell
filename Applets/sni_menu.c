@@ -588,7 +588,7 @@ static void menu_go_back(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Public interface (include/galaxy/galaxy.h)                          */
+/* Public interface (Include/galaxy/galaxy.h)                          */
 /* ------------------------------------------------------------------ */
 
 void sni_menu_open(int slot, int anchor_x, int anchor_w)

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# smoke.sh — the GalaxyShell end-to-end test (tests/).
+# smoke.sh — the GalaxyShell end-to-end test (Tests/).
 #
-# Runs the shell inside Xvfb, drives it with tools/galaxy-test (sample
+# Runs the shell inside Xvfb, drives it with Tools/galaxy-test (sample
 # clients, synthetic key presses, EWMH messages) and captures nine
-# screenshots into tests/artifacts/ as .ppm files:
+# screenshots into Tests/artifacts/ as .ppm files:
 #
 #   01-tiling              master/stack layout with sample clients
 #   02-workspace2          workspace 2 after an EWMH desktop switch
@@ -28,7 +28,7 @@ set -u
 FAILURES=0
 fail() { echo "$1"; FAILURES=$((FAILURES+1)); }
 
-HERE="$(cd "$(dirname "$0")" && pwd)"   # tests/ directory         */
+HERE="$(cd "$(dirname "$0")" && pwd)"   # Tests/ directory         */
 ART="$HERE/artifacts"                    # screenshots + logs land here
 DISPLAY_ID=":95"                         # private Xvfb display
 
@@ -50,7 +50,7 @@ start_xvfb() {
     XVFB_PID=$!
     # wait until the display answers (xdpyinfo is not required)
     for _ in $(seq 1 50); do              # up to 5 seconds
-        if DISPLAY="$DISPLAY_ID" timeout 2 "$HERE/../tools/xshot" \
+        if DISPLAY="$DISPLAY_ID" timeout 2 "$HERE/../Tools/xshot" \
                 "$ART/.probe.ppm" >/dev/null 2>&1; then
             rm -f "$ART/.probe.ppm"
             return 0                      # the display is up
@@ -129,7 +129,7 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         echo "IPC arguments:   OK (invalid workspace call rejected)"
     fi
 
-    DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-before.ppm"
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.notify-before.ppm"
     NOTIFY_REPLY=$(dbus-send --session --print-reply \
         --dest=org.freedesktop.Notifications \
         /org/freedesktop/Notifications \
@@ -140,7 +140,7 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
         sed -n "s/^   uint32 \\([0-9][0-9]*\\)$/\\1/p")
     if printf '%s\n' "$NOTIFY_REPLY" | grep -q 'uint32'; then
         sleep 0.2
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.notify-after.ppm"
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.notify-after.ppm"
         if python3 - "$ART/.notify-before.ppm" "$ART/.notify-after.ppm" <<'PY'
 import sys
 from PIL import Image, ImageChops
@@ -238,7 +238,7 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
 
     # Locate the featured bubble through the window tree (its action
     # row grows it to ~98 px); --osd-window prints "x y w h".
-    BUBBLE=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --osd-window)
+    BUBBLE=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --osd-window)
     if [ -n "$BUBBLE" ]; then
         echo "featured bubble:  OK (critical bubble with icon + buttons painted)"
     else
@@ -253,7 +253,7 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
         BTN_Y=$(echo "$BUBBLE" | cut -d' ' -f2)
         BTN_W=$(echo "$BUBBLE" | cut -d' ' -f3)
         BTN_H=$(echo "$BUBBLE" | cut -d' ' -f4)
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             $((BTN_X + BTN_W - 20)) $((BTN_Y + BTN_H - 18))
         sleep 0.5
         if grep -q "ActionInvoked" "$ART/.notify-monitor.log" &&
@@ -326,7 +326,7 @@ fi
 # The speaker chip is located by its accent stripe (a 2 px wide solid
 # aqua bar at the chip's left edge, unique on the bar), so the click does
 # not depend on font metrics or the layout of the other applets.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.audio-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.audio-before.ppm"
 AUDIO_CLICK_X=$(python3 - "$ART/.audio-before.ppm" <<'PY' || true
 import sys
 from PIL import Image
@@ -371,9 +371,9 @@ PY
 if [ -z "$AUDIO_CLICK_X" ]; then
     fail "audio mute:       FAILED (audio chip not found on the bar)"
 fi
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
 sleep 0.3
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.audio-after.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.audio-after.ppm"
 if python3 - "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" <<'PY'
 import sys
 from PIL import Image, ImageChops
@@ -390,7 +390,7 @@ else
     fail "audio mute toast: FAILED (no state notification was painted)"
 fi
 if [ -f "$FAKE_AUDIO_STATE" ]; then
-    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
     sleep 0.3
     if [ ! -f "$FAKE_AUDIO_STATE" ]; then
         echo "audio unmute:     OK (state changed back)"
@@ -409,10 +409,10 @@ rm -f "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" \
 # must paint in the tray module, and clicking the icon must reach the
 # client's Activate method (the client prints ACTIVATED).
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    "$HERE/../tools/sni-test" 12 >"$ART/sni-test.log" 2>&1 &
+    "$HERE/../Tools/sni-test" 12 >"$ART/sni-test.log" 2>&1 &
     SNI_TEST_PID=$!
     sleep 1.5                                # register + property round trip
-    DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.sni-bar.ppm"
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.sni-bar.ppm"
     SNI_CLICK_X=$(python3 - "$ART/.sni-bar.ppm" <<'PY' || true
 import sys
 from PIL import Image
@@ -435,7 +435,7 @@ PY
         fail "SNI icon:         FAILED (no SNI tray icon on the bar)"
     fi
     if [ -n "$SNI_CLICK_X" ]; then
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$SNI_CLICK_X" 18
         sleep 0.5
         if grep -q ACTIVATED "$ART/sni-test.log"; then
@@ -457,10 +457,10 @@ fi
 # session command (the fake systemctl must stay untouched).
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     : >"$FAKE_SYSTEMCTL_STATE"
-    "$HERE/../tools/sni-menu-test" 14 >"$ART/sni-menu-test.log" 2>&1 &
+    "$HERE/../Tools/sni-menu-test" 14 >"$ART/sni-menu-test.log" 2>&1 &
     SNI_MENU_PID=$!
     sleep 1.5                                # register + property round trip
-    DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.menu-before.ppm"
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.menu-before.ppm"
     MENU_X=$(python3 - "$ART/.menu-before.ppm" <<'PY' || true
 import sys
 from PIL import Image
@@ -479,10 +479,10 @@ PY
 )
     if [ -n "$MENU_X" ]; then
         echo "SNI menu icon:    OK (blue tray icon painted at x=$MENU_X)"
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
         sleep 0.7                             # AboutToShow + GetLayout + paint
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/15-tray-menu.ppm"
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/15-tray-menu.ppm"
         if python3 - "$ART/.menu-before.ppm" "$ART/15-tray-menu.ppm" \
                 "$MENU_X" <<'PY'
 import sys
@@ -509,14 +509,14 @@ PY
         fi
         # dismiss, then the double click: no row may fire, nothing may
         # reach the session manager, and the shell must still stand
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 640 700
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 640 700
         sleep 0.6
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at \
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
         sleep 0.8
-        DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 640 700
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 640 700
         sleep 0.3
         if ! kill -0 "$GALAXY_PID" 2>/dev/null; then
             fail "tray double click: FAILED (the shell died)"
@@ -535,45 +535,45 @@ PY
     sleep 0.5                                 # the item's slot closes
 fi
 
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2                                 # let the clients map + fade in
 
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/01-tiling.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state >>"$ART/galaxy.log" 2>&1
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/01-tiling.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state >>"$ART/galaxy.log" 2>&1
 
 # workspace switch (EWMH)
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --ws 1
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 1
 sleep 0.8                                 # hide + show settle
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/02-workspace2.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/02-workspace2.ppm"
 
 # launcher (synthetic Super+Space), then filter by typing
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --launch
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --launch
 sleep 0.6                                 # the overlay paints
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/03-launcher.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/03-launcher.ppm"
 
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --type "libre"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --type "libre"
 sleep 0.5                                 # recompute + repaint the list
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/04-launcher-filtered.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/04-launcher-filtered.ppm"
 
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --esc
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --esc
 sleep 0.3                                 # overlay unmaps
 
 # --- real external app via the launcher's "Run:" row -------------------
 # Type a command, hit Return, and the shell spawns it (/bin/sh -c); the
 # app's window must then be managed and decorated like any other client.
 # Switch back to workspace 1 first so the app tiles as the big master.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --ws 0
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
 sleep 0.8
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --launch
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --launch
 sleep 0.6
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --type "python3 -m tkinter"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --type "python3 -m tkinter"
 sleep 0.3
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --enter
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --enter
 sleep 5                        # real app startup (python + Tk)
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/05-realapp.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/05-realapp.ppm"
 # assert: 3 sample clients + the new app = 4 managed windows
-CLIENTS=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state \
+CLIENTS=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state \
          | sed -n 's/^clients: //p')
 if [ "$CLIENTS" = "4" ]; then
     echo "real-app launch: OK ($CLIENTS clients managed + decorated)"
@@ -582,9 +582,9 @@ else
 fi
 
 # close it with Super+Q (same WM_DELETE_WINDOW path as the title-bar button)
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --close
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --close
 sleep 1
-CLIENTS=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state \
+CLIENTS=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state \
          | sed -n 's/^clients: //p')
 if [ "$CLIENTS" = "3" ]; then
     echo "real-app close:  OK (back to $CLIENTS clients)"
@@ -597,9 +597,9 @@ fi
 # area below the panel (x=8, y=panel+8, width ~= half) — asserted through
 # the active client's frame geometry. Super+shift+left then snaps the
 # bottom-left quarter; Super+Alt+Left nudge stays fine-grained.
-GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+left \
+GEO=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+left \
     && sleep 0.4 \
-    && DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --active-geometry)
+    && DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --active-geometry)
 if [ -n "$GEO" ]; then
     SGX=$(echo "$GEO" | cut -d' ' -f1)
     SGY=$(echo "$GEO" | cut -d' ' -f2)
@@ -612,9 +612,9 @@ if [ -n "$GEO" ]; then
     fi
 
     QUARTER=$(DISPLAY="$DISPLAY_ID" \
-        "$HERE/../tools/galaxy-test" --key super+shift+left \
+        "$HERE/../Tools/galaxy-test" --key super+shift+left \
         && sleep 0.4 \
-        && DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" \
+        && DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" \
             --active-geometry)
     QW=$(echo "$QUARTER" | cut -d' ' -f3)
     QH=$(echo "$QUARTER" | cut -d' ' -f4)
@@ -627,9 +627,9 @@ if [ -n "$GEO" ]; then
 
     # The frame's visible lower-right border is itself a real resize hit
     # target.  Dragging it must grow the frame without needing Super.
-    DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --resize-active 64 24
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --resize-active 64 24
     sleep 0.4
-    RESIZED=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" \
+    RESIZED=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" \
         --active-geometry)
     RW=$(echo "$RESIZED" | cut -d' ' -f3)
     RH=$(echo "$RESIZED" | cut -d' ' -f4)
@@ -646,15 +646,15 @@ fi
 # --- fullscreen geometry (section 7) ---------------------------------
 # Fullscreen bypasses size hints and fills the entire screen, rather than
 # reserving panel/taskbar work areas and leaving rounded frame edges exposed.
-FULL=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+f \
+FULL=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+f \
     && sleep 0.3 \
-    && DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --active-geometry)
+    && DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --active-geometry)
 if [ "$FULL" = "0 0 1280 800" ]; then
     echo "fullscreen:      OK (frame at ${FULL})"
 else
     fail "fullscreen:      FAILED (frame at '${FULL}', expected 0 0 1280 800)"
 fi
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+f
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+f
 sleep 0.3
 
 # --- per-window opacity (section 7) ---------------------------------
@@ -663,15 +663,15 @@ sleep 0.3
 # in near-wallpaper shades (the glass theme), where dimming moves too few
 # pixels to count, so the target is a solid bright client of our own,
 # tiled as the master right under the measured crop.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --solid 480 420 ff00ff 5000 &
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --solid 480 420 ff00ff 5000 &
 SOLID_PID=$!
 sleep 1.4                                 # map, manage, pop in
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --key super+left
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+left
 sleep 0.4                                 # the left-half tile, certainly
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.op-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --opacity 30
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.op-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --opacity 30
 sleep 0.5
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.op-after.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.op-after.ppm"
 if python3 - "$ART/.op-before.ppm" "$ART/.op-after.ppm" <<'PY'
 import sys
 from PIL import Image
@@ -687,16 +687,16 @@ else
     fail "window opacity:  FAILED (no visible dimming)"
 fi
 rm -f "$ART/.op-before.ppm" "$ART/.op-after.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --opacity 100
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --opacity 100
 wait "$SOLID_PID" 2>/dev/null
 sleep 0.6                                 # its close fade-out settles
 
 # back to workspace 1 and an OSD bubble via the panel clock click
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --ws 0
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
 sleep 0.5
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1200 18
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1200 18
 sleep 0.5                                 # the bubble fades in
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/06-osd.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/06-osd.ppm"
 if python3 - "$ART/06-osd.ppm" <<'PY'
 import sys
 from PIL import Image
@@ -714,10 +714,10 @@ fi
 
 # The pinned rightmost session applet opens its native dropdown; assert
 # that the menu actually paints, then toggle it closed again.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.session-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.session-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1250 18
 sleep 0.2
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/14-session-menu.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/14-session-menu.ppm"
 if python3 - "$ART/.session-before.ppm" "$ART/14-session-menu.ppm" <<'PY'
 import sys
 from PIL import Image, ImageChops
@@ -733,14 +733,14 @@ then
 else
     fail "session menu:    FAILED (dropdown not visible)"
 fi
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1250 18
 rm -f "$ART/.session-before.ppm"
 
 # Sleep runs immediately; a fake systemctl records the request, proving
 # the async poller accepted the action rather than reporting a start failure.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1250 18
 sleep 0.2
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 85
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 1200 85
 sleep 0.5
 if [ -s "$FAKE_SYSTEMCTL_STATE" ] &&
         grep -q '^suspend$' "$FAKE_SYSTEMCTL_STATE"; then
@@ -751,11 +751,11 @@ fi
 
 # Restart requires confirmation and runs systemctl reboot.
 : >"$FAKE_SYSTEMCTL_STATE"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-panel 1250 18
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1250 18
 sleep 0.2
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 200
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 1200 200
 sleep 0.2
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --click-at 1200 130
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 1200 130
 sleep 0.5
 if [ -s "$FAKE_SYSTEMCTL_STATE" ] &&
         grep -q '^reboot$' "$FAKE_SYSTEMCTL_STATE"; then
@@ -765,15 +765,15 @@ else
 fi
 
 # --- settings GUI (opened by the standalone galaxy-settings app) -------
-# The .desktop entry runs tools/galaxy-settings, which asks the shell
+# The .desktop entry runs Tools/galaxy-settings, which asks the shell
 # over the _GALAXY_COMMAND root ClientMessage to open the dialog (the
 # same window Super+S toggles).  Asserted: the frame with the dialog
 # must differ substantially from the frame without it; Esc closes it.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/.set-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-settings"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.set-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-settings"
 rc=$?
 sleep 0.6                                 # the dialog paints
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/10-settings.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/10-settings.ppm"
 if [ "$rc" = "0" ] && python3 - "$ART/.set-before.ppm" "$ART/10-settings.ppm" <<'PY'
 import sys
 from PIL import Image
@@ -792,7 +792,7 @@ else
     fail "settings GUI:     FAILED (galaxy-settings rc=$rc, dialog not visible)"
 fi
 rm -f "$ART/.set-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --esc
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --esc
 sleep 0.3
 
 # --- taskbar + the Compiz-style minimize genie ------------------------
@@ -801,16 +801,16 @@ sleep 0.3
 # Let the OSD bubble run out its 4 s lifetime + 700 ms fade-out first,
 # so this frame shows the taskbar alone instead of the bubble again.
 sleep 5
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/08-taskbar.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/08-taskbar.ppm"
 
 # 09: Super+I funnels the focused master into its taskbar button;
 # the screenshot catches the genie mid-flight (~0.42 s warp) and the
 # state is asserted after it lands: one window iconic, still managed.
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --minimize
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --minimize
 sleep 0.25                                 # mid-genie
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/09-minimize.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/09-minimize.ppm"
 sleep 0.6                                  # the genie lands + retile
-MINI=$(DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" --state \
+MINI=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state \
        | sed -n 's/^minimized: //p')
 if [ "$MINI" = "1" ]; then
     echo "minimize genie: OK (1 window iconic in its taskbar button)"
@@ -830,10 +830,10 @@ sleep 0.3                                 # give Xvfb a moment to settle
 DISPLAY="$DISPLAY_ID" GALAXY_NO_COMPOSITE=1 "$HERE/../galaxy" >"$ART/galaxy-fallback.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy-fallback.log" 2>&1 &
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy-fallback.log" 2>&1 &
 TEST_PID=$!
 sleep 1
-DISPLAY="$DISPLAY_ID" "$HERE/../tools/xshot" "$ART/07-fallback.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/07-fallback.ppm"
 
 kill "$TEST_PID" 2>/dev/null              # end of the fallback run
 kill "$GALAXY_PID" 2>/dev/null
@@ -862,7 +862,7 @@ Xvfb "$NARROW_ID" -screen 0 640x480x24 -nolisten tcp \
     >"$ART/xvfb-narrow.log" 2>&1 &
 XVFB_PID=$!
 for _ in $(seq 1 50); do
-    if DISPLAY="$NARROW_ID" timeout 2 "$HERE/../tools/xshot" \
+    if DISPLAY="$NARROW_ID" timeout 2 "$HERE/../Tools/xshot" \
             "$ART/.probe.ppm" >/dev/null 2>&1; then
         rm -f "$ART/.probe.ppm"
         break
@@ -873,11 +873,11 @@ XDG_CONFIG_HOME="$ART/xdg" DISPLAY="$NARROW_ID" "$HERE/../galaxy" \
     >"$ART/galaxy-narrow.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1
-DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&1 &
+DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2
-DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/11-narrow-bar.ppm"
-LEFT_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" \
+DISPLAY="$NARROW_ID" "$HERE/../Tools/xshot" "$ART/11-narrow-bar.ppm"
+LEFT_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" \
     --active-client-offset)
 LEFT_X=$(echo "$LEFT_OFFSET" | cut -d' ' -f1)
 LEFT_Y=$(echo "$LEFT_OFFSET" | cut -d' ' -f2)
@@ -890,9 +890,9 @@ fi
 # A client configuration request must not move the child inside its
 # frame. Issue one through the test helper and verify the inset remains
 # exactly the configured left-titlebar offset.
-DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --move-active-client 73 91
+DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" --move-active-client 73 91
 sleep 0.3
-ANCHOR_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" \
+ANCHOR_OFFSET=$(DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" \
     --active-client-offset)
 ANCHOR_X=$(echo "$ANCHOR_OFFSET" | cut -d' ' -f1)
 ANCHOR_Y=$(echo "$ANCHOR_OFFSET" | cut -d' ' -f2)
@@ -938,9 +938,9 @@ else
 fi
 
 # open the popover, assert a strip painted below the bar, then close
-DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel "$CHEVX" 18
+DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" --click-panel "$CHEVX" 18
 sleep 0.5                                 # the strip slides out
-DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/12-popover.ppm"
+DISPLAY="$NARROW_ID" "$HERE/../Tools/xshot" "$ART/12-popover.ppm"
 if python3 - "$ART/11-narrow-bar.ppm" "$ART/12-popover.ppm" <<'PY'
 import sys
 from PIL import Image
@@ -960,9 +960,9 @@ else
 fi
 
 # toggle closed again
-DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel "$CHEVX" 18
+DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" --click-panel "$CHEVX" 18
 sleep 0.7                                 # slide home + unmap
-DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/13-popover-closed.ppm"
+DISPLAY="$NARROW_ID" "$HERE/../Tools/xshot" "$ART/13-popover-closed.ppm"
 if python3 - "$ART/12-popover.ppm" "$ART/13-popover-closed.ppm" <<'PY'
 import sys
 from PIL import Image
@@ -984,9 +984,9 @@ fi
 # A hidden popover retains its old hit regions until it is repainted.
 # Clicking the pinned session applet must still route to that applet
 # after the panel refreshes its hit-region table.
-DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel 609 18
+DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" --click-panel 609 18
 sleep 0.2
-DISPLAY="$NARROW_ID" "$HERE/../tools/xshot" "$ART/.session-after-popover.ppm"
+DISPLAY="$NARROW_ID" "$HERE/../Tools/xshot" "$ART/.session-after-popover.ppm"
 if python3 - "$ART/13-popover-closed.ppm" "$ART/.session-after-popover.ppm" <<'PY'
 import sys
 from PIL import Image
@@ -1003,7 +1003,7 @@ then
 else
     fail "panel click route: FAILED (session applet click was misrouted)"
 fi
-DISPLAY="$NARROW_ID" "$HERE/../tools/galaxy-test" --click-panel 609 18
+DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" --click-panel 609 18
 rm -f "$ART/.session-after-popover.ppm"
 
 kill "$TEST_PID" 2>/dev/null              # end of the narrow run

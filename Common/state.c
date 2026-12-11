@@ -3,7 +3,7 @@
  *
  * Every module of the shell shares one Xlib connection and one event
  * loop; these globals are the "single source of truth" they communicate
- * through.  They are declared extern in include/galaxy/galaxy.h and
+ * through.  They are declared extern in Include/galaxy/galaxy.h and
  * defined exactly once, here.
  */
 #include "galaxy/galaxy.h"

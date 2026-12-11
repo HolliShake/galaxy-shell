@@ -14,7 +14,7 @@
  * freedesktop.org Icon Theme Specification (Common/icontheme.c).
  *
  * Directory map:
- *   include/galaxy/  this header — every cross-module type and function
+ *   Include/galaxy/  this header — every cross-module type and function
  *   Common/          global state, theme engine, config, icon themes, util
  *   Compositor/      manual-redirect compositor + procedural wallpaper
  *   Window/          window manager core, frames, tiling, EWMH/ICCCM
@@ -26,8 +26,8 @@
  *                    running indicators, minimize/restore animation
  *   Launcher/        .desktop scanner + full-screen run dialog
  *   OSD/             notification bubbles, workspace/alt-tab pills
- *   tools/           xshot (screenshots), galaxy-test (test harness)
- *   tests/           smoke.sh — full Xvfb run with screenshots
+ *   Tools/           xshot (screenshots), galaxy-test (test harness)
+ *   Tests/           smoke.sh — full Xvfb run with screenshots
  *
  * Include order note: this header includes the C runtime and X headers
  * once so modules stay lean; it is safe to include everywhere.
@@ -757,7 +757,7 @@ void sni_menu_shutdown(void);
  * panel_click()/popover_button() route presses through the hit-region
  * table the draw hooks filled. */
 typedef struct PanelApplet {
-    const char *name;                       /* applet id, for docs/debug  */
+    const char *name;                       /* applet id, for Docs/debug  */
     PanelSegment segment;                    /* which third of the bar     */
     bool pinned;                             /* never moves to the popover */
     int  (*width)(void);                     /* desired width; 0 = hidden  */
@@ -833,7 +833,7 @@ void osd_shutdown(void);                     /* destroy bubbles at exit     */
 
 /* An in-shell configuration window: table-driven rows of toggles,
  * steppers and choice chips over the live config store.  Super+S or
- * tools/galaxy-settings (a .desktop-launched remote opener) shows it. */
+ * Tools/galaxy-settings (a .desktop-launched remote opener) shows it. */
 void settings_toggle(void);
 bool settings_is_open(void);
 bool settings_is_window(GWindow w);

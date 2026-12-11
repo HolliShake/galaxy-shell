@@ -1,5 +1,5 @@
 /*
- * galaxyctl.c — the org.galaxyshell.Control CLI (tools/, Sec 9).
+ * galaxyctl.c — the org.galaxyshell.Control CLI (Tools/, Sec 9).
  *
  *   galaxyctl launcher          open/close the run dialog
  *   galaxyctl settings          open/close the Settings GUI

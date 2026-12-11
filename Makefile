@@ -20,7 +20,7 @@ PKG_CONFIG ?= pkg-config
 PKG_MODULES := x11 xrender xft xext xrandr gl dbus-1 cairo-xlib pangocairo fontconfig
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
-CFLAGS    := $(CSTD) -O2 $(WARN) -Iinclude $(INCLUDES) \
+CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
              -DGALAXY_DATA_DIR='"$(DATADIR)"'
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -97,12 +97,12 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # galaxy-screenshot (PNG screen/window capture), sni-test (a
 # StatusNotifierItem client for the tray smoke test), sni-menu-test
 # (the same with a DBusMenu, as pasystray publishes one).
-TOOLS       := tools/xshot tools/galaxy-test tools/galaxy-settings \
-               tools/galaxy-screenshot \
-               tools/sni-test tools/sni-menu-test tools/galaxyctl
-TOOLS_SRC   := tools/xshot.c tools/galaxy-test.c tools/galaxy-settings.c \
-               tools/galaxy-screenshot.c tools/sni-test.c \
-               tools/sni-menu-test.c tools/galaxyctl.c
+TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
+               Tools/galaxy-screenshot \
+               Tools/sni-test Tools/sni-menu-test Tools/galaxyctl
+TOOLS_SRC   := Tools/xshot.c Tools/galaxy-test.c Tools/galaxy-settings.c \
+               Tools/galaxy-screenshot.c Tools/sni-test.c \
+               Tools/sni-menu-test.c Tools/galaxyctl.c
 
 all: check-deps galaxy tools
 
@@ -158,37 +158,37 @@ galaxy: $(GALAXY_OBJ)
 
 tools: $(TOOLS)
 
-tools/xshot: tools/xshot.o
-	$(CC) $(CFLAGS) -o $@ tools/xshot.o $(LIBS)
+Tools/xshot: Tools/xshot.o
+	$(CC) $(CFLAGS) -o $@ Tools/xshot.o $(LIBS)
 
-tools/galaxy-test: tools/galaxy-test.o
-	$(CC) $(CFLAGS) -o $@ tools/galaxy-test.o $(LIBS)
+Tools/galaxy-test: Tools/galaxy-test.o
+	$(CC) $(CFLAGS) -o $@ Tools/galaxy-test.o $(LIBS)
 
-tools/galaxy-settings: tools/galaxy-settings.o
-	$(CC) $(CFLAGS) -o $@ tools/galaxy-settings.o $(LIBS)
+Tools/galaxy-settings: Tools/galaxy-settings.o
+	$(CC) $(CFLAGS) -o $@ Tools/galaxy-settings.o $(LIBS)
 
-tools/galaxy-screenshot: tools/galaxy-screenshot.o
-	$(CC) $(CFLAGS) -o $@ tools/galaxy-screenshot.o $(LIBS)
+Tools/galaxy-screenshot: Tools/galaxy-screenshot.o
+	$(CC) $(CFLAGS) -o $@ Tools/galaxy-screenshot.o $(LIBS)
 
-tools/sni-test: tools/sni-test.o
-	$(CC) $(CFLAGS) -o $@ tools/sni-test.o $(LIBS)
+Tools/sni-test: Tools/sni-test.o
+	$(CC) $(CFLAGS) -o $@ Tools/sni-test.o $(LIBS)
 
-tools/sni-menu-test: tools/sni-menu-test.o
-	$(CC) $(CFLAGS) -o $@ tools/sni-menu-test.o $(LIBS)
+Tools/sni-menu-test: Tools/sni-menu-test.o
+	$(CC) $(CFLAGS) -o $@ Tools/sni-menu-test.o $(LIBS)
 
-tools/galaxyctl: tools/galaxyctl.o
-	$(CC) $(CFLAGS) -o $@ tools/galaxyctl.o $(LIBS)
+Tools/galaxyctl: Tools/galaxyctl.o
+	$(CC) $(CFLAGS) -o $@ Tools/galaxyctl.o $(LIBS)
 
 # Every object rebuilds when the shared header changes.
-%.o: %.c include/galaxy/galaxy.h include/galaxy/default_config_value.h | check-deps
+%.o: %.c Include/galaxy/galaxy.h Include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-Settings/settings.o: include/galaxy/components.h include/galaxy/cairo_draw.h
+Settings/settings.o: Include/galaxy/components.h Include/galaxy/cairo_draw.h
 
 Components/%.o: Components/%.c Components/components_internal.h \
-                 include/galaxy/components.h include/galaxy/galaxy.h \
-                 include/galaxy/cairo_draw.h \
-                 include/galaxy/default_config_value.h | check-deps
+                 Include/galaxy/components.h Include/galaxy/galaxy.h \
+                 Include/galaxy/cairo_draw.h \
+                 Include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # --- AddressSanitizer build --------------------------------------------
@@ -199,18 +199,18 @@ Components/%.o: Components/%.c Components/components_internal.h \
 # the tree ready for a normal build again.  Use: make asan
 asan:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -Iinclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
+	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0 \
 	UBSAN_OPTIONS=print_stacktrace=1 \
-	./tests/smoke.sh
+	./Tests/smoke.sh
 	@echo "asan: clean (no leaks, no UB, all assertions passed)"
 	$(MAKE) clean
 
 # --- End-to-end test ---------------------------------------------------
 # Builds everything, then drives the shell in Xvfb.
 test: galaxy tools
-	bash ./tests/session-environment.sh
-	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./tests/smoke.sh
+	bash ./Tests/session-environment.sh
+	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
@@ -222,17 +222,17 @@ CONFDIR ?= /etc/xdg
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 galaxy $(DESTDIR)$(PREFIX)/bin/galaxy
-	install -m 755 tools/xshot $(DESTDIR)$(PREFIX)/bin/xshot
-	install -m 755 tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
-	install -m 755 tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
-	install -m 755 tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
-	install -m 755 tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
-	install -m 755 tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
+	install -m 755 Tools/xshot $(DESTDIR)$(PREFIX)/bin/xshot
+	install -m 755 Tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
+	install -m 755 Tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
+	install -m 755 Tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
+	install -m 755 Tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
+	install -m 755 Tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
 	install -d $(DESTDIR)$(DATADIR)/xsessions
-	install -m 644 data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
+	install -m 644 Data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
 	install -d $(DESTDIR)$(DATADIR)/applications
-	install -m 644 data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
-	install -m 644 data/galaxyshell-screenshot.desktop $(DESTDIR)$(DATADIR)/applications/
+	install -m 644 Data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
+	install -m 644 Data/galaxyshell-screenshot.desktop $(DESTDIR)$(DATADIR)/applications/
 	install -d $(DESTDIR)$(CONFDIR)/galaxyshell
 	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
 	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
@@ -251,18 +251,18 @@ install: all
 
 # Remove build outputs and test artifacts.
 clean:
-	rm -f $(GALAXY_OBJ) tools/*.o galaxy $(TOOLS)
-	rm -rf tests/artifacts
+	rm -f $(GALAXY_OBJ) Tools/*.o galaxy $(TOOLS)
+	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------
 # Numerical checks of Common/anim.c — the easing curves and the damped
 # spring at several frame rates.  Needs no display; a failed check
 # prints FAIL and fails the target.  Use: make check-anim
-check-anim: tests/anim-test.c Common/anim.c include/galaxy/galaxy.h | check-deps
-	$(CC) $(CSTD) $(WARN) -Iinclude $(INCLUDES) -o tests/anim-test \
-	    tests/anim-test.c Common/anim.c $(LIBS)
-	tests/anim-test
-	rm -f tests/anim-test
+check-anim: Tests/anim-test.c Common/anim.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/anim-test \
+	    Tests/anim-test.c Common/anim.c $(LIBS)
+	Tests/anim-test
+	rm -f Tests/anim-test
 
 # --- Cairo-only lint for panel surfaces -------------------------------
 # Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code

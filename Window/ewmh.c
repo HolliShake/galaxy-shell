@@ -7,7 +7,7 @@
  * Two halves: publishing state (which desktops exist, which is
  * current, which clients are managed, which is active, per-client
  * state and allowed actions) and consuming requests — _NET client
- * messages let external tools (and tools/galaxy-test) switch desktops,
+ * messages let external tools (and Tools/galaxy-test) switch desktops,
  * activate, close, move and fullscreen windows exactly like a user
  * would.
  */
@@ -41,7 +41,7 @@ Atom a_net_workarea;
 Atom a_net_supporting_wm_check;
 
 /* Private (non-EWMH) shell-control atom: root ClientMessages that
- * ask the shell to open its overlays.  Used by tools/galaxy-settings
+ * ask the shell to open its overlays.  Used by Tools/galaxy-settings
  * and scripts — see the handler in ewmh_client_message(). */
 static Atom a_galaxy_command;
 
@@ -386,7 +386,7 @@ bool ewmh_mapped_fullscreen(Window w)
  *
  * Root messages: switch the visible desktop, or a private
  * _GALAXY_COMMAND (0 = Settings GUI, 1 = launcher) — the channel
- * tools/galaxy-settings uses, because a root ClientMessage is
+ * Tools/galaxy-settings uses, because a root ClientMessage is
  * delivered straight to the WM where a synthetic keypress can get
  * lost in input routing.  Client messages: activate (focus), close,
  * move to desktop, and _NET_WM_STATE changes (fullscreen /

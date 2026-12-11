@@ -5,7 +5,7 @@
 # "failed to create drawable" spam in the log.
 set -u
 # relocatable: probes live next to this script; the shell tree defaults to
-# two levels up (tarball layout tests/spam/) or the sandbox work tree.
+# two levels up (tarball layout Tests/spam/) or the sandbox work tree.
 SD="$(cd "$(dirname "$0")" && pwd)"
 PROBE="${PROBE:-$SD}"
 GS="${GS:-}"
