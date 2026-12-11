@@ -1,15 +1,37 @@
 # GalaxyShell — a Material, galaxy-themed X11 desktop shell in C23
 
-GalaxyShell is a complete desktop-environment shell written **from scratch** in
-C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
-process, one X connection, one event loop. The visual identity pairs a
-**Gruvbox palette and Material-inspired glass surfaces** with a procedurally
-generated nebula wallpaper, static aurora curtains and a static starfield.
+Give your Linux desktop a focused, keyboard-driven workflow and a distinctive
+Gruvbox look. **GalaxyShell** is a self-contained X11 desktop shell written in
+C23: window manager, compositor, panel, dock, launcher and settings in one
+process, without a GTK or Qt shell runtime. It combines familiar tiling and
+workspaces with polished animations, useful built-in tools and a live-editable
+desktop you can make your own.
 
 ![GalaxyShell desktop with its top panel, Gruvbox-styled windows, floating dock, and screenshot dialog](Docs/sample.png)
 
-The desktop screenshot shows GalaxyShell managing a coding workspace, with
-its panel and status applets, floating dock, and built-in screenshot tool.
+The screenshot shows a coding workspace with the top panel and status
+applets, floating dock, Gruvbox window frames and the built-in screenshot
+dialog.
+
+## Why GalaxyShell?
+
+- **Stay in flow:** launch apps, switch workspaces, tile or snap windows, and
+  manage focus from the keyboard. Rebind shortcuts to fit your habits.
+- **Find and launch quickly:** fuzzy app search, shell commands, calculator,
+  unit conversions, web searches, desktop actions and frequently used apps.
+- **Make it yours:** Gruvbox colors, wallpaper choices, fonts, dock and panel
+  settings, GTK theme and cursors. Change supported settings live in the GUI.
+- **A useful desktop out of the box:** a customizable panel, app dock,
+  battery/audio/system status, modern and legacy system trays, notifications,
+  and a screenshot app.
+- **Built for responsive X11 sessions:** damage-driven GLX composition,
+  frame-rate-independent motion, optional GPU blur and a software fallback
+  for testing or systems where composition is disabled.
+
+**Platform note:** GalaxyShell currently targets X11, not Wayland, and
+supports one monitor. Its normal composited mode requires a direct hardware
+GLX driver with texture-from-pixmap, swap-control and XDamage support; see
+[Known limitations](#known-limitations) before installing.
 
 ```
    Compositor/   XComposite-based compositor (runtime-loaded) + static galaxy wallpaper
@@ -33,29 +55,39 @@ its panel and status applets, floating dock, and built-in screenshot tool.
    Tests/        smoke.sh — full Xvfb run with screenshot verification
 ```
 
-Every file carries a header comment explaining its role, and every
-function, helper, static variable and non-obvious loop is documented
-where it is defined.  `MEMORY.md` tracks what is implemented and
-verified; it is the checklist to consult before changing anything.
+The code is organized by desktop component, with shared interfaces under
+`Include/galaxy/` and backend design notes in [`Docs/BACKEND.md`](Docs/BACKEND.md).
 
 ## Build
 
-Requires a C23-capable compiler, pkg-config, and development modules for
+Requires Linux with an X11 session, a C23-capable compiler, pkg-config, and
+development packages for
 X11, Xrender, Xft, Xext, Xrandr, OpenGL, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
-`make check-deps` verifies the modules, headers and linkable libraries before
-compilation. Cairo draws the reusable controls and procedural internal icons;
-The live compositor presentation path is GLX; XRender remains for one-time
-server-side snapshots and static backing-pixmap preparation.
+Install the matching development packages using your distribution's package
+manager. `make check-deps` verifies the pkg-config modules, headers and
+linkable libraries before compilation. Cairo draws the reusable controls and
+procedural internal icons; the live compositor presentation path is GLX;
+XRender remains for one-time server-side snapshots and static backing-pixmap
+preparation.
 Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
 compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
 dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 `pactl` or `amixer` only when one exists).
 
 ```sh
-make            # builds galaxy and its utilities, including galaxy-screenshot
-./galaxy        # run (set DISPLAY first)
-make install    # optional: /usr/local layout with session, cursor and GTK themes
+git clone --recurse-submodules https://github.com/HolliShake/galaxy-shell.git
+cd galaxy-shell
+make check-deps
+make
+./galaxy
 ```
+
+Run `./galaxy` from an X11 environment where GalaxyShell can become the window
+manager. To install the X session and desktop entries under the default
+`/usr/local` prefix, use `sudo make install`, then choose **GalaxyShell** from
+your display manager's X11 session list. Use `PREFIX` and `DESTDIR` to customize
+the install layout. `make` also builds utilities including `galaxyctl` and
+`galaxy-screenshot`.
 
 `make install` also installs the bundled Gruvbox cursor themes and the
 **Gruvbox-Orange-Dark** GTK theme. The `galaxy-session` entry selects that
@@ -111,6 +143,9 @@ factory values.
 | `[wallpaper] aurora` / `stars` | `true` / `170` | static aurora curtains and star count 0..400 |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, window open and close duration 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows (the panel casts a minimal, square Material shadow) |
+| `[windows] edge_snapping` | `true` | snap dragged windows to half-screen edges or quarter-screen corners |
+| `[keys]` | *(built-ins)* | rebind or disable supported shortcuts in `galaxy.conf` |
+| `[notifications] dnd` | `false` | suppress notification popups while continuing to record history |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
@@ -209,8 +244,10 @@ skips, damage events and per-section timings.
   and move/resize drags use live compositor geometry plus stable move snapshots
   to avoid flicker and stale frames.
 - **Window management and stacking**: raise-on-focus, title-bar drags, edge
-  and Super+drag resize, double-click maximize, master/stack tiling, six
-  named workspaces, focus cycling, Alt-Tab, fullscreen, ICCCM
+  and Super+drag resize, edge and keyboard snapping to halves or quarters,
+  double-click maximize, master/stack tiling, configurable named workspaces,
+  focus cycling, Alt-Tab, fullscreen, per-window opacity and rebindable
+  shortcuts. Implements ICCCM
   (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH client lists,
   desktop state and `_NET_SUPPORTING_WM_CHECK`. Non-dock app windows are
   decorated regardless of client decoration hints.  A fullscreen window —
@@ -306,17 +343,19 @@ skips, damage events and per-section timings.
   from the selected `.desktop` entry on a uniform rounded tile; XDG
   user/system priority and hidden duplicate entries are respected. Missing
   icons fall back to `_NET_WM_ICON` or letter tiles. Rofi-style matching,
-  frecency ranking and desktop actions
-  are available in the same launcher.
+  frecency ranking, desktop actions, a calculator, unit conversion and
+  web-search shortcuts are available in the same launcher.
   `Terminal=true` entries use `x-terminal-emulator -e`.
 - **OSD and reusable controls**: workspace and Alt-Tab pills,
   notifications, and full-date clock popup. `Components/` provides Gruvbox-
   themed Material buttons, toggles, steppers, choice groups, single-choice
   selects, and editable comboboxes; the Settings GUI uses these shared
   controls.
-- **GTK desktop notifications**: GalaxyShell owns
-  `org.freedesktop.Notifications` on the session D-Bus and displays
-  notification summaries and bodies in its OSD. Do not run a second
+- **Desktop notifications**: GalaxyShell owns
+  `org.freedesktop.Notifications` on the session D-Bus. Its OSD supports
+  notification icons, action buttons, urgency styling, replacement and
+  stacking, markup, and recent in-memory history. Do Not Disturb suppresses
+  popups without dropping notifications from history. Do not run a second
   notification daemon in the same session; only one service can own this
   standard bus name.
 - **freedesktop.org compliance**: EWMH and ICCCM support, the XEmbed system
@@ -339,9 +378,15 @@ skips, damage events and per-section timings.
 | Super+Q / Super+C | close window |
 | Super+I | minimize to the taskbar (genie warp; click the button or re-map to restore) |
 | Super+F / Super+M | fullscreen / maximize |
-| arrows (floating windows) | nudge window |
+| Super+Left/Right/Up/Down | snap focused window to a screen half |
+| Super+Ctrl+arrow / Super+Shift+arrow | snap focused window to a screen corner |
+| Super+Alt+arrow | nudge a floating window |
 | Super+Shift+Escape | quit (requests app closure; force-closes after 1.5 s) |
 | drag titlebar / Super+drag on titlebar | move; borders or Super+right-drag resize; double-click title = maximize |
+
+All supported shortcuts can be rebound or disabled in the `[keys]` section of
+`galaxy.conf.example`. Workspace count, names and per-workspace tiling defaults
+are configurable too.
 
 ## Testing
 
@@ -420,10 +465,21 @@ suffix rather than overwriting a screenshot from the same day.
   `~/.config/galaxyshell/pinned-apps`; arbitrary shell commands cannot be
   pinned.
 
-## Remote control (Sec 9)
+## Scripting and remote control
 
-`galaxyctl launcher | settings | ws N | dnd on|off | state | reload`
-drives the shell over `org.galaxyshell.Control` on the session bus;
-`kill -HUP <pid>` reloads `galaxy.conf` live.  See `Docs/BACKEND.md`
-for the backend-neutral event/surface interfaces and
-`Settings/TODO.md` for the roadmap status.
+`galaxyctl` drives the running shell over `org.galaxyshell.Control` on the
+session bus:
+
+```sh
+galaxyctl launcher
+galaxyctl settings
+galaxyctl ws 2
+galaxyctl dnd on
+galaxyctl state
+galaxyctl reload
+```
+
+`kill -HUP <pid>` also reloads `galaxy.conf` live. See
+[`galaxy.conf.example`](galaxy.conf.example) for settings and shortcut options,
+and [`Docs/BACKEND.md`](Docs/BACKEND.md) for the backend-neutral
+event/surface interfaces.
