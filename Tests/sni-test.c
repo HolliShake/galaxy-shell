@@ -1,6 +1,6 @@
 /*
  * sni-test.c — a StatusNotifierItem client for the tray smoke test
- * (Tools/).
+ * (Tests/).
  *
  * Registers one tray item with the shell's StatusNotifierWatcher the
  * way modern apps do (name-based registration, org.kde.StatusNotifierItem

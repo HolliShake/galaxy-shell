@@ -102,7 +102,16 @@ therefore inherit a usable user environment and the same display and desktop
 identifiers. The session sets `GTK_THEME` and `GTK_THEME_PATH`, and imports
 them into D-Bus/systemd activation so GTK can find the bundled theme. Before
 launching child applications, GalaxyShell prepends its compiled theme
-directory to `GTK_THEME_PATH` and sets the GTK and cursor theme variables.
+and icon directories to `GTK_THEME_PATH` and `XCURSOR_PATH`, and sets the GTK
+and cursor theme variables.
+It also exports the cursor icon search path and imports it into D-Bus/systemd
+activation, so applications launched by browser helpers and other services can
+find the bundled cursor theme. If no other XSETTINGS manager is running,
+GalaxyShell publishes the GTK theme, icon theme, and cursor theme through
+XSETTINGS so GTK applications can read the selections from the X server.
+Installed theme directories use mode `0755`
+and regular theme files use mode `0644`; source checkout permissions are not
+preserved.
 At startup it links the bundled GTK3 `gtk.css` and `gtk-dark.css` into the
 current user's `$XDG_CONFIG_HOME/gtk-3.0` (or `~/.config/gtk-3.0`). It also
 links the GTK4 dark stylesheet and optional assets into `$XDG_CONFIG_HOME/gtk-4.0`

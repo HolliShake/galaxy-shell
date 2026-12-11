@@ -31,6 +31,21 @@ fail() { echo "$1"; FAILURES=$((FAILURES+1)); }
 HERE="$(cd "$(dirname "$0")" && pwd)"   # Tests/ directory         */
 ART="$HERE/artifacts"                    # screenshots + logs land here
 DISPLAY_ID=":95"                         # private Xvfb display
+config_default() {
+    awk -v key="$1" '
+        $1 == "#define" && $2 == key {
+            value = $3
+            sub(/^"/, "", value)
+            sub(/"$/, "", value)
+            print value
+            found = 1
+            exit
+        }
+        END { if (!found) exit 1 }
+    ' "$HERE/../Include/galaxy/default_config_value.h"
+}
+gtk_theme=$(config_default DEFAULT_CONFIG_GTK_THEME)
+cursor_theme=$(config_default DEFAULT_CONFIG_CURSOR_THEME)
 
 mkdir -p "$ART"
 rm -f "$ART"/*.ppm                       # start from a clean slate
@@ -117,6 +132,20 @@ DISPLAY="$DISPLAY_ID" PATH="$ART/fakebin:$PATH" \
     "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1                                   # let the shell claim the WM role
+if ! DISPLAY="$DISPLAY_ID" "$HERE/xsettings-test"; then
+    fail "XSETTINGS theme and cursor: FAILED"
+fi
+if command -v gtk-query-settings >/dev/null 2>&1; then
+    gtk_settings=$(DISPLAY="$DISPLAY_ID" gtk-query-settings)
+    if ! grep -Fq "gtk-theme-name: \"$gtk_theme\"" \
+            <<<"$gtk_settings" ||
+            ! grep -Fq "gtk-cursor-theme-name: \"$cursor_theme\"" \
+                <<<"$gtk_settings"; then
+        fail "GTK theme/cursor: FAILED (GTK did not read XSETTINGS)"
+    else
+        echo "GTK theme/cursor: OK (read from XSETTINGS)"
+    fi
+fi
 
 # Exercise the same session-bus notification protocol used by GTK/libnotify.
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then

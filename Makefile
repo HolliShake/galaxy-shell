@@ -100,9 +100,10 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
                Tools/galaxy-screenshot \
                Tools/sni-test Tools/sni-menu-test Tools/galaxyctl
-TOOLS_SRC   := Tools/xshot.c Tools/galaxy-test.c Tools/galaxy-settings.c \
-               Tools/galaxy-screenshot.c Tools/sni-test.c \
-               Tools/sni-menu-test.c Tools/galaxyctl.c
+TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
+               Tools/galaxy-screenshot.c Tools/galaxyctl.c \
+               Tests/galaxy-test.c Tests/sni-test.c \
+               Tests/sni-menu-test.c
 
 all: check-deps galaxy tools
 
@@ -161,8 +162,8 @@ tools: $(TOOLS)
 Tools/xshot: Tools/xshot.o
 	$(CC) $(CFLAGS) -o $@ Tools/xshot.o $(LIBS)
 
-Tools/galaxy-test: Tools/galaxy-test.o
-	$(CC) $(CFLAGS) -o $@ Tools/galaxy-test.o $(LIBS)
+Tools/galaxy-test: Tests/galaxy-test.o
+	$(CC) $(CFLAGS) -o $@ Tests/galaxy-test.o $(LIBS)
 
 Tools/galaxy-settings: Tools/galaxy-settings.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxy-settings.o $(LIBS)
@@ -170,11 +171,11 @@ Tools/galaxy-settings: Tools/galaxy-settings.o
 Tools/galaxy-screenshot: Tools/galaxy-screenshot.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxy-screenshot.o $(LIBS)
 
-Tools/sni-test: Tools/sni-test.o
-	$(CC) $(CFLAGS) -o $@ Tools/sni-test.o $(LIBS)
+Tools/sni-test: Tests/sni-test.o
+	$(CC) $(CFLAGS) -o $@ Tests/sni-test.o $(LIBS)
 
-Tools/sni-menu-test: Tools/sni-menu-test.o
-	$(CC) $(CFLAGS) -o $@ Tools/sni-menu-test.o $(LIBS)
+Tools/sni-menu-test: Tests/sni-menu-test.o
+	$(CC) $(CFLAGS) -o $@ Tests/sni-menu-test.o $(LIBS)
 
 Tools/galaxyctl: Tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxyctl.o $(LIBS)
@@ -208,9 +209,12 @@ asan:
 
 # --- End-to-end test ---------------------------------------------------
 # Builds everything, then drives the shell in Xvfb.
-test: galaxy tools
+test: galaxy tools Tests/xsettings-test
 	bash ./Tests/session-environment.sh
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
+
+Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< $(LIBS)
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
@@ -228,6 +232,9 @@ install: all
 	install -m 755 Tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
 	install -m 755 Tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
 	install -m 755 Tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
+	install -d $(DESTDIR)$(DATADIR)/galaxyshell
+	install -m 644 Include/galaxy/default_config_value.h \
+		$(DESTDIR)$(DATADIR)/galaxyshell/default_config_value.h
 	install -d $(DESTDIR)$(DATADIR)/xsessions
 	install -m 644 Data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
 	install -d $(DESTDIR)$(DATADIR)/applications
@@ -238,20 +245,31 @@ install: all
 	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
 		{ echo "cursor submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/icons
-	cp -a Icons/gruvbox-cursors/Gruvbox-Charcoal \
+	cp -R Icons/gruvbox-cursors/Gruvbox-Charcoal \
 		Icons/gruvbox-cursors/Gruvbox-Cream $(DESTDIR)$(DATADIR)/icons/
+	find $(DESTDIR)$(DATADIR)/icons/Gruvbox-Charcoal \
+		$(DESTDIR)$(DATADIR)/icons/Gruvbox-Cream -type d \
+		-exec chmod 755 {} +
+	find $(DESTDIR)$(DATADIR)/icons/Gruvbox-Charcoal \
+		$(DESTDIR)$(DATADIR)/icons/Gruvbox-Cream -type f \
+		-exec chmod 644 {} +
 	@test -f Themes/gruvbox-theme-lite/index.theme || \
 		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark
-	cp -a Themes/gruvbox-theme-lite/gtk-2.0 \
+	cp -R Themes/gruvbox-theme-lite/gtk-2.0 \
 		Themes/gruvbox-theme-lite/gtk-3.0 \
 		Themes/gruvbox-theme-lite/gtk-4.0 \
 		Themes/gruvbox-theme-lite/index.theme \
 		$(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark/
+	find $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark -type d \
+		-exec chmod 755 {} +
+	find $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark -type f \
+		-exec chmod 644 {} +
 
 # Remove build outputs and test artifacts.
 clean:
-	rm -f $(GALAXY_OBJ) Tools/*.o galaxy $(TOOLS)
+	rm -f $(GALAXY_OBJ) Tools/*.o Tests/*.o galaxy $(TOOLS) \
+	    Tests/xsettings-test
 	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------

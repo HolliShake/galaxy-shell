@@ -9,8 +9,8 @@
  *     keysym + unicode, window lifecycle, expose, output changes)
  *   - surfaces: the one XCreateWindow path every shell surface goes
  *     through (override-redirect, ARGB glass when compositing)
- *   - grabs: lock-tolerant key grabs (all 8 lock combinations),
- *     keyboard/pointer grabs
+ *   - grabs: lock-tolerant key/button grabs (lock masks are derived
+ *     from the server's modifier map), keyboard/pointer grabs
  *   - outputs: RandR monitor enumeration (XRRGetMonitors)
  *   - window list / workspaces: delegates to Window/ (the WM core)
  *   - idle: the XScreenSaver extension's idle counter, dlopened at
@@ -28,9 +28,14 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
@@ -39,39 +44,356 @@
 #define GALAXY_DATA_DIR "/usr/local/share"
 #endif
 
-#define GALAXY_GTK_THEME_NAME "Gruvbox-Orange-Dark"
-#define GALAXY_CURSOR_THEME_NAME "Gruvbox-Charcoal"
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+static void warn(const char *fmt, const char *a, const char *b)
+{
+    fprintf(stderr, GALAXY_NAME ": ");
+    fprintf(stderr, fmt, a, b);
+    fputc('\n', stderr);
+}
+
+/* Format into buf; false when the result was truncated or failed. */
+static bool path_fmt(char *buf, size_t size, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+
+static bool path_fmt(char *buf, size_t size, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return n >= 0 && (size_t)n < size;
+}
+
+/*
+ * Prepend <prefix> to the colon-separated list in environment variable
+ * <name>; when the variable is unset or empty, use <fallback> as the
+ * existing list.
+ */
+static void env_prepend_path(const char *name, const char *prefix,
+                             const char *fallback)
+{
+    const char *existing = getenv(name);
+    if (!existing || !*existing)
+        existing = fallback;
+    char value[4096];
+    if (!path_fmt(value, sizeof value, "%s%s%s", prefix,
+                  existing && *existing ? ":" : "",
+                  existing ? existing : "")) {
+        warn("%s search path is too long", name, nullptr);
+        return;
+    }
+    if (setenv(name, value, 1) != 0)
+        warn("could not set %s", name, nullptr);
+}
 
 /* ------------------------------------------------------------------ */
-/* Connection                                                          */
+/* Cursors                                                             */
 /* ------------------------------------------------------------------ */
 
 static struct {
     void *lib;
+    bool tried;
     Cursor (*load_cursor)(Display *, const char *);
+    Bool (*set_theme)(Display *, const char *);
 } xcursor;
 
+#define CURSOR_CACHE_MAX 32
+static struct {
+    char name[48];
+    unsigned fallback;
+    Cursor cursor;
+} cursor_cache[CURSOR_CACHE_MAX];
+static size_t cursor_cache_count;
+
+static void xcursor_resolve(void)
+{
+    if (xcursor.tried)
+        return;
+    xcursor.tried = true;
+    xcursor.lib = dlopen("libXcursor.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (!xcursor.lib)
+        return;
+    xcursor.load_cursor = (Cursor (*)(Display *, const char *))
+        dlsym(xcursor.lib, "XcursorLibraryLoadCursor");
+    xcursor.set_theme = (Bool (*)(Display *, const char *))
+        dlsym(xcursor.lib, "XcursorSetTheme");
+    /* Tell libXcursor the theme directly instead of relying on the
+     * environment / X resources being consulted in the order we hope. */
+    if (xcursor.set_theme)
+        xcursor.set_theme(dpy, DEFAULT_CONFIG_CURSOR_THEME);
+}
+
+Cursor galaxy_cursor(const char *name, unsigned fallback_shape)
+{
+    if (!name)
+        name = "";
+    for (size_t i = 0; i < cursor_cache_count; i++)
+        if (cursor_cache[i].fallback == fallback_shape &&
+            strcmp(cursor_cache[i].name, name) == 0)
+            return cursor_cache[i].cursor;
+
+    xcursor_resolve();
+    Cursor cursor = xcursor.load_cursor && *name
+        ? xcursor.load_cursor(dpy, name)
+        : None;
+    if (cursor == None)
+        cursor = XCreateFontCursor(dpy, fallback_shape);
+
+    if (cursor_cache_count < CURSOR_CACHE_MAX &&
+        strlen(name) < sizeof cursor_cache[0].name) {
+        strcpy(cursor_cache[cursor_cache_count].name, name);
+        cursor_cache[cursor_cache_count].fallback = fallback_shape;
+        cursor_cache[cursor_cache_count].cursor = cursor;
+        cursor_cache_count++;
+    }
+    return cursor;
+}
+
+/* ------------------------------------------------------------------ */
+/* XSETTINGS manager                                                   */
+/* ------------------------------------------------------------------ */
+
+static Window xsettings_window;
+
+/* Growable, bounds-checked output buffer for the settings blob. */
+typedef struct {
+    unsigned char *data;
+    size_t len, cap;
+    bool little_endian;
+    bool ok;
+    uint32_t count;
+} XsBuf;
+
+static void xs_put_u16(unsigned char *dst, uint16_t value, bool le)
+{
+    if (le) {
+        dst[0] = (unsigned char)value;
+        dst[1] = (unsigned char)(value >> 8);
+    } else {
+        dst[0] = (unsigned char)(value >> 8);
+        dst[1] = (unsigned char)value;
+    }
+}
+
+static void xs_put_u32(unsigned char *dst, uint32_t value, bool le)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned shift = le ? i * 8 : (3 - i) * 8;
+        dst[i] = (unsigned char)(value >> shift);
+    }
+}
+
+/* Make room for <extra> more bytes; new memory is zeroed so padding
+ * bytes only need len to advance. */
+static bool xs_reserve(XsBuf *b, size_t extra)
+{
+    if (!b->ok)
+        return false;
+    if (b->len + extra <= b->cap)
+        return true;
+    size_t cap = b->cap ? b->cap : 128;
+    while (cap < b->len + extra)
+        cap *= 2;
+    unsigned char *p = realloc(b->data, cap);
+    if (!p) {
+        b->ok = false;
+        return false;
+    }
+    memset(p + b->cap, 0, cap - b->cap);
+    b->data = p;
+    b->cap = cap;
+    return true;
+}
+
+static void xs_u16(XsBuf *b, uint16_t v)
+{
+    if (xs_reserve(b, 2)) {
+        xs_put_u16(b->data + b->len, v, b->little_endian);
+        b->len += 2;
+    }
+}
+
+static void xs_u32(XsBuf *b, uint32_t v)
+{
+    if (xs_reserve(b, 4)) {
+        xs_put_u32(b->data + b->len, v, b->little_endian);
+        b->len += 4;
+    }
+}
+
+static void xs_bytes_padded(XsBuf *b, const char *s, size_t n)
+{
+    size_t padded = (n + 3u) & ~(size_t)3u;
+    if (xs_reserve(b, padded)) {
+        memcpy(b->data + b->len, s, n);
+        b->len += padded;
+    }
+}
+
+static void xs_begin(XsBuf *b)
+{
+    const uint16_t probe = 1;
+    *b = (XsBuf){ .ok = true,
+                  .little_endian = *(const unsigned char *)&probe == 1 };
+    if (!xs_reserve(b, 12))
+        return;
+    b->data[0] = b->little_endian ? 0 : 1;   /* byte order */
+    b->len = 4;                              /* 3 pad bytes */
+    xs_u32(b, 1);                            /* serial */
+    xs_u32(b, 0);                            /* N_SETTINGS, patched later */
+}
+
+static void xs_setting_header(XsBuf *b, uint8_t type, const char *name)
+{
+    size_t name_len = strlen(name);
+    if (name_len > UINT16_MAX) {
+        b->ok = false;
+        return;
+    }
+    if (xs_reserve(b, 2)) {
+        b->data[b->len] = type;
+        b->data[b->len + 1] = 0;
+        b->len += 2;
+    }
+    xs_u16(b, (uint16_t)name_len);
+    xs_bytes_padded(b, name, name_len);
+    xs_u32(b, 1);                            /* last-change serial */
+    b->count++;
+}
+
+static void xs_string(XsBuf *b, const char *name, const char *value)
+{
+    xs_setting_header(b, 1, name);
+    size_t n = strlen(value);
+    xs_u32(b, (uint32_t)n);
+    xs_bytes_padded(b, value, n);
+}
+
+static void xs_int(XsBuf *b, const char *name, int32_t value)
+{
+    xs_setting_header(b, 0, name);
+    xs_u32(b, (uint32_t)value);
+}
+
+static bool xs_finish(XsBuf *b)
+{
+    if (!b->ok)
+        return false;
+    xs_put_u32(b->data + 8, b->count, b->little_endian);
+    return true;
+}
+
+/* A real server timestamp (ICCCM wants one for selection ownership):
+ * a zero-length property append generates a PropertyNotify. */
+static Time x11_server_time(Window w)
+{
+    Atom atom = XInternAtom(dpy, "_GALAXY_TIMESTAMP", False);
+    XSelectInput(dpy, w, PropertyChangeMask);
+    XChangeProperty(dpy, w, atom, XA_STRING, 8, PropModeAppend, nullptr, 0);
+    XEvent ev;
+    XWindowEvent(dpy, w, PropertyChangeMask, &ev);
+    XSelectInput(dpy, w, NoEventMask);
+    return ev.xproperty.time;
+}
+
+static void x11_xsettings_init(void)
+{
+    char selection_name[32];
+    snprintf(selection_name, sizeof selection_name, "_XSETTINGS_S%d", nscreen);
+    Atom selection = XInternAtom(dpy, selection_name, False);
+    if (XGetSelectionOwner(dpy, selection) != None) {
+        warn("XSETTINGS manager already active; leaving it in control",
+             nullptr, nullptr);
+        return;
+    }
+
+    XsBuf buf;
+    xs_begin(&buf);
+    xs_string(&buf, "Net/ThemeName", DEFAULT_CONFIG_GTK_THEME);
+    xs_string(&buf, "Net/IconThemeName", DEFAULT_CONFIG_ICONS_THEME);
+    xs_string(&buf, "Gtk/CursorThemeName", DEFAULT_CONFIG_CURSOR_THEME);
+#ifdef GALAXY_CURSOR_SIZE
+    xs_int(&buf, "Gtk/CursorThemeSize", GALAXY_CURSOR_SIZE);
+#endif
+    if (!xs_finish(&buf)) {
+        warn("could not build XSETTINGS data", nullptr, nullptr);
+        free(buf.data);
+        return;
+    }
+
+    xsettings_window = XCreateSimpleWindow(dpy, root, -1, -1, 1, 1, 0, 0, 0);
+    if (xsettings_window == None) {
+        warn("could not create XSETTINGS window", nullptr, nullptr);
+        free(buf.data);
+        return;
+    }
+
+    Atom property = XInternAtom(dpy, "_XSETTINGS_SETTINGS", False);
+    XChangeProperty(dpy, xsettings_window, property, property, 8,
+                    PropModeReplace, buf.data, (int)buf.len);
+    free(buf.data);
+
+    Time now = x11_server_time(xsettings_window);
+    XSetSelectionOwner(dpy, selection, xsettings_window, now);
+    XSync(dpy, False);
+    if (XGetSelectionOwner(dpy, selection) != xsettings_window) {
+        warn("could not become the XSETTINGS manager", nullptr, nullptr);
+        XDestroyWindow(dpy, xsettings_window);
+        xsettings_window = None;
+        return;
+    }
+
+    XEvent announce = { 0 };
+    announce.xclient.type = ClientMessage;
+    announce.xclient.window = root;
+    announce.xclient.message_type = XInternAtom(dpy, "MANAGER", False);
+    announce.xclient.format = 32;
+    announce.xclient.data.l[0] = (long)now;
+    announce.xclient.data.l[1] = (long)selection;
+    announce.xclient.data.l[2] = (long)xsettings_window;
+    XSendEvent(dpy, root, False, StructureNotifyMask, &announce);
+    XFlush(dpy);
+}
+
+/* ------------------------------------------------------------------ */
+/* GTK theme files and session environment                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Point <destination> at <source>.  Only ever replaces a symlink that
+ * we own (one that already points into our themes directory); a user's
+ * own file, directory or foreign symlink is left untouched.
+ */
 static void gtk_theme_link(const char *destination, const char *source)
 {
     struct stat st;
     if (lstat(destination, &st) == 0) {
-        if (S_ISLNK(st.st_mode)) {
-            char target[1024];
-            ssize_t length = readlink(destination, target, sizeof target - 1);
-            if (length >= 0) {
-                target[length] = '\0';
-                if (strcmp(target, source) == 0)
-                    return;
-            }
+        if (!S_ISLNK(st.st_mode)) {
+            warn("%s exists and is not a symlink; leaving it unchanged",
+                 destination, nullptr);
+            return;
         }
-        if (S_ISDIR(st.st_mode)) {
-            fprintf(stderr, GALAXY_NAME
-                    ": GTK theme path is a directory; leaving %s unchanged\n",
-                    destination);
+        char target[1024];
+        ssize_t length = readlink(destination, target, sizeof target - 1);
+        if (length < 0)
+            return;
+        target[length] = '\0';
+        if (strcmp(target, source) == 0)
+            return;                         /* already correct */
+        if (strncmp(target, GALAXY_DATA_DIR "/themes/",
+                    strlen(GALAXY_DATA_DIR "/themes/")) != 0) {
+            warn("%s is a symlink we do not own; leaving it unchanged",
+                 destination, nullptr);
             return;
         }
         if (unlink(destination) != 0)
             return;
+    } else if (errno != ENOENT) {
+        return;
     }
     if (symlink(source, destination) != 0 && errno != EEXIST)
         fprintf(stderr, GALAXY_NAME
@@ -79,138 +401,173 @@ static void gtk_theme_link(const char *destination, const char *source)
                 destination, strerror(errno));
 }
 
+/*
+ * Link <config_dir>/<dest_name> -> <data>/themes/<theme>/<subdir>/<src_name>.
+ * A missing source is reported unless <optional>.
+ */
+static void theme_link_file(const char *config_dir, const char *subdir,
+                            const char *src_name, const char *dest_name,
+                            bool optional)
+{
+    char source[1200], destination[1300];
+    if (!path_fmt(source, sizeof source, "%s/themes/%s/%s/%s",
+                  GALAXY_DATA_DIR, DEFAULT_CONFIG_GTK_THEME, subdir,
+                  src_name) ||
+        !path_fmt(destination, sizeof destination, "%s/%s", config_dir,
+                  dest_name)) {
+        warn("GTK theme path is too long (%s)", src_name, nullptr);
+        return;
+    }
+    struct stat st;
+    if (lstat(source, &st) != 0) {
+        if (!optional || errno != ENOENT)
+            fprintf(stderr, GALAXY_NAME
+                    ": GTK theme resource is unavailable at %s: %s\n",
+                    source, strerror(errno));
+        return;
+    }
+    gtk_theme_link(destination, source);
+}
+
+static bool ensure_dir(const char *path)
+{
+    return mkdir(path, 0755) == 0 || errno == EEXIST;
+}
+
 static void x11_gtk_theme_init(void)
 {
     const char *config_home = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
-    char root[1024], gtk3[1152], gtk4[1152];
+    char config_root[1024], gtk3[1152], gtk4[1152];
+    bool ok;
     if (config_home && *config_home == '/')
-        snprintf(root, sizeof root, "%s", config_home);
+        ok = path_fmt(config_root, sizeof config_root, "%s", config_home);
     else if (home && *home)
-        snprintf(root, sizeof root, "%s/.config", home);
+        ok = path_fmt(config_root, sizeof config_root, "%s/.config", home);
     else
         return;
-
-    if (mkdir(root, 0755) != 0 && errno != EEXIST)
+    if (!ok || !ensure_dir(config_root))
         return;
 
-    snprintf(gtk3, sizeof gtk3, "%s/gtk-3.0", root);
-    if (mkdir(gtk3, 0755) != 0 && errno != EEXIST)
-        return;
-
-    const char *gtk3_files[] = { "gtk.css", "gtk-dark.css" };
-    char source[1200], destination[1300];
-    for (size_t i = 0; i < sizeof gtk3_files / sizeof gtk3_files[0]; i++) {
-        snprintf(source, sizeof source, "%s/themes/%s/gtk-3.0/%s",
-                 GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME, gtk3_files[i]);
-        struct stat st;
-        if (lstat(source, &st) != 0) {
-            fprintf(stderr, GALAXY_NAME
-                    ": GTK3 theme resource is unavailable at %s: %s\n",
-                    source, strerror(errno));
-            continue;
-        }
-        snprintf(destination, sizeof destination, "%s/%s", gtk3,
-                 gtk3_files[i]);
-        gtk_theme_link(destination, source);
+    if (path_fmt(gtk3, sizeof gtk3, "%s/gtk-3.0", config_root) &&
+        ensure_dir(gtk3)) {
+        theme_link_file(gtk3, "gtk-3.0", "gtk.css", "gtk.css", false);
+        theme_link_file(gtk3, "gtk-3.0", "gtk-dark.css", "gtk-dark.css",
+                        false);
     }
 
-    snprintf(gtk4, sizeof gtk4, "%s/gtk-4.0", root);
-    if (mkdir(gtk4, 0755) != 0 && errno != EEXIST)
-        return;
-
-    const char *files[] = { "gtk-dark.css", "assets" };
-    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        snprintf(source, sizeof source, "%s/themes/%s/gtk-4.0/%s",
-                 GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME, files[i]);
-        struct stat st;
-        if (lstat(source, &st) != 0) {
-            if (errno != ENOENT)
-                fprintf(stderr, GALAXY_NAME
-                        ": could not inspect GTK4 theme file %s: %s\n",
-                        source, strerror(errno));
-            continue;                  /* assets are optional */
-        }
-        snprintf(destination, sizeof destination, "%s/%s", gtk4, files[i]);
-        gtk_theme_link(destination, source);
+    if (path_fmt(gtk4, sizeof gtk4, "%s/gtk-4.0", config_root) &&
+        ensure_dir(gtk4)) {
+        theme_link_file(gtk4, "gtk-4.0", "gtk-dark.css", "gtk-dark.css",
+                        true);
+        theme_link_file(gtk4, "gtk-4.0", "assets", "assets", true);
+        /* libadwaita reads gtk.css; our override is the source */
+        theme_link_file(gtk4, "gtk-4.0", "adwaita-gtk4-override.css",
+                        "gtk.css", false);
     }
-
-    snprintf(source, sizeof source, "%s/themes/%s/gtk-4.0/"
-             "adwaita-gtk4-override.css", GALAXY_DATA_DIR,
-             GALAXY_GTK_THEME_NAME);
-    struct stat st;
-    if (lstat(source, &st) != 0) {
-        fprintf(stderr, GALAXY_NAME
-                ": libadwaita GTK4 override is unavailable at %s: %s\n",
-                source, strerror(errno));
-        return;
-    }
-    snprintf(destination, sizeof destination, "%s/gtk.css", gtk4);
-    gtk_theme_link(destination, source);
 }
 
-static void x11_cursor_theme_init(void)
+/* GalaxyShell owns the session, so applications launched from it
+ * should inherit the same theme and cursor selection.  No X
+ * connection is needed, so this runs before XOpenDisplay(). */
+static void x11_session_theme_init(void)
 {
-    /* GalaxyShell owns the session, so applications launched from it
-     * should inherit the same cursor selection. */
-    setenv("XCURSOR_THEME", GALAXY_CURSOR_THEME_NAME, 1);
-    setenv("GTK_THEME", GALAXY_GTK_THEME_NAME, 1);
-    char gtk_theme_path[2048];
-    const char *existing_theme_path = getenv("GTK_THEME_PATH");
-    int theme_path_length = snprintf(
-        gtk_theme_path, sizeof gtk_theme_path, "%s/themes%s%s",
-        GALAXY_DATA_DIR,
-        existing_theme_path && *existing_theme_path ? ":" : "",
-        existing_theme_path && *existing_theme_path ? existing_theme_path : "");
-    if (theme_path_length < 0 ||
-        (size_t)theme_path_length >= sizeof gtk_theme_path) {
-        fprintf(stderr, GALAXY_NAME
-                ": GTK theme search path is too long\n");
-    } else if (setenv("GTK_THEME_PATH", gtk_theme_path, 1) != 0) {
-        fprintf(stderr, GALAXY_NAME
-                ": could not set GTK theme search path: %s\n",
-                strerror(errno));
-    }
+    setenv("XCURSOR_THEME", DEFAULT_CONFIG_CURSOR_THEME, 1);
+    setenv("GTK_THEME", DEFAULT_CONFIG_GTK_THEME, 1);
+
+    /* GTK3/4 find themes through XDG_DATA_DIRS (<dir>/themes) */
+    env_prepend_path("XDG_DATA_DIRS", GALAXY_DATA_DIR,
+                     "/usr/local/share:/usr/share");
+
     char gtk2_rc[1024];
-    snprintf(gtk2_rc, sizeof gtk2_rc, "%s/themes/%s/gtk-2.0/gtkrc",
-             GALAXY_DATA_DIR, GALAXY_GTK_THEME_NAME);
-    setenv("GTK2_RC_FILES", gtk2_rc, 1);
+    if (path_fmt(gtk2_rc, sizeof gtk2_rc, "%s/themes/%s/gtk-2.0/gtkrc",
+                 GALAXY_DATA_DIR, DEFAULT_CONFIG_GTK_THEME))
+        setenv("GTK2_RC_FILES", gtk2_rc, 1);
+
     x11_gtk_theme_init();
-    if (!getenv("XCURSOR_PATH")) {
-        const char *path = GALAXY_DATA_DIR
-                           "/icons:/usr/share/icons:"
-                           "/usr/local/share/icons:/usr/X11R6/lib/X11/icons";
-        setenv("XCURSOR_PATH", path, 0);
+
+    env_prepend_path("XCURSOR_PATH", GALAXY_DATA_DIR "/icons",
+                     "/usr/share/icons:/usr/local/share/icons:"
+                     "/usr/X11R6/lib/X11/icons");
+}
+
+/* ------------------------------------------------------------------ */
+/* Lock modifiers                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The modifier combinations every binding must tolerate.  Caps is
+ * LockMask; NumLock and ScrollLock are looked up in the server's
+ * modifier map instead of assuming Mod2/Mod5 (Mod5 is usually
+ * AltGr/Level3 and ScrollLock is often Mod3 or unmapped).
+ */
+static unsigned lock_combos[8] = { 0 };
+static size_t lock_combo_count = 1;
+
+static unsigned modmask_for_keysym(KeySym sym, const XModifierKeymap *map)
+{
+    KeyCode kc = XKeysymToKeycode(dpy, sym);
+    if (!kc || !map)
+        return 0;
+    for (int mod = 0; mod < 8; mod++)
+        for (int k = 0; k < map->max_keypermod; k++)
+            if (map->modifiermap[mod * map->max_keypermod + k] == kc)
+                return 1u << mod;
+    return 0;
+}
+
+static void x11_lock_init(void)
+{
+    XModifierKeymap *map = XGetModifierMapping(dpy);
+    unsigned candidates[3] = {
+        LockMask,
+        modmask_for_keysym(XK_Num_Lock, map),
+        modmask_for_keysym(XK_Scroll_Lock, map),
+    };
+    if (map)
+        XFreeModifiermap(map);
+    else
+        candidates[1] = Mod2Mask;           /* conventional fallback */
+
+    unsigned masks[3];
+    size_t n = 0;
+    for (size_t i = 0; i < 3; i++) {
+        if (!candidates[i])
+            continue;
+        bool dup = false;
+        for (size_t j = 0; j < n; j++)
+            dup |= masks[j] == candidates[i];
+        if (!dup)
+            masks[n++] = candidates[i];
+    }
+
+    lock_combo_count = (size_t)1 << n;
+    for (size_t combo = 0; combo < lock_combo_count; combo++) {
+        unsigned m = 0;
+        for (size_t bit = 0; bit < n; bit++)
+            if (combo & ((size_t)1 << bit))
+                m |= masks[bit];
+        lock_combos[combo] = m;
     }
 }
 
-Cursor galaxy_cursor(const char *name, unsigned fallback_shape)
-{
-    if (!xcursor.lib) {
-        xcursor.lib = dlopen("libXcursor.so.1", RTLD_LAZY | RTLD_LOCAL);
-        if (xcursor.lib)
-            xcursor.load_cursor =
-                (Cursor (*)(Display *, const char *))
-                dlsym(xcursor.lib, "XcursorLibraryLoadCursor");
-    }
-    Cursor cursor = xcursor.load_cursor
-        ? xcursor.load_cursor(dpy, name)
-        : None;
-    return cursor != None
-        ? cursor
-        : XCreateFontCursor(dpy, fallback_shape);
-}
+/* ------------------------------------------------------------------ */
+/* Connection                                                          */
+/* ------------------------------------------------------------------ */
 
 static bool x11_connect(void)
 {
+    x11_session_theme_init();
+
     dpy = XOpenDisplay(nullptr);
     if (!dpy)
         return false;
-    x11_cursor_theme_init();
     nscreen = DefaultScreen(dpy);
     root = RootWindow(dpy, nscreen);
     sw = DisplayWidth(dpy, nscreen);
     sh = DisplayHeight(dpy, nscreen);
+    x11_lock_init();
+    x11_xsettings_init();
 
     /* 32-bit ARGB visual for glass surfaces when a compositor is up */
     XVisualInfo vinfo;
@@ -224,14 +581,21 @@ static bool x11_connect(void)
 
 static void x11_disconnect(void)
 {
-    if (dpy)
+    if (dpy) {
+        if (xsettings_window != None) {
+            XDestroyWindow(dpy, xsettings_window);
+            xsettings_window = None;
+        }
         XCloseDisplay(dpy);
-    dpy = nullptr;
-    if (xcursor.lib) {
-        dlclose(xcursor.lib);
-        xcursor.lib = nullptr;
-        xcursor.load_cursor = nullptr;
     }
+    dpy = nullptr;
+    cursor_cache_count = 0;          /* cursors died with the display */
+    if (xcursor.lib)
+        dlclose(xcursor.lib);
+    xcursor.lib = nullptr;
+    xcursor.load_cursor = nullptr;
+    xcursor.set_theme = nullptr;
+    xcursor.tried = false;
 }
 
 static int x11_fd(void)
@@ -264,6 +628,30 @@ static void fill_pointer(GalaxyPointerEvent *p, Window window, int x, int y,
         .window = window, .x = x, .y = y, .root_x = rx, .root_y = ry,
         .button = button, .modifiers = state,
     };
+}
+
+/* Keysym -> Unicode for the ranges that matter for text entry:
+ * Latin-1, direct-Unicode keysyms (0x01000000 | cp) and keypad digits. */
+static uint32_t keysym_to_unicode(KeySym ks)
+{
+    if (ks >= 0x20 && ks <= 0x7e)
+        return (uint32_t)ks;
+    if (ks >= 0xa0 && ks <= 0xff)
+        return (uint32_t)ks;
+    if ((ks & 0xff000000UL) == 0x01000000UL)
+        return (uint32_t)(ks & 0x00ffffffUL);
+    if (ks >= XK_KP_0 && ks <= XK_KP_9)
+        return (uint32_t)('0' + (ks - XK_KP_0));
+    switch (ks) {
+    case XK_KP_Add:      return '+';
+    case XK_KP_Subtract: return '-';
+    case XK_KP_Multiply: return '*';
+    case XK_KP_Divide:   return '/';
+    case XK_KP_Decimal:  return '.';
+    case XK_KP_Space:    return ' ';
+    case XK_KP_Equal:    return '=';
+    default:             return 0;
+    }
 }
 
 static bool x11_translate(const void *native_event, GalaxyEvent *out)
@@ -300,17 +688,24 @@ static bool x11_translate(const void *native_event, GalaxyEvent *out)
     case KeyPress:
     case KeyRelease: {
         out->type = e->type == KeyPress ? GEV_KEY_PRESS : GEV_KEY_RELEASE;
-        const XKeyEvent *k = &e->xkey;
-        char buf[8];
-        int len = XLookupString((XKeyEvent *)k, buf, sizeof buf - 1,
-                                nullptr, nullptr);
+        XKeyEvent k = e->xkey;             /* Xlib wants a mutable copy */
+        char buf[16];
+        KeySym lookup = NoSymbol;
+        int len = XLookupString(&k, buf, sizeof buf - 1, &lookup, nullptr);
+
+        uint32_t unicode = 0;
+        if (!(k.state & ControlMask)) {
+            unicode = keysym_to_unicode(lookup);
+            if (!unicode && len == 1 && (unsigned char)buf[0] >= 32 &&
+                (unsigned char)buf[0] != 127)
+                unicode = (unsigned char)buf[0];
+        }
         out->u.key = (GalaxyKeyEvent){
-            .window = k->window,
-            .keysym = (uint32_t)XLookupKeysym(
-                (XKeyEvent *)k, (k->state & ShiftMask) ? 1 : 0),
-            .unicode = (len >= 1 && (unsigned char)buf[0] >= 32 &&
-                        buf[0] != 127) ? (uint32_t)(unsigned char)buf[0] : 0,
-            .modifiers = k->state,
+            .window = k.window,
+            .keysym = (uint32_t)XLookupKeysym(&k,
+                                              (k.state & ShiftMask) ? 1 : 0),
+            .unicode = unicode,
+            .modifiers = k.state,
         };
         return true;
     }
@@ -334,6 +729,9 @@ static bool x11_translate(const void *native_event, GalaxyEvent *out)
         return true;
     case ConfigureNotify:
         out->type = GEV_WINDOW_CONFIGURE;
+        /* xany.window is the *parent* for substructure events; name
+         * the window that was actually reconfigured. */
+        out->window = e->xconfigure.window;
         out->u.configure = (GalaxyRect){ .x = e->xconfigure.x,
                                          .y = e->xconfigure.y,
                                          .width = e->xconfigure.width,
@@ -363,15 +761,14 @@ static bool x11_translate(const void *native_event, GalaxyEvent *out)
 GWindow backend_surface_create(const GalaxySurfaceDesc *desc)
 {
     XSetWindowAttributes attrs = { 0 };
-    attrs.event_mask = 0;
     if (desc->events & GEM_EXPOSE)      attrs.event_mask |= ExposureMask;
     if (desc->events & GEM_PRESS)       attrs.event_mask |= ButtonPressMask;
     if (desc->events & GEM_RELEASE)     attrs.event_mask |= ButtonReleaseMask;
-    if (desc->events & GEM_MOTION)       attrs.event_mask |= PointerMotionMask;
-    if (desc->events & GEM_LEAVE)        attrs.event_mask |= LeaveWindowMask;
-    if (desc->events & GEM_ENTER)        attrs.event_mask |= EnterWindowMask;
-    if (desc->events & GEM_KEY_PRESS)    attrs.event_mask |= KeyPressMask;
-    if (desc->events & GEM_KEY_RELEASE)  attrs.event_mask |= KeyReleaseMask;
+    if (desc->events & GEM_MOTION)      attrs.event_mask |= PointerMotionMask;
+    if (desc->events & GEM_LEAVE)       attrs.event_mask |= LeaveWindowMask;
+    if (desc->events & GEM_ENTER)       attrs.event_mask |= EnterWindowMask;
+    if (desc->events & GEM_KEY_PRESS)   attrs.event_mask |= KeyPressMask;
+    if (desc->events & GEM_KEY_RELEASE) attrs.event_mask |= KeyReleaseMask;
     attrs.background_pixmap = None;
     attrs.override_redirect = desc->unmanaged ? True : False;
 
@@ -416,21 +813,26 @@ void backend_surface_input_region(GWindow w, const GalaxyRect *rects,
     /* XShape input region: an empty set makes the surface
      * click-through (scrim / wallpaper pattern); rectangles restrict
      * input to where the surface actually has content. */
-    if (!rects || count <= 0)
+    if (!rects || count <= 0) {
         XShapeCombineRectangles(dpy, w, ShapeInput, 0, 0,
                                 nullptr, 0, ShapeSet, Unsorted);
-    else {
-        XRectangle *xr = xmalloc((size_t)count * sizeof *xr);
-        for (int i = 0; i < count; i++) {
-            xr[i].x = (short)rects[i].x;
-            xr[i].y = (short)rects[i].y;
-            xr[i].width = (unsigned short)rects[i].width;
-            xr[i].height = (unsigned short)rects[i].height;
-        }
-        XShapeCombineRectangles(dpy, w, ShapeInput, 0, 0, xr, count,
-                                ShapeSet, Unsorted);
-        free(xr);
+        return;
     }
+
+    XRectangle stack_rects[16];
+    XRectangle *xr = (size_t)count <= sizeof stack_rects / sizeof *stack_rects
+        ? stack_rects
+        : xmalloc((size_t)count * sizeof *xr);
+    for (int i = 0; i < count; i++) {
+        xr[i].x = (short)rects[i].x;
+        xr[i].y = (short)rects[i].y;
+        xr[i].width = (unsigned short)rects[i].width;
+        xr[i].height = (unsigned short)rects[i].height;
+    }
+    XShapeCombineRectangles(dpy, w, ShapeInput, 0, 0, xr, count,
+                            ShapeSet, Unsorted);
+    if (xr != stack_rects)
+        free(xr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -472,38 +874,69 @@ static int x11_outputs(GalaxyOutput *out, int cap)
 /* Grabs                                                               */
 /* ------------------------------------------------------------------ */
 
-/* The lock modifiers every binding must tolerate: the WM's Super+S
- * died the moment NumLock was on before this table existed. */
-static const unsigned lock_mods[] = { 0, LockMask, Mod2Mask, Mod5Mask,
-                                       Mod2Mask | LockMask,
-                                       Mod5Mask | LockMask,
-                                       Mod2Mask | Mod5Mask,
-                                       Mod2Mask | Mod5Mask | LockMask };
+/* Grabs fail asynchronously with BadAccess when another client already
+ * holds the key/button.  Trap that for the duration of a grab so the
+ * caller gets a clean false instead of a fatal default handler. */
+static bool grab_failed;
+static int (*prev_error_handler)(Display *, XErrorEvent *);
+
+static int grab_error_handler(Display *d, XErrorEvent *ev)
+{
+    if (ev->error_code == BadAccess) {
+        grab_failed = true;
+        return 0;
+    }
+    return prev_error_handler ? prev_error_handler(d, ev) : 0;
+}
+
+static void grab_guard_begin(void)
+{
+    XSync(dpy, False);                 /* flush unrelated errors first */
+    grab_failed = false;
+    prev_error_handler = XSetErrorHandler(grab_error_handler);
+}
+
+static bool grab_guard_end(void)
+{
+    XSync(dpy, False);
+    XSetErrorHandler(prev_error_handler);
+    return !grab_failed;
+}
+
+static void ungrab_key_all_locks(KeyCode kc, unsigned mods)
+{
+    for (size_t j = 0; j < lock_combo_count; j++)
+        XUngrabKey(dpy, kc, mods | lock_combos[j], root);
+}
 
 /*
  * x11_grab_key() — grab <keysym> with <mods> on the root window for
  * every combination of Caps/Num/ScrollLock, so the binding survives
  * any lock state.  False when the keysym has no keycode on this
- * layout (an input-method keyboard, a headless test).
+ * layout (an input-method keyboard, a headless test) or another
+ * client already owns the binding.
  */
 static bool x11_grab_key(unsigned mods, uint32_t keysym)
 {
     KeyCode kc = XKeysymToKeycode(dpy, (KeySym)keysym);
     if (!kc)
         return false;
-    for (size_t j = 0; j < sizeof lock_mods / sizeof lock_mods[0]; j++)
-        XGrabKey(dpy, kc, mods | lock_mods[j], root, False,
+    grab_guard_begin();
+    for (size_t j = 0; j < lock_combo_count; j++)
+        XGrabKey(dpy, kc, mods | lock_combos[j], root, False,
                  GrabModeAsync, GrabModeAsync);
+    if (!grab_guard_end()) {
+        ungrab_key_all_locks(kc, mods);
+        return false;
+    }
     return true;
 }
 
 static void x11_ungrab_key(unsigned mods, uint32_t keysym)
 {
     KeyCode kc = XKeysymToKeycode(dpy, (KeySym)keysym);
-    if (!kc)
-        return;
-    for (size_t j = 0; j < sizeof lock_mods / sizeof lock_mods[0]; j++)
-        XUngrabKey(dpy, kc, mods | lock_mods[j], root);
+    if (kc)
+        ungrab_key_all_locks(kc, mods);
 }
 
 static bool x11_grab_keyboard(void)
@@ -543,14 +976,23 @@ static void x11_ungrab_pointer(void)
 
 /*
  * x11_grab_button() — grab <button> with <mods> so frame decoration
- * receives the optional Super gesture before the client. The root event
- * is discarded when its subwindow is application content.
+ * receives the optional Super gesture before the client.  Like key
+ * grabs it is registered under every lock combination, otherwise the
+ * gesture stops working while NumLock or CapsLock is on.  The root
+ * event is discarded when its subwindow is application content.
  */
 static bool x11_grab_button(unsigned button, unsigned mods)
 {
-    XGrabButton(dpy, button, mods, root, True,
-                ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
-                GrabModeAsync, GrabModeAsync, None, None);
+    grab_guard_begin();
+    for (size_t j = 0; j < lock_combo_count; j++)
+        XGrabButton(dpy, button, mods | lock_combos[j], root, True,
+                    ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                    GrabModeAsync, GrabModeAsync, None, None);
+    if (!grab_guard_end()) {
+        for (size_t j = 0; j < lock_combo_count; j++)
+            XUngrabButton(dpy, button, mods | lock_combos[j], root);
+        return false;
+    }
     return true;
 }
 
@@ -593,31 +1035,34 @@ typedef struct {
     Window window;                 /* screen saver window */
     int state;                     /* ScreenSaverOff/On/Disabled */
     int kind;                      /* Blanked/Internal/External */
-    unsigned long til_or_since;   /* ms */
+    unsigned long til_or_since;    /* ms */
     unsigned long idle;            /* ms — the idle counter we want */
     unsigned long eventMask;
 } XssInfo;
 
 static struct {
     void *lib;
+    bool tried;
     Bool (*query_info)(Display *, Drawable, XssInfo *);
 } xss;
 
 static unsigned x11_idle_seconds(void)
 {
-    if (!xss.query_info) {          /* resolve once, tolerate absence */
+    if (!xss.tried) {               /* resolve once, tolerate absence */
+        xss.tried = true;
         xss.lib = dlopen("libXss.so.1", RTLD_LAZY | RTLD_LOCAL);
-        if (!xss.lib)
-            return 0;
-        xss.query_info = (Bool (*)(Display *, Drawable, XssInfo *))
-            dlsym(xss.lib, "XScreenSaverQueryInfo");
-        if (!xss.query_info) {
-            dlclose(xss.lib);
-            xss.lib = nullptr;
-            return 0;
+        if (xss.lib) {
+            xss.query_info = (Bool (*)(Display *, Drawable, XssInfo *))
+                dlsym(xss.lib, "XScreenSaverQueryInfo");
+            if (!xss.query_info) {
+                dlclose(xss.lib);
+                xss.lib = nullptr;
+            }
         }
     }
-    XssInfo info;
+    if (!xss.query_info)
+        return 0;
+    XssInfo info = { 0 };
     if (!xss.query_info(dpy, root, &info))
         return 0;
     return (unsigned)(info.idle / 1000);
@@ -657,7 +1102,5 @@ GalaxyBackend *backend = &backend_x11;
 
 bool backend_x11_init(void)
 {
-    if (!backend_x11.connect())
-        return false;
-    return true;
+    return backend_x11.connect();
 }
