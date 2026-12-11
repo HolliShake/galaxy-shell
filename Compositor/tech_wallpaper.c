@@ -3,11 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* The art is authored at 1920x1080 but rendered at 2/3 of that (still
- * more than a 1280x800 screen shows after the cover-scale in
- * wallpaper.c): the same drawing commands rasterize ~2.2x fewer pixels
- * per frame, which the animation loop pays for on every tick. */
-#define RENDER_SCALE 0.6667
+/* Keep the 16:9 artwork authored at 1920x1080, then rasterize it at
+ * 2560x1440 (QHD) for a crisp source on 2K displays. */
+#define RENDER_SCALE (4.0 / 3.0)
 #define WIDTH 1920
 #define HEIGHT 1080
 #define SURFACE_W ((int)(WIDTH * RENDER_SCALE + 0.5))
@@ -412,10 +410,7 @@ cairo_surface_t *tech_wallpaper_render(double t)
     cairo_surface_t *surface =
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, SURFACE_W, SURFACE_H);
     cairo_t *cr = cairo_create(surface);
-    /* Draw with the authored 1920x1080 coordinates onto the smaller
-     * surface: the whole layout scales down uniformly, so the composed
-     * image (and its 16:9 cover crop) is unchanged, just rasterized at
-     * a resolution still above what the screen displays. */
+    /* Scale the authored layout uniformly to the 2560x1440 output surface. */
     cairo_scale(cr, RENDER_SCALE, RENDER_SCALE);
     cairo_set_antialias(cr, CAIRO_ANTIALIAS_GOOD);
 

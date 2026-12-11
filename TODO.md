@@ -92,7 +92,7 @@ All of `Window/`, `Compositor/`, `Panel/`, `Taskbar/` and `main.c` use Xlib type
 - [x] Keep these modules backend-neutral: `Panel/`, `Applets/`, `Launcher/`, `Settings/`, `Components/`, `OSD/`, `Common/`
 - [x] Document the interface in `Docs/BACKEND.md`
 
-## 3. Multi-monitor support (P1)
+## 3. Multiple screens / multi-monitor support (P1)
 
 Currently single monitor with a fixed screen size at startup.
 
@@ -177,6 +177,8 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Theme/cursor integration: bundled Gruvbox cursor and GTK dark themes
 - [x] Force GTK theme discovery with `GTK_THEME_PATH` in the session, D-Bus/systemd activation, and GalaxyShell-launched children
 - [x] Activate GTK4/libadwaita theme files in the current user's `gtk-4.0`
+- [ ] Custom wallpaper support: select a user image and choose how it fits the screen
+- [ ] Provide a GalaxyShell-matched default KDE/Qt theme alongside the bundled GTK theme
 - [ ] File search row and recent files
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
 - [ ] Settings GUI: scrolling for very small screens
@@ -233,5 +235,6 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 7. Compositor damage tracking (section 7)
 8. Native applets and IPC (sections 6, 9)
 9. Wayland backend (section 10)
+10. Custom wallpaper selection and KDE/Qt theme integration (section 8)
 
 Sections 0, 1, 4 and 5 are mostly backend-independent, so they carry over unchanged to a Wayland backend later.
