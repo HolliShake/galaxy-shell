@@ -543,6 +543,7 @@ void compositor_warp_start(Window frame, int mode,
                            int fx, int fy, int fw, int fh,   /* window rect */
                            int tx, int ty);                   /* funnel point */
 bool compositor_warp_active(Window frame);
+int  compositor_warp_mode(Window frame);  /* WARP_* in flight, or -1 */
 void compositor_warp_cancel(Window frame);
 
 /* Wallpaper (Compositor/wallpaper.c)                                    */

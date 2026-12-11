@@ -2632,9 +2632,23 @@ bool compositor_warp_active(Window frame)
 }
 
 /*
+ * compositor_warp_mode() — which direction <frame>'s genie runs
+ * (WARP_MINIMIZE / WARP_RESTORE), or -1 when it has none.  Lets the
+ * WM tell a still-funneling minimize from a finishing restore.
+ */
+int compositor_warp_mode(Window frame)
+{
+    Warp *w = warp_find(frame);
+    return w ? w->mode : -1;
+}
+
+/*
  * compositor_warp_cancel() — drop <frame>'s animation silently (used
  * when the window unmanages or switches workspaces: nobody is left to
- * receive the completion).
+ * receive the completion).  The strips the genie painted last frame
+ * and the window's own rectangle are marked damaged so the next paint
+ * clears them — without it, a warp canceled in flight (e.g. the user
+ * undoing a minimize mid-genie) leaves frozen strips on screen.
  */
 void compositor_warp_cancel(Window frame)
 {
@@ -2642,6 +2656,14 @@ void compositor_warp_cancel(Window frame)
     while (*pp) {
         if ((*pp)->frame == frame) {
             Warp *dead = *pp;
+            /* damage what this genie was painting before it goes */
+            if (dead->px0 < dead->px1)
+                damage_add(dead->px0, dead->py0,
+                           dead->px1 - dead->px0,
+                           dead->py1 - dead->py0);
+            else
+                damage_add(dead->fx - 4, dead->fy - 4,
+                           dead->fw + 8, dead->fh + 8);
             *pp = dead->next;
             free(dead);
             return;
