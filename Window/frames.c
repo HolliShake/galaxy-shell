@@ -267,11 +267,14 @@ void frame_create(Client *c, XWindowAttributes *wa)
         py = panel_height() + 28 + (cascade % 8) * 30;
         cascade++;
     }
-    /* Keep windows on screen and below the panel. */
+    /* Keep windows on screen and below the panel.  Overlapping the dock
+     * is allowed — the bar renders above any window (wm_restack_panel
+     * + the compositor's chrome-last paint order), so a window may
+     * extend under it the way it extends under the top panel. */
     if (px + c->w > sw - 4) px = (c->w < sw - 8) ? 4 : 4;
     if (px < 4) px = 4;
     if (py < panel_height() + 4) py = panel_height() + 4;
-    if (py + c->h > sh - taskbar_workarea_height() - 4)
+    if (py + c->h > sh - 4)
         py = panel_height() + 4;
     c->x = px;
     c->y = py;
@@ -940,6 +943,13 @@ void frame_pointer_motion(XMotionEvent *m)
     if (drag.mode == DRAG_MOVE) {
         c->x = drag.ox + dx;
         c->y = drag.oy + dy;
+        /* macOS-style rule: a window's top never crosses the top panel
+         * (the bar is chrome, always above — see wm_restack_panel).  The
+         * bottom may still extend under the dock: geometry only stops at
+         * the panel, so a dragged window can slide beneath the bar's
+         * strip exactly as far as the panel's own height allows. */
+        if (c->y < panel_height())
+            c->y = panel_height();
         XMoveWindow(dpy, c->frame, c->x, c->y);
         compositor_track_configure(c->frame, c->x, c->y, c->w, c->h);
         return;
@@ -956,6 +966,15 @@ void frame_pointer_motion(XMotionEvent *m)
         nx = drag.ox + drag.ow - nw;       /* keep the opposite edge fixed */
     if (drag.edge & EDGE_T)
         ny = drag.oy + drag.oh - nh;
+    /* the panel rule on a top-edge resize: the top edge never rises past
+     * the panel's bottom; the frame stops growing there and the bottom
+     * stays where it was (macOS top-bar behavior) */
+    if ((drag.edge & EDGE_T) && ny < panel_height()) {
+        ny = panel_height();
+        nh = drag.oy + drag.oh - ny;
+        if (nh < 1)
+            nh = 1;
+    }
     frame_set_geometry(c, nx, ny, nw, nh);
     frame_draw(c);
     compositor_track_configure(c->frame, c->x, c->y, c->w, c->h);

@@ -2894,6 +2894,31 @@ static bool top_is_panel(Top *t)
 }
 
 /*
+ * top_is_chrome() — is this tracked toplevel shell chrome rather than a
+ * client window?  The chrome set: the top panel, the XEmbed tray host,
+ * the floating dock and its preview, the menus / popovers / bubbles we
+ * spawn at a bar's edge, and the launcher and Settings overlays.
+ *
+ * Chrome ordering rule (the compositor side of it): a client window is
+ * free to overlap the bars — geometry is never clamped away from them —
+ * but the bars always render above any window.  The WM keeps the X
+ * stack that way for input too (wm_restack_panel()); paint order here
+ * is the backstop, re-asserting the same rule visually even if some
+ * stacking race on the X side slipped a frame through.
+ */
+static bool top_is_chrome(Top *t)
+{
+    return top_is_panel(t) ||
+           t->w == tray_window() ||
+           t->w == taskbar_window() ||
+           t->w == taskbar_preview_window() ||
+           t->w == launcher_window() ||
+           sni_menu_is_window(t->w) || session_menu_is_window(t->w) ||
+           popover_is_window(t->w) || displays_dialog_is_window(t->w) ||
+           osd_is_window(t->w) || settings_is_window(t->w);
+}
+
+/*
  * want_shadow() — should this window cast a soft shadow?
  * No shadow resource or nearly transparent windows: no. Full-screen
  * covers (launcher, fully maximized clients) and windows mid-genie-warp
@@ -3666,8 +3691,19 @@ static void gl_compositor_paint(double t)
             ghost_pp = &ghost->next;
         }
     }
-    for (unsigned i = 0; i < n; i++)
-        gl_draw_top(top_get(children[i]));
+    /* Chrome ordering rule: client windows first, then the shell's own
+     * surfaces (panel, tray host, dock, menus, popovers, bubbles) on
+     * top — even when a window overlaps the bars, the bars win. */
+    for (unsigned i = 0; i < n; i++) {
+        Top *tp = top_get(children[i]);
+        if (!top_is_chrome(tp))
+            gl_draw_top(tp);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        Top *tp = top_get(children[i]);
+        if (top_is_chrome(tp))
+            gl_draw_top(tp);
+    }
 
     gl_debug_check("frame");
     glXSwapBuffers(dpy, gl_window);
@@ -3822,10 +3858,27 @@ void compositor_paint(double t)
     wallpaper_paint(root_pic);               /* static galaxy backdrop   */
     unsigned long long T2 = dbg_us();
 
-    for (unsigned i = 0; i < n; i++) {      /* bottom → top */
-        ghost_paint(i);                     /* what closed at this slot */
+    /* Chrome ordering rule: client windows first (bottom-to-top among
+     * themselves), then the shell's own surfaces — panel, tray host,
+     * dock, menus, popovers, bubbles — on top, whatever the X stack
+     * says.  A window may overlap the bars; the bars still win.
+     * ghost_paint(i) fires exactly once per tree index across the two
+     * passes (the first pass consumes window slots, the second chrome
+     * slots), so closing snapshots never double-draw. */
+    for (unsigned i = 0; i < n; i++) {      /* bottom → top: the windows */
         Top *tp = top_get(children[i]);
+        if (top_is_chrome(tp))
+            continue;
+        ghost_paint(i);                     /* what closed at this slot */
         tp->seen = false;                   /* was set by the pass above */
+        draw_top(tp);
+    }
+    for (unsigned i = 0; i < n; i++) {      /* then the chrome, on top  */
+        Top *tp = top_get(children[i]);
+        if (!top_is_chrome(tp))
+            continue;
+        ghost_paint(i);                     /* its closing ghosts too   */
+        tp->seen = false;
         draw_top(tp);
     }
     ghost_paint(n);                         /* ... or on top of everything */

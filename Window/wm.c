@@ -682,9 +682,60 @@ void wm_unmanage(Client *c, bool destroyed)
  * window, so it is raised right after the panel: raising the full-width
  * panel alone would leave the tray slots buried under it after the first
  * focus change.
+ *
+ * Chrome ordering rule: a client window may overlap the panel and the
+ * dock — geometry is never clamped to the bar's rectangles — but the
+ * bars are always z-above any window.  Raising a client (focus,
+ * maximize, fullscreen, an application's own ConfigureRequest) must
+ * not put it between the shell surfaces and the rest of the stack.
+ * The XEmbed tray host (Applets/tray.c) shares the bar's strip but is
+ * its own window, so it is raised right after the panel: raising the
+ * full-width panel alone would leave the tray slots buried under it
+ * after the first focus change.
+ *
+ * The guard is idempotent: when the chrome already sits above every
+ * other root child (the common case — the restack callers fire on
+ * every focus change) no X request is issued at all.  XRaiseWindow
+ * on the panel alone would also raise it above the menus and popovers
+ * spawned at its edge, so the raise (when needed) re-asserts the full
+ * chrome order: panel, tray host, dock — the menus and popovers are
+ * transient and keep their own position at the very top.
  */
+static bool chrome_above_all(Window chrome[], int n)
+{
+    /* true when none of the root's mapped children above the chrome
+     * stack's own members is a client window (i.e. chrome is on top) */
+    Window rret, pret, *children = nullptr;
+    unsigned nc = 0;
+    if (!XQueryTree(dpy, root, &rret, &pret, &children, &nc))
+        return true;                            /* unknowable: assume fine */
+    bool ok = true;
+    for (unsigned i = 0; i < nc && ok; i++) {
+        bool own = false;                        /* part of the chrome set */
+        for (int k = 0; k < n && !own; k++)
+            if (children[i] == chrome[k] || children[i] == root)
+                own = true;
+        if (own)
+            continue;                            /* chrome member: fine  */
+        if (wm_find_frame(children[i]) || wm_find_client(children[i]))
+            ok = false;                          /* a client above chrome */
+    }
+    XFree(children);
+    return ok;
+}
+
 void wm_restack_panel(void)
 {
+    if (!g_panel_win && taskbar_window() == None)
+        return;
+    Window chrome[2];
+    int n = 0;
+    if (g_panel_win)
+        chrome[n++] = g_panel_win;
+    if (taskbar_window() != None)
+        chrome[n++] = taskbar_window();
+    if (chrome_above_all(chrome, n))
+        return;                                  /* already on top: no-op */
     if (g_panel_win)
         XRaiseWindow(dpy, g_panel_win);
     tray_restack();
@@ -1071,6 +1122,13 @@ void wm_set_maximized(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;
         c->save_w = c->w; c->save_h = c->h;
         c->maximized = true;
+        /* The frame fills the screen below the panel.  It may extend
+         * under the dock: the taskbar is z-above every window (see
+         * wm_restack_panel and the compositor's chrome-last paint
+         * order), so overlap is a visual layering question, not a
+         * geometry one.  Only a dock that reserves work area (the
+         * [taskbar] reserve_area config, on by default) keeps windows
+         * clear of the strip. */
         frame_set_geometry(c, 0, panel_height(), sw,
                            sh - panel_height() - taskbar_workarea_height());
         if (c->ws == ws_current && !c->hidden)
@@ -1291,7 +1349,12 @@ void wm_snap(Client *c, int zone)
 static void nudge(int dx, int dy)
 {
     if (g_focused && g_focused->floating && !g_focused->hidden)
-        frame_set_geometry(g_focused, g_focused->x + dx, g_focused->y + dy,
+        frame_set_geometry(g_focused, g_focused->x + dx,
+                           /* the panel rule clamps the top here too —
+                            * frame_set_geometry applies it, but the y we
+                            * pass must still be the requested one so the
+                            * clamp sees the raw movement */
+                           g_focused->y + dy,
                            g_focused->w, g_focused->h);
 }
 
@@ -1449,6 +1512,9 @@ void wm_dispatch(XEvent *e)
             xtrap_push();
             XConfigureWindow(dpy, ev->window, (unsigned)ev->value_mask, &wc);
             xtrap_pop();
+            /* the request may have raised this window above the shell
+             * chrome — the chrome ordering rule says that can't stand */
+            wm_restack_panel();
             break;
         }
         /* ours: grant size changes unless a layout owns the geometry */
@@ -1462,7 +1528,19 @@ void wm_dispatch(XEvent *e)
              * their size, but an X/Y request belongs to the frame, not to
              * the child client and must never shift content inside it. */
             frame_set_geometry(c, c->x, c->y, nw, nh);
+            if (ev->value_mask & CWStackMode)
+                wm_restack_panel();             /* an app restack request */
         }
+        break;
+    }
+
+    case CirculateNotify: {
+        /* XRaiseWindow/XLowerWindow/XCirculate raise/lower events land
+         * here: some other client (or a toolkit acting for one) has
+         * been shuffled in the stack.  The chrome ordering rule — the
+         * panel and the dock sit above any window — is re-asserted,
+         * idempotently, whenever that happened. */
+        wm_restack_panel();
         break;
     }
 
