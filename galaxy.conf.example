@@ -103,8 +103,8 @@ displays = true      # multi-display applet (screens + resolution)
 # apply one arrangement without asking (kiosk setups).
 ask_on_connect = true
 default_action =
-# The dock keeps its strip free of tiled/maximized windows (below).
-# Set reserve_area = false for the old intellihide behaviour.
+# Set true to keep the dock's strip free of tiled/maximized windows.
+# Defaults to false, allowing windows to use the full screen height.
 reserve_area = true
 
 [audio]

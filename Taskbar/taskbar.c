@@ -396,9 +396,9 @@ int taskbar_corner_radius(void)
 
 /*
  * taskbar_workarea_height() — how much of the screen's bottom edge the
- * dock keeps for itself.  With [taskbar] reserve_area = true (the
- * default) the WM's tiling, snapping and maximize geometry leave the
- * strip free: windows never cover the dock again ("tiling window
+ * dock keeps for itself. With [taskbar] reserve_area = true, the WM's
+ * tiling, snapping and maximize geometry leave the strip free: windows
+ * never cover the dock again ("tiling window
  * covers half of it").  With reserve_area = false the dock keeps the
  * old intellihide behaviour — it reserves nothing and slides out of
  * the way on overlap.

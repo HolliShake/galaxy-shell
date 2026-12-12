@@ -1127,7 +1127,7 @@ void wm_set_maximized(Client *c, bool on)
          * wm_restack_panel and the compositor's chrome-last paint
          * order), so overlap is a visual layering question, not a
          * geometry one.  Only a dock that reserves work area (the
-         * [taskbar] reserve_area config, on by default) keeps windows
+         * opt-in [taskbar] reserve_area config) keeps windows
          * clear of the strip. */
         frame_set_geometry(c, 0, panel_height(), sw,
                            sh - panel_height() - taskbar_workarea_height());
