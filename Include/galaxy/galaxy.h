@@ -487,6 +487,7 @@ Window taskbar_window(void);    /* dock window (None before init)         */
 Window taskbar_preview_window(void); /* hover preview strip, if created   */
 int   taskbar_height(void);     /* automatic dock extent from icon + padding */
 int   taskbar_corner_radius(void);
+bool  taskbar_animating(void);  /* dock slide/magnify still in flight   */
 int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
@@ -624,10 +625,42 @@ void popover_hide(void);
 bool popover_is_open(void);
 bool popover_is_window(GWindow w);             /* event routing              */
 void popover_button(const GalaxyPointerEvent *b); /* clicks + wheel inside  */
+void popover_motion(const GalaxyPointerEvent *m); /* hover glow, strip-local  */
+void popover_leave(void);                     /* pointer left the strip      */
 void popover_paint(void);                    /* repaint the strip          */
 void popover_tick(void);                     /* slide animation driver     */
 void popover_panel_changed(void);            /* relayout while open        */
 void popover_shutdown(void);
+
+
+/* ------------------------------------------------------------------ */
+/* Multiple displays (Common/display.c) — TODO.md section 3            */
+/* ------------------------------------------------------------------ */
+/* RandR outputs are enumerated through the backend vtable; the hotplug
+ * watch (displays_enumerate) runs on every RandR notify the compositor
+ * sees.  A NEW output raises the ask dialog (displays_ask): Mirror /
+ * Extend / Primary only, GNOME-style, applied asynchronously through
+ * xrandr via the syspoll runner — never a blocking system().  After
+ * the server acknowledges the change the whole shell re-derives its
+ * geometry (work area, tiling, panel, dock, wallpaper, EWMH). */
+void displays_enumerate(void);
+int  displays_count(void);
+const GalaxyOutput *displays_output(int i);
+void displays_ask(const GalaxyOutput *extra);
+void displays_apply_choice(int choice);   /* 1 mirror 2 extend 3 primary */
+void displays_dialog_open(void);
+void displays_dialog_close(void);
+bool displays_dialog_is_open(void);
+bool displays_dialog_is_window(GWindow w);
+void displays_dialog_paint(void);
+void displays_dialog_button(const GalaxyPointerEvent *ev);
+void displays_dialog_motion(const GalaxyPointerEvent *ev);
+void displays_dialog_key(const GalaxyKeyEvent *e);
+void displays_shutdown(void);
+/* The panel applet (registered in Applets/applets.c). */
+int  applet_displays_width(void);
+int  applet_displays_draw(Window w, int x);
+void applet_displays_click(void);
 
 /* Panel/session_menu.c — session actions dropdown. */
 void session_menu_toggle(int anchor_x, int anchor_w);

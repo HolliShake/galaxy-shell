@@ -73,6 +73,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             popover_button(&g->u.pointer);
             return true;
         }
+        if (displays_dialog_is_window(g->window)) {  /* display ask dialog */
+            displays_dialog_button(&g->u.pointer);
+            return true;
+        }
         if (g->window == taskbar_window() ||
                 g->window == taskbar_preview_window()) {
             taskbar_click(&x->xbutton);
@@ -104,6 +108,14 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             panel_motion(&g->u.pointer);         /* hover glow retarget */
             return true;
         }
+        if (popover_is_window(g->window)) {      /* the overflow strip */
+            popover_motion(&g->u.pointer);
+            return true;
+        }
+        if (displays_dialog_is_window(g->window)) {
+            displays_dialog_motion(&g->u.pointer);
+            return true;
+        }
         if (sni_menu_is_window(g->window)) {       /* tray menu hover */
             sni_menu_motion(&g->u.pointer);
             return true;
@@ -120,6 +132,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             panel_leave();                       /* fade the hover glow out */
             return true;
         }
+        if (popover_is_window(g->window)) {
+            popover_leave();
+            return true;
+        }
         if (g->window == taskbar_window() ||
                 g->window == taskbar_preview_window()) {
             taskbar_leave();
@@ -134,6 +150,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             return true;                         /* the launcher consumed it */
         if (settings_is_open() && settings_key(&g->u.key))
             return true;                         /* the settings GUI ate it */
+        if (displays_dialog_is_open()) {
+            displays_dialog_key(&g->u.key);
+            return true;
+        }
         return false;
 
     case GEV_EXPOSE:
@@ -154,6 +174,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
         }
         if (popover_is_window(g->window)) {
             popover_paint();                    /* redraw the strip */
+            return true;
+        }
+        if (displays_dialog_is_window(g->window)) {
+            displays_dialog_paint();
             return true;
         }
         if (g->window == taskbar_window()) {
@@ -336,6 +360,7 @@ static void shutdown_shell(void)
      * now) must be gone first.  It is what silences the last block of
      * LeakSanitizer reports at exit. */
     dbus_shutdown();
+    displays_shutdown();
     session_menu_shutdown();
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
@@ -397,6 +422,7 @@ int main(void)
     osd_init();                      /* bubbles, created later  */
     notifications_init();            /* session-bus notification endpoint */
     ipc_init();                      /* org.galaxyshell.Control + galaxyctl */
+    displays_enumerate();             /* RandR outputs + hotplug watch */
 
     osd_message("Welcome to " GALAXY_NAME,
                 "Super+Space launcher · Super+T tiling · Super+Q close");
@@ -480,6 +506,7 @@ int main(void)
         /* Once per second: refresh the clock/date on the panel. */
         if (now >= next_second) {
             tray_tick();                 /* also collects applet exits */
+            displays_enumerate();        /* RandR hotplug watch        */
             panel_update();
             next_second = now + 1000;
         }
@@ -494,6 +521,11 @@ int main(void)
         if (g_composite && compositor_needs_paint()) {
             unsigned long long elapsed = now_us() - last_paint_us;
             wait_us = elapsed < frame_interval ? frame_interval - elapsed : 1000ULL;
+        } else if (taskbar_animating() || popover_is_open()) {
+            /* no composite (or nothing else dirty): still wake at the
+             * frame rate so the dock slide / popover glide advance
+             * smoothly instead of stepping every 200 ms. */
+            wait_us = 16000ULL;
         }
         if (next_second > now) {
             unsigned long long clock_wait =

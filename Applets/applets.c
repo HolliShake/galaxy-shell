@@ -41,6 +41,8 @@ const PanelApplet g_panel_applets[] = {
       applet_audio_click,     applet_audio_wheel  },
     { "battery",   SEG_RIGHT,  false, applet_battery_width,   applet_battery_draw,
       applet_battery_click,   nullptr             },
+    { "displays",  SEG_RIGHT,  false, applet_displays_width,  applet_displays_draw,
+      applet_displays_click,  nullptr             },
     { "tray",      SEG_RIGHT,  true,  applet_tray_width,      applet_tray_draw,
       nullptr,                nullptr             },
     { "fps",       SEG_RIGHT,  false, applet_fps_width,       applet_fps_draw,

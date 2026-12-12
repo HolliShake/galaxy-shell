@@ -849,8 +849,23 @@ static int x11_outputs(GalaxyOutput *out, int cap)
 {
     int n = 0;
     XRRMonitorInfo *monitors = XRRGetMonitors(dpy, root, True, &n);
-    if (!monitors)
-        return 0;
+    if (!monitors || n <= 0) {
+        /* No RandR monitor records (plain Xvfb, or a driver that does
+         * not define monitor geometry): the screen itself is the one
+         * output, so the display applet and the multiple-display
+         * feature still work instead of reporting nothing. */
+        if (out && cap > 0) {
+            snprintf(out[0].name, sizeof out[0].name, "SCREEN-0");
+            out[0].x = 0;
+            out[0].y = 0;
+            out[0].width = sw;
+            out[0].height = sh;
+            out[0].primary = true;
+        }
+        if (monitors)
+            XRRFreeMonitors(monitors);
+        return 1;
+    }
     if (out && cap > 0) {
         int fill = n < cap ? n : cap;
         for (int i = 0; i < fill; i++) {

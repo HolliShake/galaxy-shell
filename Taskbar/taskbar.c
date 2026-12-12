@@ -394,9 +394,22 @@ int taskbar_corner_radius(void)
     return TB_CORNER_RADIUS;
 }
 
+/*
+ * taskbar_workarea_height() — how much of the screen's bottom edge the
+ * dock keeps for itself.  With [taskbar] reserve_area = true (the
+ * default) the WM's tiling, snapping and maximize geometry leave the
+ * strip free: windows never cover the dock again ("tiling window
+ * covers half of it").  With reserve_area = false the dock keeps the
+ * old intellihide behaviour — it reserves nothing and slides out of
+ * the way on overlap.
+ */
 int taskbar_workarea_height(void)
 {
-    return 0;
+    if (!tb_win)
+        return 0;
+    if (!cfg_bool("taskbar.reserve_area", DEFAULT_CONFIG_TASKBAR_RESERVE_AREA))
+        return 0;                       /* intellihide: no area reserved */
+    return taskbar_height() + 4;        /* the strip plus a small gap   */
 }
 
 /*
@@ -405,6 +418,26 @@ int taskbar_workarea_height(void)
 Window taskbar_window(void)
 {
     return tb_win;
+}
+
+/*
+ * taskbar_animating() — true while the dock's slide spring (or any
+ * icon-magnify spring) is still in flight.  The main loop consults
+ * this to keep repainting at the display frame rate during the
+ * slide; without it the loop could stall in select() up to 200 ms
+ * whenever the XMoveWindow's ConfigureNotify round trip had not
+ * landed yet — the dock visibly stuttered mid-glide.
+ */
+bool taskbar_animating(void)
+{
+    if (!tb_win)
+        return false;
+    if (fabs(tb_slide) > 0.5 || fabs(tb_slide_vel) > 0.5)
+        return true;
+    for (int i = 0; i < s_btn_n; i++)
+        if (fabs(s_btn[i].scale - s_btn[i].target_scale) > 0.003)
+            return true;
+    return false;
 }
 
 Window taskbar_preview_window(void)
@@ -1367,7 +1400,11 @@ void taskbar_tick(void)
     unsigned mask;
     bool pointer = XQueryPointer(dpy, root, &root_return, &child_return,
                                  &px, &py, &wx, &wy, &mask);
-    bool reveal_edge = pointer && py >= sh - 3;
+    /* Bottom-edge reveal: only within the dock's own width — a
+     * pointer touching the bottom edge anywhere else on the screen
+     * must not summon the dock (it used to trigger screen-wide). */
+    bool reveal_edge = pointer && py >= sh - 3 &&
+        px >= tb_x && px < tb_x + tb_w;
     bool pointer_on_dock = pointer &&
         px >= tb_x && px < tb_x + tb_w &&
         py >= tb_home_y && py < tb_home_y + tb_h;

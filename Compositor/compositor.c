@@ -729,8 +729,8 @@ static bool top_is_panel(Top *t);
 static int top_shadow_margin(Top *t)
 {
     if (top_is_panel(t))
-        return 6;                     /* panel: minimal Material shadow */
-    return 14;
+        return 4;                     /* panel: shadow-xs               */
+    return 6;                          /* windows/dock: shadow-sm        */
 }
 
 static bool top_shadow_create(Top *t, int w, int h)
@@ -744,6 +744,14 @@ static bool top_shadow_create(Top *t, int w, int h)
         : frame_client_corner_radius(framed_client);
     if (panel)
         radius = 0;        /* the panel bar is square, never rounded */
+    /* Shell-owned rounded surfaces (menus, OSD, popover) are not wm
+     * clients; wm_find_frame() is NULL and the generic radius would be
+     * the *client* 16 instead of the 12px shape they actually draw.
+     * Their shadow must follow their own frame, or the gaussian hugs
+     * a tighter corner than the surface does. */
+    if (sni_menu_is_window(t->w) || session_menu_is_window(t->w) ||
+            osd_is_window(t->w) || popover_is_window(t->w))
+        radius = 12;
     if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h &&
             t->shadow_radius == radius)
         return true;
@@ -790,20 +798,35 @@ static bool top_shadow_create(Top *t, int w, int h)
         radius = max_radius;
     double cx = margin + 1.0 + w / 2.0;
     double cy = margin + 2.0 + h / 2.0;
-    double sigma = panel ? 2.0 : 4.0;
-    /* The panel reads as Material elevation 2: a tight, low-opacity
-     * falloff (sigma 2) that fades within a few pixels below the bar.
-     * Windows keep the wider, softer cast; the dock sits on the mid
-     * value it always had. */
-    double strength = panel ? 0.28 : (dock ? 0.12 : 0.08);
+    /* Tailwind shadow-xs / shadow-sm scale: a tight single gaussian
+     * with a 1px downward drop and low opacity — the minimal "card
+     * lift" look, no ambient spread at all.  One flat wide gaussian
+     * read as a smudge/torch around the whole surface; this keeps
+     * the falloff inside a few pixels.
+     *   windows/dock  shadow-sm: sigma 1.5 @ 0.07 (≈ rgb(0 0 0 / 0.05-0.07)
+     *                + 1px drop)
+     *   panel        shadow-xs: sigma 1.0 @ 0.10, no drop
+     */
+    double key_sigma = panel ? 1.0 : 1.5;
+    double key_strength = panel ? 0.10 : 0.07;
+    double amb_sigma = 0.0;                /* no ambient layer: minimal */
+    double amb_strength = 0.0;
+    double drop = panel ? 0.0 : 1.0;       /* 1px drop, like Tailwind */
+    double cy_shadow = cy + drop;
     for (int sy = 0; sy < src_h; sy++) {
         double py = ((double)sy + 0.5) * canvas_h / src_h;
         for (int sx = 0; sx < src_w; sx++) {
             double px = ((double)sx + 0.5) * canvas_w / src_w;
-            double d = rounded_rect_distance(px, py, cx, cy,
+            double d = rounded_rect_distance(px, py, cx, cy_shadow,
                                              w / 2.0, h / 2.0, radius);
             if (d > 0.0) {
-                double alpha = strength * exp(-(d * d) / (2.0 * sigma * sigma));
+                double alpha = key_strength *
+                    exp(-(d * d) / (2.0 * key_sigma * key_sigma));
+                if (amb_sigma > 0.0)
+                    alpha += amb_strength *
+                        exp(-(d * d) / (2.0 * amb_sigma * amb_sigma));
+                if (alpha > 1.0)
+                    alpha = 1.0;
                 pixels[(size_t)sy * src_w + sx] =
                     (uint32_t)(alpha * 255.0 + 0.5) << 24;
             }
@@ -1295,18 +1318,31 @@ static void gl_draw_textured_rounded(GLuint texture, int x, int y, int w, int h,
 {
     if (!texture || w <= 0 || h <= 0 || alpha <= 0.0)
         return;
-    (void)radius;
-    glUseProgram(0);
-    glBindVertexArray(0);
+    /* The textured program's fragment shader already computes the
+     * rounded-rect coverage (radius + rect_size uniforms); the old
+     * immediate-mode quad path ignored the radius, so translucent
+     * surfaces — the blur behind them included — drew as a square
+     * that visibly overflowed the window's border-radius. */
+    glUseProgram(textured_program);
+    glUniform1i(glGetUniformLocation(textured_program, "tex"), 0);
+    glUniform4f(glGetUniformLocation(textured_program, "rect"),
+                (float)x, (float)y, (float)w, (float)h);
+    glUniform4f(glGetUniformLocation(textured_program, "tex_rect"),
+                (float)tx0, (float)ty0, (float)tx1, (float)ty1);
+    glUniform2f(glGetUniformLocation(textured_program, "screen_size"),
+                (float)sw, (float)sh);
+    glUniform1f(glGetUniformLocation(textured_program, "opacity"),
+                (float)alpha);
+    glUniform1f(glGetUniformLocation(textured_program, "radius"),
+                (float)(radius > 0.0 ? radius : 0.0));
+    glUniform2f(glGetUniformLocation(textured_program, "rect_size"),
+                (float)w, (float)h);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    glColor4d(alpha, alpha, alpha, alpha);
-    glBegin(GL_QUADS);
-    glTexCoord2d(tx0, ty0); glVertex2i(x, y);
-    glTexCoord2d(tx1, ty0); glVertex2i(x + w, y);
-    glTexCoord2d(tx1, ty1); glVertex2i(x + w, y + h);
-    glTexCoord2d(tx0, ty1); glVertex2i(x, y + h);
-    glEnd();
+    glBindVertexArray(blur_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glUseProgram(0);
 }
 
 static void gl_draw_textured(GLuint texture, int x, int y, int w, int h,
@@ -1378,7 +1414,8 @@ static void gl_blur_pass(GLuint program, const BlurLevel *source,
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
-static void gl_blur_region(Top *top, int x, int y, int width, int height)
+static void gl_blur_region(Top *top, int x, int y, int width, int height,
+                           double clip_radius)
 {
     if (x < 0) {
         width += x;
@@ -1400,8 +1437,8 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height)
             top->blur_w == width && top->blur_h == height &&
             top->blur_config_generation == config_gen &&
             !damage_intersects(x, y, width, height)) {
-        gl_draw_textured(top->blur_texture, x, y, width, height, 1.0,
-                         0.0, 1.0, 1.0, 0.0);
+        gl_draw_textured_rounded(top->blur_texture, x, y, width, height,
+                                 1.0, 0.0, 1.0, 1.0, 0.0, clip_radius);
         return;
     }
     gl_blur_storage(width, height);
@@ -1448,10 +1485,11 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height)
     }
     glEnable(GL_SCISSOR_TEST);
     glScissor(x, sh - (y + height), width, height);
-    gl_draw_textured(blur_levels[0].texture, x, y, width, height, 1.0,
-                     0.0, (double)height / blur_levels[0].capacity_h,
-                     (double)width / blur_levels[0].capacity_w,
-                     0.0);
+    gl_draw_textured_rounded(blur_levels[0].texture, x, y, width, height,
+                             1.0, 0.0,
+                             (double)height / blur_levels[0].capacity_h,
+                             (double)width / blur_levels[0].capacity_w,
+                             0.0, clip_radius);
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -2095,6 +2133,13 @@ static bool top_make_ghost(Top *t)
         gl_copy_texture(t->gl_texture, t->wd, t->ht, &gpu_snapshot);
     int gpu_radius = from_gpu
         ? frame_client_corner_radius(wm_find_frame(t->w)) : 0;
+    /* Shell-owned rounded surfaces round their own corners via alpha;
+     * a closing menu/toast ghost must not be clipped with the client
+     * radius (16) either — see the draw path note above. */
+    if (from_gpu && (sni_menu_is_window(t->w) ||
+            session_menu_is_window(t->w) || osd_is_window(t->w) ||
+            popover_is_window(t->w)))
+        gpu_radius = 0;
 
     Picture source = None;
     int gx = t->x, gy = t->y, gw = t->wd, gh = t->ht;
@@ -2614,6 +2659,10 @@ bool compositor_needs_paint(void)
 {
     if (tree_dirty || damage_n > 0 || damage_full || ghosts || warps)
         return true;
+    if (taskbar_animating() || popover_is_open())
+        return true;      /* the dock slide / popover glide: keep
+                            repainting at the frame rate even while the
+                            XMoveWindow round trip is still in flight */
     for (Top *t = tops; t; t = t->next) {
         if (!t->mapped || t->no_pic)
             continue;
@@ -2870,6 +2919,8 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;
     if (osd_is_window(t->w))
         return false;
+    if (popover_is_window(t->w))
+        return false;   /* glass strip: shadow bleeds past its corners */
     if (top_is_panel(t))                 /* the panel: its own minimal  */
         return true;                     /* Material shadow (below)     */
     if (h <= panel_height() + 4 && y <= 2)   /* other top strips: flush */
@@ -3507,18 +3558,30 @@ static void gl_draw_top(Top *t)
     double alpha = t->alpha * t->opacity;
     if (blur_enabled() && t->gl_has_alpha && alpha > 0.01) {
         if (t->w == taskbar_window()) {
-            gl_blur_region(t, x, y, w, h);
+            gl_blur_region(t, x, y, w, h, taskbar_corner_radius());
         } else if (t->w == launcher_window()) {
             int lx, ly, lw, lh;
             launcher_dialog_rect(&lx, &ly, &lw, &lh);
-            gl_blur_region(t, lx - 8, ly - 8, lw + 16, lh + 16);
+            gl_blur_region(t, lx, ly, lw, lh, 16.0);
         } else if (popover_is_window(t->w) || osd_is_window(t->w)) {
-            gl_blur_region(t, x - 8, y - 8, w + 16, h + 16);
+            gl_blur_region(t, x, y, w, h, 12.0);
         }
     }
     int radius = frame_client_corner_radius(wm_find_frame(t->w));
     if (top_is_panel(t))
         radius = 0;             /* the panel bar is never rounded */
+    /* Shell-owned surfaces — the tray/session menus, the OSD bubbles
+     * and toasts, the popover strip — draw their own rounded frames
+     * with alpha (gdraw_round_rect).  They are not wm clients, so
+     * wm_find_frame() returns NULL and the generic path would clip
+     * them with the *client* radius (16): tighter than the 12px shape
+     * they draw, it eats the outer half of their 2px border stroke
+     * in the corners — the border reads 2px on the sides and ~1px,
+     * "erased", at the arcs.  Their own alpha already rounds the
+     * corners; skip the double clipping entirely. */
+    if (sni_menu_is_window(t->w) || session_menu_is_window(t->w) ||
+            osd_is_window(t->w) || popover_is_window(t->w))
+        radius = 0;
     GLuint texture = t->move_gl_texture
         ? t->move_gl_texture : t->gl_texture;
     gl_draw_textured_rounded(texture, x, y, pop_w, pop_h,

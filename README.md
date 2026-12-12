@@ -28,8 +28,12 @@ dialog.
   frame-rate-independent motion, optional GPU blur and a software fallback
   for testing or systems where composition is disabled.
 
-**Platform note:** GalaxyShell currently targets X11, not Wayland, and
-supports one monitor. Its normal composited mode requires a direct hardware
+**Platform note:** GalaxyShell currently targets X11, not Wayland.
+Multiple displays are supported through RandR: a panel applet shows
+the connected outputs, and when a new monitor appears the shell asks
+what to do with it (Mirror / Extend / Primary only, GNOME-style) and
+applies the layout through xrandr — see [displays] in
+galaxy.conf.example. Its normal composited mode requires a direct hardware
 GLX driver with texture-from-pixmap, swap-control and XDamage support; see
 [Known limitations](#known-limitations) before installing.
 

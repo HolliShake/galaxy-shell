@@ -160,7 +160,11 @@ void panel_region_add(int x, int wd, int action)
     s_regions[idx].w = wd + 6;
     s_regions[idx].h = H;
 
-    if (applet >= 0 && applet < MAX_APPLETS) {
+    if (applet >= 0 && applet < MAX_APPLETS && g_region_window == g_panel_win) {
+        /* Only the bar's paints feed the hover rectangles: a paint on
+         * the popover window registers popover-local x positions, and
+         * those must never leak into the bar's hover glow (the glow
+         * would draw at the popover's x — a visibly misaligned chip). */
         if (s_rect_x0[applet] >= s_rect_x1[applet] ||
                 x - 2 < s_rect_x0[applet])
             s_rect_x0[applet] = x - 2;

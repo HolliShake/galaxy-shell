@@ -688,6 +688,10 @@ void wm_restack_panel(void)
     if (g_panel_win)
         XRaiseWindow(dpy, g_panel_win);
     tray_restack();
+    /* the dock stays above client frames too: a tiled or maximized
+     * window raised over it (bug [4]) must not bury the strip again */
+    if (taskbar_window() != None)
+        XRaiseWindow(dpy, taskbar_window());
 }
 
 /*

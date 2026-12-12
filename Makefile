@@ -44,6 +44,7 @@ GALAXY_SRC  := main.c \
              Common/syspoll.c \
              Common/notifications.c \
              Common/ipc.c \
+             Common/display.c \
              Backend/backend_x11.c \
              Icons/internal/vector.icon.c \
              Icons/internal/grid.icon.c \

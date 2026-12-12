@@ -93,6 +93,19 @@ time_format = %H:%M
 sysmon = true        # CPU / RAM readout
 audio = true         # volume applet
 battery = true       # battery applet
+displays = true      # multi-display applet (screens + resolution)
+
+[displays]
+# Multiple display support (RandR). When a NEW output appears the
+# shell asks what to do with it — Mirror, Extend or Primary only —
+# and applies the choice through xrandr. Set ask_on_connect = false
+# to stay quiet, or default_action = extend / mirror / primary to
+# apply one arrangement without asking (kiosk setups).
+ask_on_connect = true
+default_action =
+# The dock keeps its strip free of tiled/maximized windows (below).
+# Set reserve_area = false for the old intellihide behaviour.
+reserve_area = true
 
 [audio]
 # Volume step in percent for the audio applet's wheel, 1..20.

@@ -542,17 +542,17 @@ void frame_draw(Client *c)
                 center_y[i] = CONTROL_CLOSE_X + i * 22;
             }
         }
-        galaxy_cairo_fill_rounded(canvas.context, rc8(255, 95, 86, 255),
+        galaxy_cairo_fill_rounded(canvas.context, rc8(0xfb, 0x49, 0x34, 255),
                                   center_x[0] - CONTROL_RADIUS,
                                   center_y[0] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
-        galaxy_cairo_fill_rounded(canvas.context, rc8(255, 189, 46, 255),
+        galaxy_cairo_fill_rounded(canvas.context, rc8(0xfa, 0xbd, 0x2f, 255),
                                   center_x[1] - CONTROL_RADIUS,
                                   center_y[1] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
                                   CONTROL_RADIUS);
-        galaxy_cairo_fill_rounded(canvas.context, rc8(39, 201, 63, 255),
+        galaxy_cairo_fill_rounded(canvas.context, rc8(0xb8, 0xbb, 0x26, 255),
                                   center_x[2] - CONTROL_RADIUS,
                                   center_y[2] - CONTROL_RADIUS,
                                   CONTROL_RADIUS * 2, CONTROL_RADIUS * 2,
