@@ -2040,7 +2040,16 @@ static void compositor_claim_cm_selection(void)
         XDestroyWindow(dpy, cm_selection_owner);
         cm_selection_owner = None;
         cm_selection = None;
+        return;
     }
+
+    /* Publish the owner as a root property too (the freedesktop
+     * compositing-manager convention).  GTK probes the selection owner,
+     * but Qt, Chromium/Electron, JavaFX and SDL read the root property
+     * — without it they render as if no compositor existed, which is
+     * exactly what makes their translucent windows turn opaque. */
+    XChangeProperty(dpy, root, cm_selection, XA_WINDOW, 32, PropModeReplace,
+                    (unsigned char *)&cm_selection_owner, 1);
 }
 
 static void compositor_release_cm_selection(void)
@@ -2048,8 +2057,10 @@ static void compositor_release_cm_selection(void)
     if (cm_selection_owner == None)
         return;
     if (cm_selection != None &&
-            XGetSelectionOwner(dpy, cm_selection) == cm_selection_owner)
+            XGetSelectionOwner(dpy, cm_selection) == cm_selection_owner) {
         XSetSelectionOwner(dpy, cm_selection, None, CurrentTime);
+        XDeleteProperty(dpy, root, cm_selection);
+    }
     XDestroyWindow(dpy, cm_selection_owner);
     cm_selection_owner = None;
     cm_selection = None;
@@ -3125,6 +3136,13 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;   /* glass strip: shadow bleeds past its corners */
     if (top_is_panel(t))                 /* the panel: its own minimal  */
         return true;                     /* Material shadow (below)     */
+    {   /* Client-side decorated windows ship their own drop shadow in
+         * the client surface (GTK's decoration node); stamping ours on
+         * top would double it. */
+        Client *fc = wm_find_frame(t->w);
+        if (fc && fc->csd)
+            return false;
+    }
     if (h <= panel_height() + 4 && y <= 2)   /* other top strips: flush */
         return false;
     if (w >= sw - 4 && h >= sh - 4)                /* launcher / fullscreen */

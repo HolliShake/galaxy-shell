@@ -286,6 +286,13 @@ skips, damage events and per-section timings.
   zoom from a snapshot of the window's last painted pixels (see
   *Animation*), soft shadows, frosted blur, rounded antialiased corners, and
   an optional repaint-rate cap.
+- **GTK CSD transparency** — the shell speaks the GTK client-side
+  decoration contract (`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED`, plus the
+  `_NET_WM_CM_S0` root property), so gtk.css `border-radius` on GTK app
+  windows and menus (nm-applet, pasystray, ...) renders with real alpha
+  corners instead of black squares; client-decorated windows keep their own
+  title bars and shadows without doubling the shell's. See
+  [Docs/gtk-csd-alpha-corners.md](Docs/gtk-csd-alpha-corners.md).
 - **Static galaxy wallpaper**: the default Gruvbox technical line-art
   wallpaper, or a procedural nebula / plain gradient / solid color.
   The galaxy mode adds two static aurora curtains and a static starfield of up

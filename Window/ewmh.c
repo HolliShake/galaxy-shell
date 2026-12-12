@@ -45,6 +45,15 @@ Atom a_net_supporting_wm_check;
  * and scripts — see the handler in ewmh_client_message(). */
 static Atom a_galaxy_command;
 
+/* _GTK_FRAME_EXTENTS (the GTK CSD contract): a GTK client that draws its
+ * own decorations and shadow publishes this property on its toplevel
+ * window with the shadow margins, but only after checking that the WM
+ * listed the atom in _NET_SUPPORTED.  In that same situation GTK also
+ * switches the client window to a 32-bit ARGB visual — the one thing
+ * that lets a gtk.css border-radius keep its corners transparent
+ * instead of pasting the backing store's undefined pixels there. */
+Atom a_gtk_frame_extents;
+
 /* supported — the atom list published as _NET_SUPPORTED (what a pager
  * may rely on us understanding).  Sized for every atom we register. */
 static Atom supported[64];
@@ -77,6 +86,7 @@ static void set_atoms(void)
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
         "_NET_WORKAREA", "_NET_WM_ICON", "_NET_WM_WINDOW_OPACITY",
         "_NET_SUPPORTING_WM_CHECK", "_NET_WM_MOVERESIZE",
+        "_GTK_FRAME_EXTENTS",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
     };
     enum { N = sizeof names / sizeof names[0] };
@@ -127,6 +137,7 @@ static void set_atoms(void)
     a_net_wm_window_opacity = atoms[i++];
     a_net_supporting_wm_check = atoms[i++];
     a_net_wm_moveresize = atoms[i++];
+    a_gtk_frame_extents = atoms[i++];
 
     /* private control atom — deliberately NOT in _NET_SUPPORTED,
      * it is not part of the EWMH spec */
@@ -162,6 +173,10 @@ void ewmh_init(void)
     supported[n++] = a_net_workarea;
     supported[n++] = a_net_wm_icon;          /* we read taskbar icons */
     supported[n++] = a_net_wm_moveresize;
+    /* GTK looks this up before it allows RGBA client-side decorations:
+     * without it GTK menus and CSD windows render border-radius corners
+     * over an opaque 24-bit visual — the "black square corners" bug. */
+    supported[n++] = a_gtk_frame_extents;
     XChangeProperty(dpy, root, a_net_supported, XA_ATOM, 32, PropModeReplace,
                      (unsigned char *)supported, (int)n);
 
@@ -379,6 +394,43 @@ bool ewmh_mapped_fullscreen(Window w)
         XFree(data);
     }
     return full;
+}
+
+/*
+ * ewmh_gtk_frame_extents() — read a client's _GTK_FRAME_EXTENTS
+ * (left, right, top, bottom — CARDINAL[4], the extents of the client-
+ * drawn decoration).  The WM's half of the GTK CSD contract: GTK only
+ * publishes this property on a window it decorates itself, so its
+ * presence — even with all-zero extents, which a "no client shadow"
+ * theme produces — marks the window as client-decorated and it must
+ * not receive a second, WM-drawn frame on top of its own.
+ *
+ * <ext> (may be nullptr) receives the four margins.  Returns true when
+ * the property is present, i.e. the window is CSD.
+ */
+bool ewmh_gtk_frame_extents(Window w, int ext[4])
+{
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    bool csd = false;
+    if (XGetWindowProperty(dpy, w, a_gtk_frame_extents, 0, 4, False,
+                           XA_CARDINAL, &type, &fmt, &nitems, &bytes,
+                           &data) == Success && data) {
+        long *v = (long *)data;
+        if (nitems >= 4)
+            csd = true;
+        if (ext) {
+            for (int i = 0; i < 4; i++)
+                ext[i] = i < (int)nitems ? (int)v[i] : 0;
+        }
+        XFree(data);
+    } else if (ext) {
+        for (int i = 0; i < 4; i++)
+            ext[i] = 0;
+    }
+    return csd;
 }
 
 /*
