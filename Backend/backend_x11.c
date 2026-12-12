@@ -461,9 +461,16 @@ static void x11_gtk_theme_init(void)
         theme_link_file(gtk4, "gtk-4.0", "gtk-dark.css", "gtk-dark.css",
                         true);
         theme_link_file(gtk4, "gtk-4.0", "assets", "assets", true);
-        /* libadwaita reads gtk.css; our override is the source */
-        theme_link_file(gtk4, "gtk-4.0", "adwaita-gtk4-override.css",
-                        "gtk.css", false);
+        /* The login launcher copies this override; keep a link fallback for
+         * direct GalaxyShell starts where no session copy exists yet. */
+        char gtk4_css[1200];
+        struct stat css_stat;
+        bool copied_override =
+            path_fmt(gtk4_css, sizeof gtk4_css, "%s/gtk.css", gtk4) &&
+            lstat(gtk4_css, &css_stat) == 0 && S_ISREG(css_stat.st_mode);
+        if (!copied_override)
+            theme_link_file(gtk4, "gtk-4.0", "adwaita-gtk4-override.css",
+                            "gtk.css", false);
     }
 }
 

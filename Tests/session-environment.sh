@@ -60,6 +60,9 @@ chmod +x "$TMP/bin/"*
 
 IFS=: read -r expected_user _ _ _ _ expected_home expected_shell \
     <<<"$(getent passwd "$(id -u)")"
+mkdir -p "$TMP/config/gtk-4.0"
+printf 'pre-existing GTK stylesheet target\n' >"$TMP/original-gtk.css"
+ln -s "$TMP/original-gtk.css" "$TMP/config/gtk-4.0/gtk.css"
 test_path="$TMP/bin:/usr/bin:/bin"
 env -i \
     PATH="$test_path" \
@@ -118,5 +121,12 @@ for gtk_version in gtk-3.0 gtk-4.0; do
     grep -qx 'gtk-application-prefer-dark-theme=true' "$settings"
     test "$(stat -c '%a' "$settings")" = 644
 done
+
+override_source="$ROOT/Themes/gruvbox-theme-lite/gtk-4.0/adwaita-gtk4-override.css"
+override_dest="$TMP/config/gtk-4.0/gtk.css"
+cmp "$override_source" "$override_dest"
+test ! -L "$override_dest"
+test "$(stat -c '%a' "$override_dest")" = 644
+grep -qx 'pre-existing GTK stylesheet target' "$TMP/original-gtk.css"
 
 echo "session environment: OK"
