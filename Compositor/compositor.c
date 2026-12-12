@@ -437,7 +437,6 @@ typedef struct Top {
     int      x, y;          /* root-relative position                     */
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
-    bool     override_redirect;
     double   alpha, target; /* fade animation: current and goal opacity   */
     double   opacity;       /* _NET_WM_WINDOW_OPACITY, a constant factor  */
     double   pop_t0;        /* paint time the pop-in curve started        */
@@ -465,6 +464,8 @@ typedef struct Top {
     bool      gl_dirty;
     bool      unredirected;
     bool      gl_has_alpha;
+    XRectangle *shape;          /* XShape outline; nullptr = rectangular */
+    int       shape_n;
     struct Top *next;
 } Top;
 
@@ -566,6 +567,10 @@ static void top_release_buffers(Top *t)
         glDeleteTextures(1, &t->blur_texture);
     t->blur_texture = 0;
     t->blur_valid = false;
+    if (t->shape)
+        XFree(t->shape);
+    t->shape = nullptr;
+    t->shape_n = 0;
     if (t->shadow_glx_pix) {
         if (glx_release_texture) {
             /* same rule as the window pixmap above: release from OUR
@@ -749,8 +754,6 @@ static bool top_shadow_create(Top *t, int w, int h)
         radius = taskbar_corner_radius();
     else if (framed_client)
         radius = frame_client_corner_radius(framed_client);
-    else if (t->override_redirect && !t->gl_has_alpha && !top_is_chrome(t))
-        radius = 8;                 /* GTK popup CSS corners on RGB visuals */
     if (panel)
         radius = 0;        /* the panel bar is square, never rounded */
     /* Shell-owned rounded surfaces (menus, OSD, popover) are not wm
@@ -1086,17 +1089,67 @@ void compositor_release_wallpaper_texture(void)
     wallpaper_texture_source = None;
 }
 
+/*
+ * gl_fbconfig_for_depth() — texture-from-pixmap needs a config whose
+ * visual depth equals the pixmap depth.  Binding a 32-bit ARGB pixmap
+ * through a 24-bit config can drop its alpha on some drivers, which
+ * turns transparent rounded corners black.
+ */
+static GLXFBConfig gl_fbconfig_for_depth(unsigned depth)
+{
+    static GLXFBConfig cache[33];
+    if (depth > 32)
+        return nullptr;
+    if (cache[depth])
+        return cache[depth];
+
+    int count = 0;
+    GLXFBConfig *configs = glXGetFBConfigs(dpy, nscreen, &count);
+    int bind_attr = depth == 32 ? GLX_BIND_TO_TEXTURE_RGBA_EXT
+                                : GLX_BIND_TO_TEXTURE_RGB_EXT;
+    for (int i = 0; configs && i < count; i++) {
+        XVisualInfo *vi = glXGetVisualFromFBConfig(dpy, configs[i]);
+        if (!vi)
+            continue;
+        bool same_depth = (unsigned)vi->depth == depth;
+        XFree(vi);
+        int drawable = 0, bindable = 0, targets = 0;
+        glXGetFBConfigAttrib(dpy, configs[i], GLX_DRAWABLE_TYPE, &drawable);
+        glXGetFBConfigAttrib(dpy, configs[i], bind_attr, &bindable);
+        glXGetFBConfigAttrib(dpy, configs[i],
+                             GLX_BIND_TO_TEXTURE_TARGETS_EXT, &targets);
+        if (same_depth && (drawable & GLX_PIXMAP_BIT) && bindable &&
+                (targets & GLX_TEXTURE_2D_BIT_EXT)) {
+            cache[depth] = configs[i];
+            break;
+        }
+    }
+    if (configs)
+        XFree(configs);
+    return cache[depth];
+}
+
 static GLuint gl_texture_from_pixmap(Pixmap source, bool has_alpha,
                                      GLXPixmap *glx_pix,
                                      GLuint *texture)
 {
+    Window geometry_root;
+    int gx, gy;
+    unsigned gw, gh, border, depth = 0;
+    if (!XGetGeometry(dpy, source, &geometry_root, &gx, &gy, &gw, &gh,
+                      &border, &depth))
+        return 0;
+    GLXFBConfig config = gl_fbconfig_for_depth(depth);
+    if (!config)
+        config = gl_fbconfig;
+    has_alpha = has_alpha && depth == 32;
     const int attrs[] = {
         GLX_TEXTURE_TARGET_EXT, GLX_TEXTURE_2D_EXT,
         GLX_TEXTURE_FORMAT_EXT,
             has_alpha ? GLX_TEXTURE_FORMAT_RGBA_EXT : GLX_TEXTURE_FORMAT_RGB_EXT,
         None
     };
-    *glx_pix = glXCreatePixmap(dpy, gl_fbconfig, source, attrs);
+    *glx_pix = glXCreatePixmap(dpy, config, source, attrs);
     if (!*glx_pix) {
         if (!glx_pixmap_failure_warned) {
             fprintf(stderr, GALAXY_NAME
@@ -1502,6 +1555,61 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height,
     glDisable(GL_SCISSOR_TEST);
 }
 
+/*
+ * top_query_shape() — remember the XShape bounding outline of an unframed
+ * popup.  Pixels outside it are undefined (usually black) in the named
+ * pixmap and must not be drawn.
+ */
+static void top_query_shape(Top *t)
+{
+    if (t->w == None)                /* a ghost keeps its last outline */
+        return;
+    if (t->shape)
+        XFree(t->shape);
+    t->shape = nullptr;
+    t->shape_n = 0;
+    if (wm_find_frame(t->w))         /* framed clients use the radius path */
+        return;
+
+    int bounding = 0, clip = 0, bx, by, cx, cy;
+    unsigned bw, bh, cw, ch;
+    if (!XShapeQueryExtents(dpy, t->w, &bounding, &bx, &by, &bw, &bh,
+                            &clip, &cx, &cy, &cw, &ch) || !bounding)
+        return;
+    int n = 0, order = 0;
+    t->shape = XShapeGetRectangles(dpy, t->w, ShapeBounding, &n, &order);
+    t->shape_n = t->shape ? n : 0;
+}
+
+/*
+ * gl_draw_top_texture() — draw a window texture, limited to its XShape
+ * outline when it has one (scaled along with pop-in and close animations).
+ */
+static void gl_draw_top_texture(const Top *t, GLuint texture, int x, int y,
+                                int w, int h, double alpha, double radius)
+{
+    if (!t->shape || t->wd < 1 || t->ht < 1) {
+        gl_draw_textured_rounded(texture, x, y, w, h,
+                                 alpha, 0.0, 0.0, 1.0, 1.0, radius);
+        return;
+    }
+    double sx = (double)w / t->wd, sy = (double)h / t->ht;
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < t->shape_n; i++) {
+        const XRectangle *r = &t->shape[i];
+        int x0 = x + (int)lround(r->x * sx);
+        int y0 = y + (int)lround(r->y * sy);
+        int x1 = x + (int)lround((r->x + r->width) * sx);
+        int y1 = y + (int)lround((r->y + r->height) * sy);
+        if (x1 <= x0 || y1 <= y0)
+            continue;
+        glScissor(x0, sh - y1, x1 - x0, y1 - y0);
+        gl_draw_textured_rounded(texture, x, y, w, h,
+                                 alpha, 0.0, 0.0, 1.0, 1.0, radius);
+    }
+    glDisable(GL_SCISSOR_TEST);
+}
+
 static bool gl_top_texture(Top *t)
 {
     if (!t->glx_pix) {
@@ -1544,6 +1652,7 @@ static bool gl_top_texture(Top *t)
         }
         t->gl_bound = true;
         t->gl_dirty = false;
+        top_query_shape(t);
         if (t->w != None && damage_available && !t->dmg && f_damage_create)
             t->dmg = f_damage_create(dpy, t->w,
                                      GALAXY_DAMAGE_REPORT_RAW_RECTANGLES);
@@ -1565,6 +1674,7 @@ static bool gl_top_texture(Top *t)
         glx_bind_texture(dpy, t->glx_pix, GLX_FRONT_LEFT_EXT, nullptr);
         t->gl_bound = true;
         t->gl_dirty = false;
+        top_query_shape(t);
     }
     return true;
 }
@@ -1637,7 +1747,6 @@ static void pre_scan_existing(void)
             wa.class == InputOutput && wa.map_state == IsViewable) {
             Top *t = top_get(children[i]);
             t->mapped = true;
-            t->override_redirect = wa.override_redirect;
             t->alpha = 1.0;              /* no fade for pre-existing ones */
             t->x = wa.x;
             t->y = wa.y;
@@ -2090,8 +2199,9 @@ void compositor_shutdown(void)
  */
 void compositor_track_create(Window w, bool override_redirect)
 {
+    (void)override_redirect;
     if (g_composite)
-        top_get(w)->override_redirect = override_redirect;
+        top_get(w);
 }
 
 /*
@@ -2242,7 +2352,12 @@ static bool top_make_ghost(Top *t)
                          from_scene ? gx : 0, from_scene ? gy : 0, 0, 0,
                          0, 0, (unsigned)gw, (unsigned)gh);
     }
+    XRectangle *shape = t->shape; /* the ghost keeps the window's outline */
+    int shape_n = t->shape_n;
+    t->shape = nullptr;
     top_release_buffers(t);      /* out with the old, in with the copy */
+    t->shape = shape;
+    t->shape_n = shape_n;
     top_unlink(t);
     t->w = None;                 /* no longer a window of its own */
     if (from_gpu)
@@ -3588,9 +3703,8 @@ static void gl_draw_top(Top *t)
         x = t->gx + (t->wd - w) / 2;
         y = t->gy + (t->ht - h) / 2;
         double alpha = t->alpha * (t->ghost_from_gl ? t->opacity : 1.0);
-        gl_draw_textured_rounded(t->gl_texture, x, y, w, h,
-                                 alpha, 0.0, 0.0, 1.0, 1.0,
-                                 t->ghost_radius * shrink);
+        gl_draw_top_texture(t, t->gl_texture, x, y, w, h,
+                            alpha, t->ghost_radius * shrink);
         return;
     }
 
@@ -3655,10 +3769,10 @@ static void gl_draw_top(Top *t)
         }
     }
     Client *framed_client = wm_find_frame(t->w);
+    /* Only WM-framed clients have a compositor-owned radius. Unframed
+     * popups must provide their own alpha corners; RGB pixels do not
+     * contain enough information to infer a CSS border radius. */
     int radius = framed_client ? frame_client_corner_radius(framed_client) : 0;
-    if (!framed_client && t->override_redirect && !t->gl_has_alpha &&
-            !top_is_chrome(t))
-        radius = 8;                 /* GTK popup CSS corners on RGB visuals */
     if (top_is_panel(t))
         radius = 0;             /* the panel bar is never rounded */
     /* Shell-owned surfaces — the tray/session menus, the OSD bubbles
@@ -3675,9 +3789,8 @@ static void gl_draw_top(Top *t)
         radius = 0;
     GLuint texture = t->move_gl_texture
         ? t->move_gl_texture : t->gl_texture;
-    gl_draw_textured_rounded(texture, x, y, pop_w, pop_h,
-                             alpha, 0.0, 0.0, 1.0, 1.0,
-                             radius * pop);
+    gl_draw_top_texture(t, texture, x, y, pop_w, pop_h,
+                        alpha, radius * pop);
     if (alpha > 0.01)
         t->drawn_no = frame_no;
 }
