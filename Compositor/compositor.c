@@ -47,6 +47,8 @@ static FN_RedirectWindow       f_redirect_window;
 static FN_UnredirectWindow     f_unredirect_window;
 
 static Window gl_overlay = None;
+static Atom cm_selection = None;
+static Window cm_selection_owner = None;
 static GLXContext gl_context;
 static GLXFBConfig gl_fbconfig;
 static GLXWindow gl_window;
@@ -435,6 +437,7 @@ typedef struct Top {
     int      x, y;          /* root-relative position                     */
     bool     mapped;
     bool     no_pic;        /* input-only or unfetchable                  */
+    bool     override_redirect;
     double   alpha, target; /* fade animation: current and goal opacity   */
     double   opacity;       /* _NET_WM_WINDOW_OPACITY, a constant factor  */
     double   pop_t0;        /* paint time the pop-in curve started        */
@@ -719,6 +722,7 @@ static bool top_rounded_mask_create(Top *t, int w, int h, int radius)
  * shadow helpers.)
  */
 static bool top_is_panel(Top *t);
+static bool top_is_chrome(Top *t);
 
 /*
  * top_shadow_margin() — how far the shadow canvas extends past the
@@ -740,8 +744,13 @@ static bool top_shadow_create(Top *t, int w, int h)
     bool panel = top_is_panel(t);
     int margin = top_shadow_margin(t);
     Client *framed_client = wm_find_frame(t->w);
-    int radius = dock ? taskbar_corner_radius()
-        : frame_client_corner_radius(framed_client);
+    int radius = 0;
+    if (dock)
+        radius = taskbar_corner_radius();
+    else if (framed_client)
+        radius = frame_client_corner_radius(framed_client);
+    else if (t->override_redirect && !t->gl_has_alpha && !top_is_chrome(t))
+        radius = 8;                 /* GTK popup CSS corners on RGB visuals */
     if (panel)
         radius = 0;        /* the panel bar is square, never rounded */
     /* Shell-owned rounded surfaces (menus, OSD, popover) are not wm
@@ -1628,6 +1637,7 @@ static void pre_scan_existing(void)
             wa.class == InputOutput && wa.map_state == IsViewable) {
             Top *t = top_get(children[i]);
             t->mapped = true;
+            t->override_redirect = wa.override_redirect;
             t->alpha = 1.0;              /* no fade for pre-existing ones */
             t->x = wa.x;
             t->y = wa.y;
@@ -1886,6 +1896,56 @@ static void glx_init(void)
             renderer ? renderer : "unknown");
 }
 
+static void compositor_claim_cm_selection(void)
+{
+    char name[64];
+    snprintf(name, sizeof name, "_NET_WM_CM_S%d", nscreen);
+    cm_selection = XInternAtom(dpy, name, False);
+
+    Window current_owner = XGetSelectionOwner(dpy, cm_selection);
+    if (current_owner != None) {
+        fprintf(stderr, GALAXY_NAME
+                ": compositing manager selection %s already owned by "
+                "0x%lx; leaving it alone\n",
+                name, (unsigned long)current_owner);
+        cm_selection = None;
+        return;
+    }
+
+    XSetWindowAttributes attrs = {0};
+    attrs.override_redirect = True;
+    cm_selection_owner = XCreateWindow(
+        dpy, root, 0, 0, 1, 1, 0, 0, InputOnly, CopyFromParent,
+        CWOverrideRedirect, &attrs);
+    if (cm_selection_owner == None) {
+        fprintf(stderr, GALAXY_NAME
+                ": could not create compositing manager selection window\n");
+        cm_selection = None;
+        return;
+    }
+
+    XSetSelectionOwner(dpy, cm_selection, cm_selection_owner, CurrentTime);
+    if (XGetSelectionOwner(dpy, cm_selection) != cm_selection_owner) {
+        fprintf(stderr, GALAXY_NAME
+                ": could not claim compositing manager selection %s\n", name);
+        XDestroyWindow(dpy, cm_selection_owner);
+        cm_selection_owner = None;
+        cm_selection = None;
+    }
+}
+
+static void compositor_release_cm_selection(void)
+{
+    if (cm_selection_owner == None)
+        return;
+    if (cm_selection != None &&
+            XGetSelectionOwner(dpy, cm_selection) == cm_selection_owner)
+        XSetSelectionOwner(dpy, cm_selection, None, CurrentTime);
+    XDestroyWindow(dpy, cm_selection_owner);
+    cm_selection_owner = None;
+    cm_selection = None;
+}
+
 /*
  * compositor_init() — try to bring the compositor up, fall back if not.
  *
@@ -1918,6 +1978,7 @@ void compositor_init(bool force_off)
                     f_redirect_subwindows(dpy, root, COMPOSITE_REDIRECT_MANUAL);
                     glx_init();
                     g_composite = true;
+                    compositor_claim_cm_selection();
                     pre_scan_existing();
                 }
             }
@@ -1969,6 +2030,7 @@ void compositor_init(bool force_off)
  */
 void compositor_shutdown(void)
 {
+    compositor_release_cm_selection();
     if (!g_composite)
         return;
     if (gl_ready)
@@ -2028,9 +2090,8 @@ void compositor_shutdown(void)
  */
 void compositor_track_create(Window w, bool override_redirect)
 {
-    (void)override_redirect;              /* even OR windows composite */
     if (g_composite)
-        top_get(w);
+        top_get(w)->override_redirect = override_redirect;
 }
 
 /*
@@ -2131,8 +2192,9 @@ static bool top_make_ghost(Top *t)
     GLuint gpu_snapshot = 0;
     bool from_gpu = gl_ready && t->glx_pix && t->gl_texture &&
         gl_copy_texture(t->gl_texture, t->wd, t->ht, &gpu_snapshot);
-    int gpu_radius = from_gpu
-        ? frame_client_corner_radius(wm_find_frame(t->w)) : 0;
+    Client *framed_client = wm_find_frame(t->w);
+    int gpu_radius = from_gpu && framed_client
+        ? frame_client_corner_radius(framed_client) : 0;
     /* Shell-owned rounded surfaces round their own corners via alpha;
      * a closing menu/toast ghost must not be clipped with the client
      * radius (16) either — see the draw path note above. */
@@ -3592,7 +3654,11 @@ static void gl_draw_top(Top *t)
             gl_blur_region(t, x, y, w, h, 12.0);
         }
     }
-    int radius = frame_client_corner_radius(wm_find_frame(t->w));
+    Client *framed_client = wm_find_frame(t->w);
+    int radius = framed_client ? frame_client_corner_radius(framed_client) : 0;
+    if (!framed_client && t->override_redirect && !t->gl_has_alpha &&
+            !top_is_chrome(t))
+        radius = 8;                 /* GTK popup CSS corners on RGB visuals */
     if (top_is_panel(t))
         radius = 0;             /* the panel bar is never rounded */
     /* Shell-owned surfaces — the tray/session menus, the OSD bubbles

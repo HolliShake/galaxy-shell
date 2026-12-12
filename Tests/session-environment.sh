@@ -128,5 +128,7 @@ cmp "$override_source" "$override_dest"
 test ! -L "$override_dest"
 test "$(stat -c '%a' "$override_dest")" = 644
 grep -qx 'pre-existing GTK stylesheet target' "$TMP/original-gtk.css"
+test -z "$(find "$TMP/config/gtk-4.0" -maxdepth 1 -type f \
+    ! -name settings.ini ! -name gtk.css -print -quit)"
 
 echo "session environment: OK"

@@ -121,8 +121,8 @@ current user's `$XDG_CONFIG_HOME/gtk-3.0` (or `~/.config/gtk-3.0`). It also
 links the GTK4 dark stylesheet and optional assets into `$XDG_CONFIG_HOME/gtk-4.0`.
 On login, the session launcher copies the theme's libadwaita override to
 `$XDG_CONFIG_HOME/gtk-4.0/gtk.css`, replacing any existing link without
-following it. A direct GalaxyShell start uses a link as a fallback when no
-GTK4 stylesheet is already present.
+following it and without creating a backup. A direct GalaxyShell start uses
+a link as a fallback when no GTK4 stylesheet is already present.
 Initialize both bundled submodules with `git submodule update --init`.
 
 ## Run
