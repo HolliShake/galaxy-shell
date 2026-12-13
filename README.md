@@ -314,6 +314,22 @@ skips, damage events and per-section timings.
   parent's `border-radius`), so the first/last item's hover background
   stays inside the rounded corner instead of poking out of it. See
   [Docs/gtk-csd-alpha-corners.md](Docs/gtk-csd-alpha-corners.md).
+- **CSD content geometry — the app fills the frame** — a client that
+  draws its own shadow (VS Code/Electron, GTK-CSD windows) sizes its
+  window to *content + shadow margins*; the shell reads the client's
+  `_GTK_FRAME_EXTENTS` and frames the **content**: the client window is
+  placed so its content area exactly fills the frame interior, its
+  shadow margins hanging outside the interior under a
+  `ShapeBounding` clip (they never paint over — or steal clicks from —
+  the shell's title bar and borders). The frame's own
+  `SubstructureRedirectMask` routes the client's self-resize requests
+  through the WM (translated through the same inset model instead of
+  being applied raw by the server), refused requests and frame moves
+  get the ICCCM 4.1.5 synthetic `ConfigureNotify` (menus open at the
+  right position after a move), size hints are re-read when a client
+  rewrites `WM_NORMAL_HINTS`, and `_NET_FRAME_EXTENTS` is published per
+  client. The decoration policy is unchanged — the insets are a
+  geometry contract, not a decoration request.
 - **Static galaxy wallpaper**: the default Gruvbox technical line-art
   wallpaper, or a procedural nebula / plain gradient / solid color.
   The galaxy mode adds two static aurora curtains and a static starfield of up

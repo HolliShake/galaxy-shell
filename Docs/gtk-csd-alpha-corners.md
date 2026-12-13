@@ -217,9 +217,10 @@ decoration, and that is what the shell now makes non-overridable:
   traffic-light controls, borders, rounded corner clip and compositor
   shadow. The client-side markers that previously suppressed the frame
   are ignored:
-  - `_GTK_FRAME_EXTENTS` is no longer read as a decoration request at
+  - `_GTK_FRAME_EXTENTS` is no longer read as a *decoration* request at
     map time or on `PropertyNotify` (the flag, the runtime transition
-    handler and the shadow suppression are gone from the code).
+    handler and the shadow suppression are gone from the code). It IS
+    read as a *geometry* contract — see "CSD content geometry" below.
   - `_MOTIF_WM_HINTS` decorations=0 (set by every client-decorated GTK
     window at realize) was never honored and still is not.
   Override-redirect popups (GTK menus, tooltips) are never managed and
@@ -232,6 +233,40 @@ decoration, and that is what the shell now makes non-overridable:
   environment sets `GTK_CSD=1`. A headerbar app renders its bar as
   content inside the shell frame — exactly like GNOME's "traditional
   titlebars" request, but enforced by the WM instead of asked of apps.
+
+### CSD content geometry (the app fills the frame)
+
+A CSD client's window is not its content: it is *content + shadow
+margins* (`_GTK_FRAME_EXTENTS`). A WM that frames the raw window shows a
+surface-colored margin ring around the app — VS Code/Electron and
+GTK-CSD windows look inset inside the shell chrome. The shell therefore
+frames the **content**:
+
+- the frame's interior is exactly the client's visible content:
+  `(c->w - c->decw) x (c->h - c->dech)`;
+- the client window is placed at `(offx - left, offy - top)` inside the
+  frame and sized `interior + insets`, so its content fills the
+  interior edge to edge;
+- the overhanging shadow margins are clipped away with a
+  `ShapeBounding` rectangle of exactly the interior — bounding, not
+  clip, so the invisible margins neither paint over the shell chrome
+  (a child composites into the frame's redirected pixmap with Src
+  semantics) nor steal clicks from the title bar;
+- the frame selects `SubstructureRedirectMask`, so a client resizing
+  itself (VS Code, Chromium, GTK) produces a real `ConfigureRequest`
+  the WM translates through the same inset model instead of the
+  server applying it raw; refused requests get the ICCCM 4.1.6 reply;
+- every geometry change the client cannot see (frame moved by the WM,
+  request refused, window re-synced) gets the ICCCM 4.1.5 synthetic
+  `ConfigureNotify` — a toolkit's menu/popover placement stays correct
+  after the user drags the window;
+- `WM_NORMAL_HINTS` is re-read whenever a client rewrites it (terminal
+  grid hints), and all size constraints are applied in client-window
+  units, translated through the insets;
+- `_NET_FRAME_EXTENTS` is published per client (the shell's own
+  decoration insets);
+- clients that carry their own bounding shape, docks and fullscreen
+  windows skip the insets (plain framing / full coverage).
 
 ### Verification (same Xvfb + XTEST rig)
 

@@ -267,8 +267,15 @@ void frame_create(Client *c, XWindowAttributes *wa)
     frame_set_decoration(c);
     c->hovered_control = -1;
 
-    c->w = wa->width  + c->decw;              /* frame = client + decor */
-    c->h = wa->height + c->dech;
+    /* The mapped window is content + CSD shadow margins (when the
+     * client publishes _GTK_FRAME_EXTENTS); the frame wraps the
+     * CONTENT: interior = window - insets. */
+    int l = 0, r = 0, t = 0, b = 0;
+    frame_effective_extents(c, &l, &r, &t, &b);
+    c->w = wa->width  - (l + r) + c->decw;    /* frame = content + decor */
+    c->h = wa->height - (t + b) + c->dech;
+    if (c->w < 1) c->w = 1;
+    if (c->h < 1) c->h = 1;
 
     int px = wa->x, py = wa->y;
     if (!(c->hint_flags & USPosition) || (px == 0 && py == 0)) {
@@ -293,7 +300,16 @@ void frame_create(Client *c, XWindowAttributes *wa)
     attrs.override_redirect = False;          /* a normal toplevel      */
     attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
                        StructureNotifyMask | EnterWindowMask |
-                       LeaveWindowMask | PointerMotionMask;
+                       LeaveWindowMask | PointerMotionMask |
+                       SubstructureRedirectMask;
+    /* SubstructureRedirectMask on the FRAME, not just the root: the
+     * reparented client is the frame's child now, so without it the
+     * client's own ConfigureRequest / MapRequest would be applied by
+     * the server directly (VS Code / Chromium resize themselves this
+     * way) and the WM would only see the aftermath — a frame that no
+     * longer contains the client.  With it, every client geometry
+     * request reaches wm_dispatch() and is translated through the
+     * frame model (title bar + borders + CSD insets). */
     attrs.background_pixmap = None;      /* we paint every pixel ourselves */
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
@@ -386,19 +402,160 @@ void frame_iconify(Client *c)
 /* ------------------------------------------------------------------ */
 
 /*
- * frame_sync_client() — resize/move the client window to its exact
- * frame interior. Fullscreen clients cover the whole frame.
+ * frame_effective_extents() — the CSD insets this shell applies to a
+ * client: its published _GTK_FRAME_EXTENTS when it qualifies, zeros
+ * otherwise.  One helper, used by every geometry path (sync, frame
+ * sizing, ConfigureRequest translation, synthetic ConfigureNotify),
+ * so they can never disagree about where the content sits.
+ */
+void frame_effective_extents(const Client *c,
+                             int *left, int *right,
+                             int *top, int *bottom)
+{
+    if (frame_client_extents_supported(c)) {
+        *left   = c->content_left;
+        *right  = c->content_right;
+        *top    = c->content_top;
+        *bottom = c->content_bottom;
+    } else {
+        *left = *right = *top = *bottom = 0;
+    }
+}
+
+/*
+ * client_has_own_shape() — did the client install its own bounding
+ * shape?  A shaped client (some terminals, video players, games)
+ * manages its own outline; overlaying WM insets on top of that would
+ * mangle it, so those clients fall back to plain framing.  A shape
+ * we installed ourselves (shaped_by_wm) does not count.
+ */
+static bool client_has_own_shape(const Client *c)
+{
+    if (c->shaped_by_wm)
+        return false;                       /* ours, not the app's */
+    int bounding = 0, clip = 0;
+    int bx, by, cx, cy;
+    unsigned bw, bh, cw, ch;
+    if (!XShapeQueryExtents(dpy, c->win, &bounding, &bx, &by, &bw, &bh,
+                            &clip, &cx, &cy, &cw, &ch))
+        return false;                      /* no shape at all */
+    if (!bounding)
+        return false;                      /* nothing set */
+    /* "own shape" = a bounding rect smaller than the whole window */
+    XWindowAttributes wa;
+    if (!XGetWindowAttributes(dpy, c->win, &wa))
+        return false;
+    return bx != 0 || by != 0 ||
+           bw < (unsigned)wa.width || bh < (unsigned)wa.height;
+}
+
+/*
+ * frame_client_extents_supported() — may the client's _GTK_FRAME_EXTENTS
+ * insets be applied?  Only for real CSD toplevels we frame (never
+ * docks, never fullscreen — both are covered edge to edge), and only
+ * when the read property passed validation.  The decoration policy is
+ * unchanged: the insets are a GEOMETRY contract (where the content
+ * sits inside the client window), never a decoration request.
+ */
+bool frame_client_extents_supported(const Client *c)
+{
+    return c->extents_valid && !c->dock && !c->fullscreen &&
+           !client_has_own_shape(c);
+}
+
+/*
+ * frame_reset_client_shape() — undo the bounding shape the shell put
+ * on a client window (leaving its own shape, if it had one, alone).
+ */
+static void frame_reset_client_shape(Client *c)
+{
+    if (!c->shaped_by_wm)
+        return;
+    if (frame_shape_available())
+        XShapeCombineMask(dpy, c->win, ShapeBounding, 0, 0, None, ShapeSet);
+    c->shaped_by_wm = false;
+}
+
+/*
+ * frame_sync_client() — fit the client window into the frame interior.
+ *
+ * The interior is the visible CONTENT area: exactly (c->w - decw) x
+ * (c->h - dech).  A plain SSD client fills it directly.  A CSD client
+ * (valid _GTK_FRAME_EXTENTS) is placed so its content fills the
+ * interior: the window sits at (offx - left, offy - top) and is sized
+ * interior + insets, its shadow margins overhanging the frame's
+ * chrome.  Those overhang pixels are transparent by CSD design, but
+ * a child composites into the frame's redirected pixmap with Src
+ * semantics — unclipped they would erase the title bar and borders —
+ * so the window gets a Bounding shape of exactly the interior.
+ * ShapeBounding (not ShapeClip): it constrains both drawing AND
+ * input, so the invisible margins cannot steal clicks from the
+ * shell's controls either.  Fullscreen clients cover the whole frame
+ * with no insets.
  */
 void frame_sync_client(Client *c)
 {
     if (c->fullscreen) {
         XMoveResizeWindow(dpy, c->win, 0, 0, (unsigned)c->w, (unsigned)c->h);
+        frame_reset_client_shape(c);
         return;
     }
-    int width = c->w - c->decw;
+    int width = c->w - c->decw;              /* the content area */
     int height = c->h - c->dech;
-    XMoveResizeWindow(dpy, c->win, c->offx, c->offy,
-                      (unsigned)width, (unsigned)height);
+    int l, r, t, b;
+    frame_effective_extents(c, &l, &r, &t, &b);
+    if (l | r | t | b) {
+        XMoveResizeWindow(dpy, c->win,
+                          c->offx - l, c->offy - t,
+                          (unsigned)(width + l + r),
+                          (unsigned)(height + t + b));
+        if (frame_shape_available()) {
+            XRectangle content;
+            content.x = (short)l;
+            content.y = (short)t;
+            content.width = (short)width;
+            content.height = (short)height;
+            XShapeCombineRectangles(dpy, c->win, ShapeBounding,
+                                    0, 0, &content, 1, ShapeSet, Unsorted);
+            c->shaped_by_wm = true;
+        }
+    } else {
+        XMoveResizeWindow(dpy, c->win, c->offx, c->offy,
+                          (unsigned)width, (unsigned)height);
+        frame_reset_client_shape(c);
+    }
+}
+
+/*
+ * frame_send_configure() — ICCCM 4.1.5: a reparented client never sees
+ * the WM's ConfigureNotifies, so the WM must send a synthetic one
+ * after every geometry change that matters to the client — the frame
+ * moved (menus must open at the right place), a request was refused,
+ * or the window was re-synced inside the frame.  The geometry is what
+ * the client window really occupies: content + its own CSD insets.
+ */
+void frame_send_configure(Client *c)
+{
+    XConfigureEvent ev = { 0 };
+    ev.type = ConfigureNotify;
+    ev.display = dpy;
+    ev.event = ev.window = c->win;
+    if (c->fullscreen) {
+        ev.x = c->x;
+        ev.y = c->y;
+        ev.width = c->w;
+        ev.height = c->h;
+    } else {
+        int l, r, t, b;
+        frame_effective_extents(c, &l, &r, &t, &b);
+        ev.x = c->x + c->offx - l;
+        ev.y = c->y + c->offy - t;
+        ev.width = c->w - c->decw + l + r;
+        ev.height = c->h - c->dech + t + b;
+    }
+    xtrap_push();
+    XSendEvent(dpy, c->win, False, StructureNotifyMask, (XEvent *)&ev);
+    xtrap_pop();
 }
 
 /*
@@ -413,30 +570,40 @@ void frame_sync_client(Client *c)
  */
 static void frame_constrain_size(Client *c, int *width, int *height)
 {
-    /* honor ICCCM size hints */
-    int w = *width;
-    int h = *height;
-    w = (w < c->min_w + c->decw) ? c->min_w + c->decw : w;
-    h = (h < c->min_h + c->dech) ? c->min_h + c->dech : h;
-    if (c->max_w && w > c->max_w + c->decw)
-        w = c->max_w + c->decw;
-    if (c->max_h && h > c->max_h + c->dech)
-        h = c->max_h + c->dech;
-    if ((c->hint_flags & PResizeInc) && (c->inc_w > 1 || c->inc_h > 1)) {
-        /* snap the interior to base + n*increment */
+    /* ICCCM size hints are in CLIENT-WINDOW units — for a CSD client
+     * that window is content + shadow insets, so every constraint is
+     * translated through the insets before it lands on the frame.
+     * (Plain SSD clients have zero insets and get the classic math.) */
+    int l, r, t, b;
+    frame_effective_extents(c, &l, &r, &t, &b);
+    int win_w = *width  - c->decw + l + r;   /* the hinted window     */
+    int win_h = *height - c->dech + t + b;
+
+    win_w = (win_w < c->min_w) ? c->min_w : win_w;
+    win_h = (win_h < c->min_h) ? c->min_h : win_h;
+    if (c->max_w && win_w > c->max_w)
+        win_w = c->max_w;
+    if (c->max_h && win_h > c->max_h)
+        win_h = c->max_h;
+    /* Terminal-style resize increments are honored while the user
+     * resizes, never on a maximized window: snapping a maximized size
+     * to the grid leaves a gap to the work-area edge. */
+    if (!c->maximized && (c->hint_flags & PResizeInc) &&
+            (c->inc_w > 1 || c->inc_h > 1)) {
+        /* snap the client window to base + n*increment */
         if (c->inc_w > 1) {
-            int interior = w - c->decw - c->base_w;
+            int interior = win_w - c->base_w;
             if (interior < c->inc_w) interior = c->inc_w;
-            w = c->decw + c->base_w + (interior / c->inc_w) * c->inc_w;
+            win_w = c->base_w + (interior / c->inc_w) * c->inc_w;
         }
         if (c->inc_h > 1) {
-            int interior = h - c->dech - c->base_h;
+            int interior = win_h - c->base_h;
             if (interior < c->inc_h) interior = c->inc_h;
-            h = c->dech + c->base_h + (interior / c->inc_h) * c->inc_h;
+            win_h = c->base_h + (interior / c->inc_h) * c->inc_h;
         }
     }
-    *width = w;
-    *height = h;
+    *width  = win_w - (l + r) + c->decw;
+    *height = win_h - (t + b) + c->dech;
 }
 
 void frame_set_geometry(Client *c, int x, int y, int w, int h)
@@ -451,12 +618,16 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     if (c->x == x && c->y == y && c->w == w && c->h == h) {
         frame_apply_shape(c);
         frame_sync_client(c);           /* offsets may have changed live */
+        frame_send_configure(c);
+        ewmh_set_frame_extents(c);
         return;                                /* no change, no round trip */
     }
     c->x = x; c->y = y; c->w = w; c->h = h;
     XMoveResizeWindow(dpy, c->frame, x, y, (unsigned)w, (unsigned)h);
     frame_apply_shape(c);
     frame_sync_client(c);
+    frame_send_configure(c);
+    ewmh_set_frame_extents(c);
 }
 
 void frame_reconfigure_all(void)
@@ -1013,12 +1184,21 @@ void frame_cancel_drag(Client *c)
     }
     if (!drag.c || (c && drag.c != c))
         return;
+    Client *dragged = drag.c;                  /* remember across reset */
     if (drag.mode == DRAG_MOVE)
         compositor_end_move_snapshot(drag.c->frame);
     XUngrabPointer(dpy, CurrentTime);
     drag.c = nullptr;
     drag.mode = DRAG_NONE;
     drag.edge = 0;
+
+    /* ICCCM: the dragged frame moved; the client's own geometry never
+     * changed (its offset inside the frame is constant), so it got no
+     * ConfigureNotify of its own — its idea of its screen position
+     * would go stale, and menus would open at the wrong place.  Only
+     * for a client that survives (c == dragged means it is leaving). */
+    if (dragged && dragged != c && dragged->win)
+        frame_send_configure(dragged);
 
     /* Dragging a tiled client pops it out of the layout and re-tiles
      * every other window right at drag_begin() — while the drag runs,

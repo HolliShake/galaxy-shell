@@ -354,6 +354,10 @@ struct Client {
     unsigned hint_flags;
     int      offx, offy;        /* client offset inside the frame          */
     int      decw, dech;        /* frame insets: borders and title bar     */
+    int      content_left, content_right;   /* CSD insets the client   */
+    int      content_top, content_bottom;    /* draws around its content */
+    bool     extents_valid;      /* _GTK_FRAME_EXTENTS read and sane       */
+    bool     shaped_by_wm;       /* we set a Bounding shape on the client  */
     int      ws;
     bool     floating;
     bool     transient;
@@ -438,6 +442,17 @@ int  frame_shape_rectangles(int width, int height,
 void frame_draw(Client *c);
 void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
+/* ICCCM 4.1.5: tell a reparented client its real geometry with a
+ * synthetic ConfigureNotify (frame moves, refused requests, syncs). */
+void frame_send_configure(Client *c);
+/* the client's CSD insets as this shell applies them: the published
+ * _GTK_FRAME_EXTENTS when the client qualifies, zeros otherwise. */
+void frame_effective_extents(const Client *c,
+                              int *left, int *right,
+                              int *top, int *bottom);
+/* may the client's _GTK_FRAME_EXTENTS insets be applied (owned by the
+ * shell's forced-decoration policy, not by the client)? */
+bool frame_client_extents_supported(const Client *c);
 /* re-derive the frame insets for a client after a configuration change
  * (titlebar position); re-applies its geometry and chrome. */
 void frame_update_decoration(Client *c);
@@ -465,6 +480,13 @@ void ewmh_client_message(XClientMessageEvent *e);
 void ewmh_set_client_states(Client *c);
 void icccm_set_state(Client *c, int state);
 bool ewmh_is_dock(Window w);
+/* refresh a client's CSD insets from its current _GTK_FRAME_EXTENTS
+ * property (validated; invalid or missing publishes zeros) */
+void client_read_content_extents(Client *c);
+/* re-read WM_NORMAL_HINTS (min/max/base/increment) for a client */
+void client_read_size_hints(Client *c);
+/* publish _NET_FRAME_EXTENTS (the shell's own decoration insets) */
+void ewmh_set_frame_extents(Client *c);
 /* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
  * before ewmh_set_client_states() rewrites the property */
 bool ewmh_mapped_fullscreen(Window w);

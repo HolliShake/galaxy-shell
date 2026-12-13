@@ -39,6 +39,7 @@ Atom a_net_wm_icon;
 Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (per-window) */
 Atom a_net_workarea;
 Atom a_net_supporting_wm_check;
+Atom a_net_frame_extents;     /* _NET_FRAME_EXTENTS (per-client) */
 
 /* Private (non-EWMH) shell-control atom: root ClientMessages that
  * ask the shell to open its overlays.  Used by Tools/galaxy-settings
@@ -89,6 +90,7 @@ static void set_atoms(void)
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
         "_NET_WORKAREA", "_NET_WM_ICON", "_NET_WM_WINDOW_OPACITY",
         "_NET_SUPPORTING_WM_CHECK", "_NET_WM_MOVERESIZE",
+        "_NET_FRAME_EXTENTS",
         "_GTK_FRAME_EXTENTS",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
     };
@@ -140,6 +142,7 @@ static void set_atoms(void)
     a_net_wm_window_opacity = atoms[i++];
     a_net_supporting_wm_check = atoms[i++];
     a_net_wm_moveresize = atoms[i++];
+    a_net_frame_extents = atoms[i++];
     a_gtk_frame_extents = atoms[i++];
 
     /* private control atom — deliberately NOT in _NET_SUPPORTED,
@@ -170,12 +173,17 @@ void ewmh_init(void)
     supported[n++] = a_net_close_window;
     supported[n++] = a_net_wm_name;
     supported[n++] = a_net_wm_state;
+    supported[n++] = a_net_wm_state_fullscreen;
+    supported[n++] = a_net_wm_state_maximized_vert;
+    supported[n++] = a_net_wm_state_maximized_horz;
     supported[n++] = a_net_wm_desktop;
     supported[n++] = a_net_wm_window_type;
     supported[n++] = a_net_wm_allowed_actions;
     supported[n++] = a_net_workarea;
     supported[n++] = a_net_wm_icon;          /* we read taskbar icons */
     supported[n++] = a_net_wm_moveresize;
+    supported[n++] = a_net_supporting_wm_check;
+    supported[n++] = a_net_frame_extents;
     /* GTK looks this up before it allows RGBA client-side decorations:
      * without it GTK menus and CSD windows render border-radius corners
      * over an opaque 24-bit visual — the "black square corners" bug. */
@@ -324,6 +332,86 @@ static void set_client_props(Client *c)
 void ewmh_set_client_states(Client *c)
 {
     set_client_props(c);
+}
+
+/*
+ * ewmh_set_frame_extents() — publish _NET_FRAME_EXTENTS, the EWMH way
+ * of telling the client how much decoration the WM adds around its
+ * window: { left, right, top, bottom } measured from the client's own
+ * content area.  Clients that compensate for WM frames (and pagers
+ * computing menu positions) read it.  Fullscreen windows carry zeros.
+ */
+void ewmh_set_frame_extents(Client *c)
+{
+    long ext[4];
+    if (c->fullscreen || c->dock) {
+        ext[0] = ext[1] = ext[2] = ext[3] = 0;
+    } else {
+        ext[0] = c->offx;
+        ext[1] = c->decw - c->offx;
+        ext[2] = c->offy;
+        ext[3] = c->dech - c->offy;
+    }
+    XChangeProperty(dpy, c->win, a_net_frame_extents, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)ext, 4);
+}
+
+/*
+ * client_read_content_extents() — read a client's _GTK_FRAME_EXTENTS
+ * (the GTK CSD contract: the shadow margins around its content) into
+ * the Client's content_* insets.
+ *
+ * The property is what lets a forced-decoration shell still honor the
+ * *geometry* half of CSD: the client window is content + shadow, so
+ * the shell frames the content (the window is placed so its content
+ * fills the frame interior, shadow margins hanging outside the
+ * interior, clipped away).  Validation is strict — a bogus or absurd
+ * value must never move a window: anything negative, larger than a
+ * plausible shadow margin (256 px), or wider/taller than the window
+ * itself publishes zeros and disables the insets.
+ */
+void client_read_content_extents(Client *c)
+{
+    c->extents_valid = false;
+    c->content_left = c->content_right = 0;
+    c->content_top  = c->content_bottom = 0;
+
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    if (XGetWindowProperty(dpy, c->win, a_gtk_frame_extents, 0, 4, False,
+                           XA_CARDINAL, &type, &fmt, &nitems, &bytes,
+                           &data) != Success || !data) {
+        if (data)
+            XFree(data);
+        return;                             /* not a CSD client */
+    }
+    bool ok = nitems == 4 && fmt == 32;
+    long v[4] = { 0, 0, 0, 0 };
+    if (ok) {
+        long *e = (long *)data;
+        for (int i = 0; i < 4; i++) {
+            v[i] = e[i];
+            if (v[i] < 0 || v[i] > 256)     /* a shadow is never absurd */
+                ok = false;
+        }
+    }
+    XFree(data);
+    if (!ok)
+        return;                             /* keep zeros, not garbage */
+
+    /* the insets must fit inside the client's own window */
+    XWindowAttributes wa;
+    if (!XGetWindowAttributes(dpy, c->win, &wa) ||
+            v[0] + v[1] >= wa.width || v[2] + v[3] >= wa.height)
+        return;
+
+    c->content_left   = (int)v[0];
+    c->content_right  = (int)v[1];
+    c->content_top    = (int)v[2];
+    c->content_bottom = (int)v[3];
+    c->extents_valid = true;
 }
 
 /*
