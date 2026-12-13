@@ -147,6 +147,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [ ] Do-not-disturb and notification-center applet (PARTIAL: DND and notification history exist, but there is no notification-center applet)
 - [ ] Keyboard layout indicator
 - [ ] Applet ordering and per-applet options in Settings (PARTIAL: some applet visibility and options are configurable; ordering is fixed)
+- [ ] Fix panel FPS applet text that is intermittently corrupted or missing
 
 ## 7. Window manager and compositor (P2)
 
@@ -183,9 +184,13 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Correct `.desktop` icons with PNG/XPM/SVG and pixmap fallback lookup (fixed with it: the resolution order is now selected theme → its `Inherits` chain → hicolor → pixmaps → search-path root; a theme flip bumps `icon_theme_generation()`, drops the picture cache and re-resolves the launcher rows and dock buttons, so icons update with no stale entries — asserted by `make check-icon`)
 - [x] Persistent dock pinning; pinned/running items prefer their desktop-entry icon
 - [x] App identity matching through `StartupWMClass`, class hints and desktop id
+- [ ] Launcher: resolve the correct application icon using the active/default icon theme
 - [x] Theme/cursor integration: bundled Gruvbox cursor and GTK dark themes
 - [x] Force GTK theme discovery with `GTK_THEME_PATH` in the session, D-Bus/systemd activation, and GalaxyShell-launched children
 - [x] Activate GTK4/libadwaita theme files in the current user's `gtk-4.0`
+- [ ] Render all built-in pure-C wallpapers at 2K resolution
+- [ ] GalaxySettings: make horizontal rules/dividers solid-colored instead of transparent
+- [ ] GalaxySettings: prevent buttons from covering labels
 - [x] Custom wallpaper support: select a user image and choose how it fits the screen ([wallpaper] mode = image with path and fit = cover|contain|tile; decoded through the shared icon loader (runtime zlib), falling back to the gradient when the file is unreadable — asserted by `image wallpaper`; the Settings GUI still needs an image picker row)
 - [ ] Provide a GalaxyShell-matched default KDE/Qt theme alongside the bundled GTK theme
 - [ ] File search row and recent files (PARTIAL: launcher searches apps and tracks launch frecency; file search/recent documents are absent)
