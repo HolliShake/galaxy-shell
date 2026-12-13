@@ -523,11 +523,15 @@ void wm_manage(Window w)
     c->win  = w;
     c->ws   = ws_current;                     /* born on the visible desktop */
     c->dock = ewmh_is_dock(w);
-    /* GTK CSD: a client that published _GTK_FRAME_EXTENTS draws its own
-     * title bar and shadow on a 32-bit ARGB surface.  It must be read
-     * before frame_create() so the frame is born without WM chrome
-     * (no double decorations, no opaque pixels under its corners). */
-    c->csd = !c->dock && ewmh_gtk_frame_extents(w, c->csd_ext);
+    /* Forced internal decoration — unified desktop policy: every
+     * non-dock toplevel receives the shell's own Material frame, and
+     * NO client request can lift it.  A _GTK_FRAME_EXTENTS property
+     * is not honored as an undecoration request: the shell keeps
+     * advertising the atom in _NET_SUPPORTED so GTK popup menus map
+     * on 32-bit ARGB surfaces, but a client that draws its own
+     * header bar simply renders it inside the shell frame, exactly
+     * like any other app content.  No MWM decoration hints are
+     * honored either — the decoration is non-overridable. */
     /* A window may map with EWMH state already set — a player that went
      * fullscreen before showing itself, or one that is re-mapped while
      * fullscreen.  The hint has to be read now: ewmh_set_client_states()
@@ -1666,24 +1670,6 @@ void wm_dispatch(XEvent *e)
         }
         else if (ev->atom == a_net_wm_window_opacity)
             apply_opacity(c);              /* transset-style tools changed it */
-        else if (ev->atom == a_gtk_frame_extents) {
-            /* The client's CSD declaration changed (GTK drops its shadow
-             * when maximized/fullscreen, restores it afterwards).  Once a
-             * window has been client-decorated it stays CSD — mutter's
-             * rule — so a CSD window never re-gains a second title bar
-             * when it briefly publishes zero extents. */
-            int ext[4];
-            bool csd = ewmh_gtk_frame_extents(c->win, ext);
-            bool was = c->csd;
-            if (csd)
-                memcpy(c->csd_ext, ext, sizeof ext);
-            c->csd = c->csd || csd;
-            if (c->csd != was) {
-                frame_update_decoration(c);
-                wm_arrange();
-                panel_update();
-            }
-        }
         else if (ev->atom == XA_WM_HINTS) { /* urgency flag changed */
             XWMHints *h = XGetWMHints(dpy, c->win);
             c->urgent = h && (h->flags & XUrgencyHint);

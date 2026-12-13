@@ -125,11 +125,11 @@ int frame_corner_radius(void)
 
 int frame_client_corner_radius(const Client *c)
 {
-    /* A client-decorated window rounds its own corners with alpha; the
-     * compositor must not clip it again (a square WM clip over a CSD
-     * radius would bite into the client's border stroke). */
-    if (c && c->csd)
-        return 0;
+    /* Forced internal decoration: framed windows — including those
+     * that carry a _GTK_FRAME_EXTENTS property — get the shell's
+     * rounded corner, exactly like every other decorated window.
+     * (Override-redirect popups are never framed and keep their own
+     * alpha corners; the shell never clips those.) */
     return c && (c->fullscreen || c->dock) ? 0 : frame_radius();
 }
 
@@ -141,11 +141,12 @@ static bool frame_title_left(void)
 
 static void frame_set_decoration(Client *c)
 {
-    if (c->dock || c->csd) {
-        /* Client-side decorated windows carry their own title bar and
-         * shadow inside the client surface (GTK draws them from its
-         * css); the frame must neither add geometry nor cover any of
-         * their translucent pixels. */
+    if (c->dock) {
+        /* Docks are adopted frameless — the shell's own policy, not a
+         * client decision.  Every other toplevel keeps the full shell
+         * Material chrome regardless of any client-side decoration
+         * declaration (_GTK_FRAME_EXTENTS, MWM hints): the shell never
+         * yields its decoration role to a client (unified desktop). */
         c->decw = 0;
         c->dech = 0;
         c->offx = 0;
@@ -296,22 +297,14 @@ void frame_create(Client *c, XWindowAttributes *wa)
     attrs.background_pixmap = None;      /* we paint every pixel ourselves */
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
-    /* A client-decorated window renders its rounded corners with real
-     * alpha over whatever the frame holds behind it, so the frame's own
-     * backing store must be transparent — background None would leave
-     * undefined pixels (black) showing through those corners. */
-    attrs.background_pixel = 0;            /* ARGB (0,0,0,0)          */
 
     Window f;
     if (g_composite && g_have_argb) {
-        /* composited: 32-bit ARGB glass window.  CSD frames are never
-         * painted by the WM, so they keep the server-side transparent
-         * clear; SSD frames override it with None and paint everything
-         * themselves (see frame_draw). */
+        /* composited: 32-bit ARGB glass window; the frame paints
+         * every pixel of the Material chrome itself (frame_draw) */
         f = XCreateWindow(dpy, root, px, py, (unsigned)c->w, (unsigned)c->h, 0,
                           32, InputOutput, g_argb_visual,
-                          CWEventMask |
-                          (c->csd ? CWBackPixel : CWBackPixmap) |
+                          CWEventMask | CWBackPixmap |
                           CWOverrideRedirect | CWColormap | CWBorderPixel,
                           &attrs);
     } else {
@@ -476,11 +469,11 @@ void frame_reconfigure_all(void)
 
 /*
  * frame_update_decoration() — re-derive a single client's frame insets
- * after its decoration state changed at runtime (its _GTK_FRAME_EXTENTS
- * arrived or changed, toggling client-side decoration).  Keeps the
- * client's interior size stable while the frame grows or shrinks
- * around it, then reapplies shape and chrome.  Safe to call at any
- * time; fullscreen/maximized windows keep their full-geometry sizes.
+ * after a configuration change (titlebar position switched between
+ * top and left at runtime).  Keeps the client's interior size stable
+ * while the frame grows or shrinks around it, then reapplies shape and
+ * chrome.  Safe to call at any time; fullscreen/maximized windows
+ * keep their full-geometry sizes.
  */
 void frame_update_decoration(Client *c)
 {
@@ -552,15 +545,6 @@ void frame_draw(Client *c)
     if (c->fullscreen) {
         c->hovered_control = -1;
         return;                          /* client covers everything */
-    }
-
-    /* Client-side decorated: the client paints the whole surface
-     * (title bar, borders, shadow, rounded corners) with alpha; the
-     * frame stays fully transparent underneath it.  Any chrome here
-     * would show through the client's translucent corner pixels. */
-    if (c->csd) {
-        c->hovered_control = -1;
-        return;
     }
 
     int T = GALAXY_TITLE_H;                    /* title strip thickness */

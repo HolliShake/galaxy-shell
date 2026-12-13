@@ -358,8 +358,6 @@ struct Client {
     bool     floating;
     bool     transient;
     bool     dock;               /* _NET_WM_WINDOW_TYPE_DOCK: unframed     */
-    bool     csd;               /* client-side decorated (GTK frame ext.) */
-    int      csd_ext[4];        /* its _GTK_FRAME_EXTENTS: l,r,t,b (px)    */
     bool     fullscreen;
     bool     maximized;
     bool     hidden;             /* on a non-visible workspace             */
@@ -440,9 +438,8 @@ int  frame_shape_rectangles(int width, int height,
 void frame_draw(Client *c);
 void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
-/* re-derive the frame insets for a client whose decoration state changed
- * at runtime (docks aside) and re-apply its geometry; callers follow up
- * with wm_arrange()/panel_update() when the layout is affected. */
+/* re-derive the frame insets for a client after a configuration change
+ * (titlebar position); re-applies its geometry and chrome. */
 void frame_update_decoration(Client *c);
 void frame_show(Client *c);                  /* map frame (fade-in)        */
 void frame_hide(Client *c);                  /* unmap frame, ICCCM iconic  */
@@ -471,19 +468,16 @@ bool ewmh_is_dock(Window w);
 /* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
  * before ewmh_set_client_states() rewrites the property */
 bool ewmh_mapped_fullscreen(Window w);
-/* true when <w> declared itself client-side decorated by publishing
- * _GTK_FRAME_EXTENTS (GTK sets it exactly when it draws its own
- * decorations on an ARGB visual; the values are the shadow margins and
- * may be all zero with a no-client-shadow theme).  The WM must neither
- * add its own frame nor its own shadow on top of it. */
-bool ewmh_gtk_frame_extents(Window w, int ext[4]);
 
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
 extern Atom a_net_wm_moveresize;
 extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
-extern Atom a_gtk_frame_extents;       /* _GTK_FRAME_EXTENTS (GTK CSD)    */
+/* _GTK_FRAME_EXTENTS: advertised in _NET_SUPPORTED so GTK popup menus
+ * map ARGB; deliberately never read as an undecoration request — the
+ * shell forces its own window decoration (no CSD, non-overridable). */
+extern Atom a_gtk_frame_extents;
 
 /* ------------------------------------------------------------------ */
 /* Taskbar (Taskbar/taskbar.c) — the floating Material dock              */

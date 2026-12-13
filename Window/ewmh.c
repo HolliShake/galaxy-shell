@@ -51,7 +51,10 @@ static Atom a_galaxy_command;
  * listed the atom in _NET_SUPPORTED.  In that same situation GTK also
  * switches the client window to a 32-bit ARGB visual — the one thing
  * that lets a gtk.css border-radius keep its corners transparent
- * instead of pasting the backing store's undefined pixels there. */
+ * instead of pasting the backing store's undefined pixels there.
+ * The shell advertises the atom for exactly that purpose (popup
+ * menus!) and never reads the property as a decoration request:
+ * window decoration is forced shell-side, non-overridable. */
 Atom a_gtk_frame_extents;
 
 /* supported — the atom list published as _NET_SUPPORTED (what a pager
@@ -397,41 +400,13 @@ bool ewmh_mapped_fullscreen(Window w)
 }
 
 /*
- * ewmh_gtk_frame_extents() — read a client's _GTK_FRAME_EXTENTS
- * (left, right, top, bottom — CARDINAL[4], the extents of the client-
- * drawn decoration).  The WM's half of the GTK CSD contract: GTK only
- * publishes this property on a window it decorates itself, so its
- * presence — even with all-zero extents, which a "no client shadow"
- * theme produces — marks the window as client-decorated and it must
- * not receive a second, WM-drawn frame on top of its own.
- *
- * <ext> (may be nullptr) receives the four margins.  Returns true when
- * the property is present, i.e. the window is CSD.
+ * (_GTK_FRAME_EXTENTS is interned and advertised in _NET_SUPPORTED so
+ * GTK popup menus map on 32-bit ARGB surfaces.  It is deliberately
+ * NOT read as a decoration request: the shell forces its own internal
+ * window decoration on every non-dock toplevel — non-overridable,
+ * no CSD — so a client publishing the property simply renders its
+ * content inside the shell's Material frame.)
  */
-bool ewmh_gtk_frame_extents(Window w, int ext[4])
-{
-    Atom type;
-    int fmt;
-    unsigned long nitems, bytes;
-    unsigned char *data = nullptr;
-    bool csd = false;
-    if (XGetWindowProperty(dpy, w, a_gtk_frame_extents, 0, 4, False,
-                           XA_CARDINAL, &type, &fmt, &nitems, &bytes,
-                           &data) == Success && data) {
-        long *v = (long *)data;
-        if (nitems >= 4)
-            csd = true;
-        if (ext) {
-            for (int i = 0; i < 4; i++)
-                ext[i] = i < (int)nitems ? (int)v[i] : 0;
-        }
-        XFree(data);
-    } else if (ext) {
-        for (int i = 0; i < 4; i++)
-            ext[i] = 0;
-    }
-    return csd;
-}
 
 /*
  * ewmh_client_message() — act on an external _NET request.

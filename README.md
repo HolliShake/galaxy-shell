@@ -286,12 +286,21 @@ skips, damage events and per-section timings.
   zoom from a snapshot of the window's last painted pixels (see
   *Animation*), soft shadows, frosted blur, rounded antialiased corners, and
   an optional repaint-rate cap.
-- **GTK CSD transparency** — the shell speaks the GTK client-side
-  decoration contract (`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED`, plus the
-  `_NET_WM_CM_S0` root property), so gtk.css `border-radius` on GTK app
-  windows and menus (nm-applet, pasystray, ...) renders with real alpha
-  corners instead of black squares; client-decorated windows keep their own
-  title bars and shadows without doubling the shell's. See
+- **GTK CSD transparency, with forced internal window decoration** — the
+  shell speaks the GTK client-side decoration contract
+  (`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED`, plus the `_NET_WM_CM_S0` root
+  property), so gtk.css `border-radius` on GTK app windows and menus
+  (nm-applet, pasystray, ...) renders with real alpha corners instead of
+  black squares. Decoration policy is unified-desktop: the shell forces
+  its OWN Material frame (title strip, traffic lights, borders, rounded
+  corners, shadow) on every non-dock toplevel — non-overridable, NO CSD:
+  a client's `_GTK_FRAME_EXTENTS` declaration or MWM decorations=0 hint
+  never lifts the shell chrome, headerbar apps render their content
+  inside the shell frame, and the session exports `GTK_CSD=0` so plain
+  GTK windows stay server-side decorated. Menu item hover highlights
+  carry a matching corner radius (GTK never clips children to the
+  parent's `border-radius`), so the first/last item's hover background
+  stays inside the rounded corner instead of poking out of it. See
   [Docs/gtk-csd-alpha-corners.md](Docs/gtk-csd-alpha-corners.md).
 - **Static galaxy wallpaper**: the default Gruvbox technical line-art
   wallpaper, or a procedural nebula / plain gradient / solid color.

@@ -3136,13 +3136,6 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;   /* glass strip: shadow bleeds past its corners */
     if (top_is_panel(t))                 /* the panel: its own minimal  */
         return true;                     /* Material shadow (below)     */
-    {   /* Client-side decorated windows ship their own drop shadow in
-         * the client surface (GTK's decoration node); stamping ours on
-         * top would double it. */
-        Client *fc = wm_find_frame(t->w);
-        if (fc && fc->csd)
-            return false;
-    }
     if (h <= panel_height() + 4 && y <= 2)   /* other top strips: flush */
         return false;
     if (w >= sw - 4 && h >= sh - 4)                /* launcher / fullscreen */
