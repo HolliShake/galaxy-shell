@@ -251,3 +251,65 @@ the forced-decorating shell:
   60-item pasystray-style menu) still passes its full-region corner
   transparency and hover-containment checks on the same binary — the
   popup fixes survive the policy change unchanged.
+
+## Fix 4: transparent window padding (the compositor-side Material backing)
+
+### Symptom
+
+A client window whose content carries transparent padding — the CSD
+shadow margins Electron/Chromium and GTK-CSD windows keep around their
+UI, seen in the wild as the VS Code window over the desktop — rendered
+that padding **see-through**: the desktop wallpaper (and windows below
+the frame) bled through the ring between the shell's frame chrome and
+the window's content.
+
+### Root cause
+
+The shell's compositor paints each root child from its
+`XCompositeNameWindowPixmap`.  For a reparenting WM that pixmap is the
+*frame* window's, and the X server composites the redirected client
+window **into it with Src semantics**: every pixel the client leaves
+transparent (alpha 0 — CSD margins) *replaces* the frame's own surface
+paint instead of blending over it.  Measured directly on the frame's
+named pixmap: the border pixels are opaque surface `ff32302f`, while a
+client-margin pixel reads `00000000` — the frame's Material surface is
+erased exactly where the client is transparent.  The compositor then
+draws that texture over the wallpaper, so the erased ring shows the
+desktop.  `frame_draw()` painting the whole frame surface cannot help —
+the server overwrites it when the child is composited in.
+
+### Fix (canonical, no workarounds)
+
+The compositor now paints an **opaque Material surface backing** under
+every WM-framed window before blending its texture — the same surface
+color `frame_draw()` paints and the frame's exact rounded outline, so:
+
+- transparent client padding reads as the shell's Material surface, and
+  the desktop can never bleed through a decorated window (the unified
+  decoration the forced-SSD policy intends);
+- corners stay transparent *outside* the frame's rounded arc — the
+  backing is rounded, not a square fill, so no square-corner
+  regression;
+- the backing follows every animation path with the identical rect,
+  pop scale, fade alpha and corner radius as the window texture:
+  pop-in, layout animations, interactive move snapshots, closing
+  ghosts (the ghost latches a `frame_backing` flag), and every genie
+  warp band.
+
+Shell-owned surfaces (panel, tray menus, OSD, launcher, popovers) and
+override-redirect popups are not WM frames and are untouched.
+
+### Verification (same Xvfb rig)
+
+An ARGB Xlib client publishing `_GTK_FRAME_EXTENTS "15,15,9,15"` with a
+card inset by 15/15/9/15 transparent margins — byte-identical in
+structure to an Electron window — plus the screenshot chooser over a
+magenta window, each at `corner_radius` 4/16/24:
+
+| Scenario | Check | Result |
+|---|---|---|
+| margin client, radius 16 | all four margin rings 100% shell surface, 0% desktop | PASS |
+| margin client, radius 24 | same | PASS |
+| margin client, radius 4 | same + extreme corner pixels transparent | PASS |
+| chooser over magenta | no magenta bleed through any decoration band | PASS |
+| five-scenario theme-radius matrix (12/20/6/5 px + tall 60-item menu) | ARGB corners transparent, hover contained, on the fixed binary | PASS |

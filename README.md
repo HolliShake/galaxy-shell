@@ -220,6 +220,18 @@ contents are copied into client memory during the live render path.
 Textured quads are drawn onto the overlay and swapped through an active
 GLX vsync interval.  Fullscreen clients are unredirected while active.
 
+Because the X server composites a redirected client window into its
+frame's offscreen pixmap with Src semantics, any pixel a client leaves
+transparent — the CSD shadow margins of Electron/GTK windows, plain
+unpainted padding — erases the frame's own surface in the texture.  The
+compositor therefore paints an opaque Material surface backing (the same
+color `frame_draw()` uses, the frame's exact rounded outline) under
+every WM-framed window before blending its texture, so transparent
+client padding reads as shell surface instead of letting the desktop
+bleed through the decoration; the backing follows every animation
+(pop-in, move snapshots, fades, genie warps) with the same rect, alpha
+and radius as the window itself.
+
 Normal startup fails if the GLX context is indirect, the renderer is
 identified as llvmpipe/softpipe/software, texture-from-pixmap is
 unavailable, vsync is unavailable, or XDamage is missing.  This prevents

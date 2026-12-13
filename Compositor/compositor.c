@@ -72,6 +72,7 @@ static BlurLevel blur_levels[GL_BLUR_LEVELS];
 static GLuint blur_vao, blur_vbo;
 static GLuint blur_down_program, blur_up_program;
 static GLuint textured_program;
+static GLuint fill_program;
 static GLuint shadow_program;
 static bool gl_overlay_hidden;
 static bool glx_pixmap_failure_warned;
@@ -153,6 +154,45 @@ static const char *textured_fragment_shader =
     "out vec4 color;\n"
     "void main() {\n"
     "  color = texture(tex, uv) * opacity;\n"
+    "  if (radius > 0.0) {\n"
+    "    vec2 half_size = rect_size * 0.5;\n"
+    "    vec2 q = abs(local_pos - half_size) - (half_size - vec2(radius));\n"
+    "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n"
+    "    float aa = max(fwidth(d), 0.5);\n"
+    "    float coverage = 1.0 - smoothstep(-aa, aa, d);\n"
+    "    color *= coverage;\n"
+    "  }\n"
+    "}\n";
+/*
+ * The fill program — the same rounded-rect coverage math as the
+ * textured program, but a solid premultiplied color instead of a
+ * sampled texture.  It paints the Material surface backing the
+ * compositor slides under every WM-framed window (see the backing
+ * note at gl_draw_top()).
+ */
+static const char *fill_vertex_shader =
+    "#version 330 core\n"
+    "layout(location = 0) in vec2 position;\n"
+    "uniform vec4 rect;\n"
+    "uniform vec2 screen_size;\n"
+    "out vec2 local_pos;\n"
+    "void main() {\n"
+    "  vec2 unit = position * 0.5 + 0.5;\n"
+    "  vec2 pixel = rect.xy + unit * rect.zw;\n"
+    "  gl_Position = vec4(pixel.x / screen_size.x * 2.0 - 1.0,\n"
+    "                     1.0 - pixel.y / screen_size.y * 2.0, 0.0, 1.0);\n"
+    "  local_pos = unit * rect.zw;\n"
+    "}\n";
+static const char *fill_fragment_shader =
+    "#version 330 core\n"
+    "uniform vec4 fill_color;\n"          /* premultiplied */
+    "uniform float opacity;\n"
+    "uniform float radius;\n"
+    "uniform vec2 rect_size;\n"
+    "in vec2 local_pos;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "  color = fill_color * opacity;\n"
     "  if (radius > 0.0) {\n"
     "    vec2 half_size = rect_size * 0.5;\n"
     "    vec2 q = abs(local_pos - half_size) - (half_size - vec2(radius));\n"
@@ -446,6 +486,7 @@ typedef struct Top {
     bool     ghost;         /* fading-out close snapshot, lives in <ghosts> */
     bool     ghost_from_gl;
     int      ghost_radius;
+    bool     frame_backing;   /* a WM frame: draw the Material surface  */
     double   ghost_t0;      /* paint time the ghost's curve started         */
     double   ghost_a0;      /* the window's opacity when it was snapshotted */
     unsigned order;         /* last index in the root stacking order      */
@@ -563,7 +604,7 @@ static void top_release_buffers(Top *t)
     t->move_gl_texture = 0;
     t->ghost_from_gl = false;
     t->ghost_radius = 0;
-    if (t->blur_texture)
+    t->frame_backing = false;
         glDeleteTextures(1, &t->blur_texture);
     t->blur_texture = 0;
     t->blur_valid = false;
@@ -1415,6 +1456,38 @@ static void gl_draw_textured(GLuint texture, int x, int y, int w, int h,
                              tx0, ty0, tx1, ty1, 0.0);
 }
 
+/*
+ * gl_fill_rounded() — solid rounded rectangle in the ONE /
+ * ONE_MINUS_SRC_ALPHA blend the paint loop runs.  <c> is straight
+ * alpha; the uniform carries it premultiplied.  This is the Material
+ * surface backing every WM-framed window is drawn over — see the
+ * backing note at gl_draw_top().
+ */
+static void gl_fill_rounded(GalaxyColor c, int x, int y, int w, int h,
+                             double alpha, double radius)
+{
+    if (w <= 0 || h <= 0 || alpha <= 0.0)
+        return;
+    glUseProgram(fill_program);
+    glUniform4f(glGetUniformLocation(fill_program, "rect"),
+                (float)x, (float)y, (float)w, (float)h);
+    glUniform2f(glGetUniformLocation(fill_program, "screen_size"),
+                (float)sw, (float)sh);
+    glUniform4f(glGetUniformLocation(fill_program, "fill_color"),
+                (float)(c.r * c.a), (float)(c.g * c.a),
+                (float)(c.b * c.a), (float)c.a);
+    glUniform1f(glGetUniformLocation(fill_program, "opacity"),
+                (float)alpha);
+    glUniform1f(glGetUniformLocation(fill_program, "radius"),
+                (float)(radius > 0.0 ? radius : 0.0));
+    glUniform2f(glGetUniformLocation(fill_program, "rect_size"),
+                (float)w, (float)h);
+    glBindVertexArray(blur_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glUseProgram(0);
+}
+
 static void gl_blur_storage(int width, int height)
 {
     int w = width, h = height;
@@ -1874,6 +1947,7 @@ static void gl_blur_init(void)
                                        textured_fragment_shader);
     shadow_program = gl_link_program(textured_vertex_shader,
                                      shadow_fragment_shader);
+    fill_program = gl_link_program(fill_vertex_shader, fill_fragment_shader);
     static const GLfloat vertices[] = {
         -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f,
         -1.0f,  1.0f, 1.0f, -1.0f,  1.0f, 1.0f,
@@ -1912,11 +1986,14 @@ static void gl_blur_shutdown(void)
         glDeleteProgram(textured_program);
     if (shadow_program)
         glDeleteProgram(shadow_program);
+    if (fill_program)
+        glDeleteProgram(fill_program);
     if (blur_vbo)
         glDeleteBuffers(1, &blur_vbo);
     if (blur_vao)
         glDeleteVertexArrays(1, &blur_vao);
-    blur_down_program = blur_up_program = textured_program = shadow_program = 0;
+    blur_down_program = blur_up_program = textured_program =
+        shadow_program = fill_program = 0;
     blur_vbo = blur_vao = 0;
 }
 
@@ -2384,6 +2461,7 @@ static bool top_make_ghost(Top *t)
     t->ghost = true;
     t->ghost_from_gl = from_gpu;
     t->ghost_radius = gpu_radius;
+    t->frame_backing = framed_client != nullptr;
     t->ghost_t0 = -1.0;          /* latched on the first painted frame */
     t->no_pic = false;
     t->mapped = true;            /* still drawn this frame */
@@ -3609,11 +3687,16 @@ static void ghost_paint(unsigned at)
     }
 }
 
+static double frame_backing(const Client *c);  /* Material backing helper */
+
 static void gl_draw_warp(const Warp *w, Top *t)
 {
     int bands = w->fh < warp_bands() ? w->fh : warp_bands();
     if (bands < 1)
         return;
+    Client *warp_client = wm_find_frame(t->w);
+    double warp_radius = frame_backing(warp_client);
+    GalaxyColor warp_surface = theme_color(PAL_PANEL);
     for (int i = 0; i < bands; i++) {
         int src_y = i * w->fh / bands;
         int src_bottom = (i + 1) * w->fh / bands;
@@ -3633,12 +3716,48 @@ static void gl_draw_warp(const Warp *w, Top *t)
         int dest_bottom =
             (int)lround((w->fy + src_bottom) * (1.0 - bottom_e) +
                         w->ty * bottom_e);
+        /* a genie band of a framed window rides on the Material backing
+         * too — its texture row can carry the client's transparent
+         * margins, which must read as shell surface, not desktop */
+        if (warp_radius >= 0.0)
+            gl_fill_rounded(warp_surface,
+                            (int)lround(cx - dest_w / 2.0), dest_y,
+                            dest_w, dest_bottom - dest_y, 1.0, 0.0);
         gl_draw_textured(t->gl_texture,
                          (int)lround(cx - dest_w / 2.0), dest_y,
                          dest_w, dest_bottom - dest_y, 1.0,
                          0.0, (double)src_y / w->fh,
                          1.0, (double)src_bottom / w->fh);
     }
+}
+
+/*
+ * frame_backing() — the Material surface behind one WM frame.
+ *
+ * A redirected client window's pixels reach its frame's offscreen
+ * pixmap with Src semantics: every pixel the client leaves
+ * transparent — the CSD shadow margins of Electron/GTK apps,
+ * translucent windows, plain unpainted padding — ERASES the
+ * frame's own surface paint there.  Drawn over the desktop, those
+ * holes would let the wallpaper bleed through the decorated
+ * window.  This shell owns every decoration by policy, so the
+ * backing is the same Material surface frame_draw() paints and
+ * the frame's exact rounded outline; the frame texture (chrome +
+ * client) blends over it and every hole reads as shell surface,
+ * never as desktop.  Returns the corner radius to fill with.
+ */
+static double frame_backing(const Client *c)
+{
+    return c && !c->fullscreen ? frame_client_corner_radius((Client *)c) : -1.0;
+}
+
+static void frame_backing_fill(double radius, GalaxyColor surface,
+                                int x, int y, int w, int h,
+                                double alpha, double scale)
+{
+    if (radius < 0.0 || w <= 0 || h <= 0 || alpha <= 0.0)
+        return;
+    gl_fill_rounded(surface, x, y, w, h, alpha, radius * scale);
 }
 
 static void gl_draw_top(Top *t)
@@ -3714,6 +3833,14 @@ static void gl_draw_top(Top *t)
         x = t->gx + (t->wd - w) / 2;
         y = t->gy + (t->ht - h) / 2;
         double alpha = t->alpha * (t->ghost_from_gl ? t->opacity : 1.0);
+        if (t->frame_backing) {
+            /* a fading frame fades its Material backing with it.  The
+             * ghost_radius latches 0 for pixmap-source ghosts; those
+             * need the square fill their texture is clipped to. */
+            double br = t->ghost_radius > 0 ? t->ghost_radius : 0.0;
+            frame_backing_fill(br, theme_color(PAL_PANEL),
+                               x, y, w, h, alpha, shrink);
+        }
         gl_draw_top_texture(t, t->gl_texture, x, y, w, h,
                             alpha, t->ghost_radius * shrink);
         return;
@@ -3800,6 +3927,15 @@ static void gl_draw_top(Top *t)
         radius = 0;
     GLuint texture = t->move_gl_texture
         ? t->move_gl_texture : t->gl_texture;
+    if (framed_client) {
+        t->frame_backing = true;    /* latch for the closing ghost */
+        /* compositor-side Material backing — see frame_backing().  The
+         * backing follows the same animated rect, pop scale, fade alpha
+         * and corner radius as the texture draw right below. */
+        frame_backing_fill(frame_backing(framed_client),
+                           theme_color(PAL_PANEL),
+                           x, y, pop_w, pop_h, alpha, pop);
+    }
     gl_draw_top_texture(t, texture, x, y, pop_w, pop_h,
                         alpha, radius * pop);
     if (alpha > 0.01)
