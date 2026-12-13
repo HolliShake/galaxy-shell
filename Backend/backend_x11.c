@@ -314,7 +314,8 @@ static void x11_xsettings_init(void)
     XsBuf buf;
     xs_begin(&buf);
     xs_string(&buf, "Net/ThemeName", DEFAULT_CONFIG_GTK_THEME);
-    xs_string(&buf, "Net/IconThemeName", DEFAULT_CONFIG_ICONS_THEME);
+    xs_string(&buf, "Net/IconThemeName",
+              cfg_str("icons.theme", DEFAULT_CONFIG_ICONS_THEME));
     xs_string(&buf, "Gtk/CursorThemeName", DEFAULT_CONFIG_CURSOR_THEME);
 #ifdef GALAXY_CURSOR_SIZE
     xs_int(&buf, "Gtk/CursorThemeSize", GALAXY_CURSOR_SIZE);

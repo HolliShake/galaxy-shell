@@ -399,6 +399,7 @@ int main(void)
     signal(SIGTERM, on_signal);               /* ... and on kill          */
     signal(SIGHUP,  on_signal);               /* reload config (Sec 9) */
 
+    config_load();                 /* galaxy.conf from the XDG paths   */
     if (!backend_x11_init()) {    /* opens the display, claims dpy/root/sw/sh,
                                     * the ARGB visual and the backend vtable */
         fprintf(stderr, GALAXY_NAME ": cannot open display %s\n",
@@ -406,7 +407,6 @@ int main(void)
         return 1;
     }
 
-    config_load();                 /* galaxy.conf from the XDG paths   */
     state_apply_workspaces();       /* [workspaces] names / tiling      */
     util_install_error_handler();   /* X errors + SIGCHLD policy */
     theme_init();                   /* Gruvbox palette + fonts (config) */

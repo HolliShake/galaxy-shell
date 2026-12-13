@@ -214,8 +214,9 @@ test: galaxy tools Tests/xsettings-test
 	bash ./Tests/session-environment.sh
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
 
-Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
-	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< $(LIBS)
+Tests/xsettings-test: Tests/xsettings-test.c Common/config.c \
+		Include/galaxy/galaxy.h Include/galaxy/default_config_value.h
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< Common/config.c $(LIBS)
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
@@ -253,6 +254,19 @@ install: all
 		-exec chmod 755 {} +
 	find $(DESTDIR)$(DATADIR)/icons/Gruvbox-Charcoal \
 		$(DESTDIR)$(DATADIR)/icons/Gruvbox-Cream -type f \
+		-exec chmod 644 {} +
+	@test -f Icons/gruvbox-macos-tahoe-icons/src/index.theme && \
+		test -d Icons/gruvbox-macos-tahoe-icons/colors/color-gruvbox || \
+		{ echo "icon theme submodule missing or incomplete; run: git submodule update --init" >&2; exit 1; }
+	bash Icons/gruvbox-macos-tahoe-icons/gruvbox.sh install \
+		-d $(DESTDIR)$(DATADIR)/icons
+	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type d \
+		-exec chmod 755 {} +
+	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type f \
 		-exec chmod 644 {} +
 	@test -f Themes/gruvbox-theme-lite/index.theme || \
 		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }

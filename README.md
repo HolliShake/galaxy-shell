@@ -93,13 +93,13 @@ your display manager's X11 session list. Use `PREFIX` and `DESTDIR` to customize
 the install layout. `make` also builds utilities including `galaxyctl` and
 `galaxy-screenshot`.
 
-`make install` also installs the bundled Gruvbox cursor themes and the
-**Gruvbox-Orange-Dark** GTK theme. The `galaxy-session` entry selects that
-GTK theme, requests the **Gruvbox-Dark** icon theme (if installed
-separately), and selects the **Gruvbox-Charcoal** cursor for the current
-user, using the active
-`xfconf-query` or `gsettings` service when available and GTK settings files
-as a fallback. It also sets the X11 and Galaxy desktop-session environment
+`make install` also installs the bundled **MacTahoe-gruvbox** icon theme and
+variants, Gruvbox cursor themes, and the **Gruvbox-Orange-Dark** GTK theme.
+The `galaxy-session` entry selects the GTK and icon themes for GTK/XSettings
+and KDE Frameworks (`kdeglobals`), and selects the **Gruvbox-Charcoal** cursor
+for the current user, using the active `xfconf-query` or `gsettings` service
+when available and GTK settings files as a fallback. It also sets the X11 and
+Galaxy desktop-session environment
 and fills missing account, PATH, and XDG directory defaults before importing
 the environment into D-Bus/systemd activation. Session-launched applications
 therefore inherit a usable user environment and the same display and desktop
@@ -151,7 +151,7 @@ factory values.
 | `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
 | `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
 | `[panel] height` / `fullscreen_show` | `36` / `true` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden) |
-| `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
+| `[icons] theme` / `size` | `MacTahoe-gruvbox` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
 | `[wallpaper] mode` / `color` | `tech` / `#28323f` | static `tech`, `nebula`, `gradient` or `solid` backdrop + its flat color |

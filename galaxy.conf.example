@@ -37,8 +37,8 @@ fullscreen_show = true
 
 [icons]
 # Icon theme name per the Icon Theme Specification. The bundled
-# Gruvbox-Dark theme is selected for the GalaxyShell session.
-theme = Gruvbox-Dark
+# MacTahoe Gruvbox theme is selected for the GalaxyShell session.
+theme = MacTahoe-gruvbox
 # Icon size for launcher rows in pixels, 16..48.
 size = 24
 

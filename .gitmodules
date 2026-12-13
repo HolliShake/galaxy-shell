@@ -4,3 +4,6 @@
 [submodule "Themes/gruvbox-theme-lite"]
 	path = Themes/gruvbox-theme-lite
 	url = https://github.com/HolliShake/gruvbox-theme-lite.git
+[submodule "Icons/gruvbox-macos-tahoe-icons"]
+	path = Icons/gruvbox-macos-tahoe-icons
+	url = https://github.com/HolliShake/gruvbox-macos-tahoe-icons.git

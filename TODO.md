@@ -46,15 +46,15 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 - [x] Measure applet widths through the Pango-based canvas
 - [x] Bridge the fixed Gruvbox-dark palette into `GalaxyColor`/Cairo
 - [x] Share rounded rectangle and chip drawing through the canvas helpers
-- [ ] Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect
+- [ ] Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect (PARTIAL: alpha surfaces and compositor blur exist, but the panel background remains opaque and does not use gradients)
 - [x] Port `Icons/internal/*.icon.c` to reusable Cairo path renderers
-- [ ] Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
+- [x] Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
 - [x] Repaint panel glides/popover slides through the cached Cairo canvas
 - [x] Register and route per-applet hit regions for press, wheel and motion
 - [x] Store normal/hover/pressed state and paint live feedback
 - [x] Track hover and clear it on `LeaveNotify`
 - [x] Reuse hit routing in overflow popover surfaces
-- [ ] Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar
+- [ ] Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar (PARTIAL: applet feedback and exposes are clipped; general panel updates still repaint the full bar)
 - [x] Apply a Cairo canvas scale hook for HiDPI
 - [x] Add `make check-cairo` and smoke checks for panel Xft/Xrender regressions
 - [x] Verify Cairo/Pango shell rendering in the smoke suite
@@ -100,21 +100,21 @@ startup; per-output layouts and live relayout remain unfinished.
 
 - [x] Enumerate outputs through RandR (`XRRGetMonitors`) and track hotplug events
 - [x] Prompt when a new output appears to mirror, extend, or disable it
-- [ ] Apply screen-size and layout changes live (resize wallpaper, panel, dock)
-- [ ] Per-output panel and dock (or choose a primary output) via config
-- [ ] Per-output workspaces or a shared workspace set (decide and document)
-- [ ] Correct tiling, maximize, fullscreen and workarea per output
-- [ ] Use the compositor's per-output repaint where possible
-- [ ] Settings GUI: output selection and placement options
+- [ ] Apply screen-size and layout changes live (resize wallpaper, panel, dock) (PARTIAL: output changes can be configured through the hotplug prompt, but shell geometry/layout is not updated live)
+- [ ] Per-output panel and dock (or choose a primary output) via config (PARTIAL: the hotplug prompt offers primary-only, but there is no persistent per-output configuration)
+- [ ] Per-output workspaces or a shared workspace set (decide and document) (PARTIAL: one global workspace set exists; its multi-output behavior is not yet documented)
+- [ ] Correct tiling, maximize, fullscreen and workarea per output (PARTIAL: these work on the single screen-wide geometry, not per output)
+- [ ] Use the compositor's per-output repaint where possible (PARTIAL: damage-based repaint exists globally, but is not scoped per output)
+- [ ] Settings GUI: output selection and placement options (PARTIAL: the hotplug prompt offers mirror/extend/primary-only choices; these are not configurable in Settings)
 - [ ] Test with multiple Xvfb screens or `xrandr --setmonitor`
 
 ## 4. Session services: logind, UPower, lock screen (P1)
 
-- [ ] logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal
-- [ ] Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting)
-- [ ] UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback)
+- [ ] logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal (PARTIAL: power actions exist through `systemctl`/`loginctl`; no logind D-Bus integration or `PrepareForSleep`)
+- [ ] Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting) (PARTIAL: actions already run asynchronously and report errors, but still shell out)
+- [ ] UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback) (PARTIAL: battery state is available through sysfs polling only)
 - [ ] Screen lock: fullscreen lock surface with PAM authentication, grabs held until success
-- [ ] Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts
+- [ ] Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts (PARTIAL: XScreenSaver idle seconds are exposed, but lock/blank timers are not implemented)
 - [ ] Lock on suspend (`PrepareForSleep` inhibitor delay)
 - [ ] Polkit authentication agent (`org.freedesktop.PolicyKit1.AuthenticationAgent`) with a themed dialog in `Components/`
 - [ ] Settings GUI: idle, lock and power options
@@ -126,7 +126,7 @@ startup; per-output layouts and live relayout remain unfinished.
 - [x] Notification icons (`app_icon`, `image-data`, `image-path` hints)
 - [x] Actions: render buttons and emit `ActionInvoked`
 - [x] Urgency levels (low, normal, critical) with distinct styling and timeouts
-- [ ] Fix Blueman notification bubbles that remain visible after their timeout
+- [ ] Fix notification bubbles that remain visible after their timeout (reported with Blueman)
 - [x] `CloseNotification` and `NotificationClosed` reasons
 - [x] Replace-id and stacking of multiple bubbles
 - [x] Notification history and a "do not disturb" toggle
@@ -138,22 +138,25 @@ startup; per-output layouts and live relayout remain unfinished.
 
 Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
-- [ ] Native audio applet via PipeWire/PulseAudio API (device list, per-app volume, mute events)
-- [ ] Network applet via NetworkManager D-Bus (Wi-Fi list, connect, VPN, state)
+- [ ] Native audio applet via PipeWire/PulseAudio API (device list, per-app volume, mute events) (PARTIAL: basic volume/mute controls use `pactl`/`amixer`; no native API, device list, or per-app controls)
+- [ ] Network applet via NetworkManager D-Bus (Wi-Fi list, connect, VPN, state) (PARTIAL: network UI is provided by external `nm-applet`; no native NetworkManager integration)
 - [ ] Bluetooth applet via BlueZ D-Bus
 - [ ] MPRIS media controls (title, artist, play/pause/next, album art in a popup)
 - [ ] Brightness applet (backlight sysfs or logind `SetBrightness`)
-- [ ] Calendar popup on the clock applet
-- [ ] Do-not-disturb and notification-center applet
+- [ ] Calendar popup on the clock applet (PARTIAL: the clock opens a full-date OSD, not a calendar)
+- [ ] Do-not-disturb and notification-center applet (PARTIAL: DND and notification history exist, but there is no notification-center applet)
 - [ ] Keyboard layout indicator
-- [ ] Applet ordering and per-applet options in Settings
+- [ ] Applet ordering and per-applet options in Settings (PARTIAL: some applet visibility and options are configurable; ordering is fixed)
 
 ## 7. Window manager and compositor (P2)
 
+- [ ] Make window shadows respect the configured border radius
+- [ ] Enhance frosted-glass blur quality and consistency across translucent surfaces
+- [ ] Support delayed activation of frosted blur effects on newly shown surfaces
 - [x] Track per-window XDamage to trigger compositor frames and refresh changed GLX textures
 - [x] Skip compositor frames when the scene is idle
-- [ ] Limit GLX scene rendering to damaged regions (the XRender path already clips to dirty rectangles)
-- [ ] Vsync/Present extension support for tear-free output
+- [ ] Limit GLX scene rendering to damaged regions (PARTIAL: damage-triggered frames and texture refresh are implemented, but GLX still clears and redraws the full scene)
+- [x] Vsync via `GLX_EXT_swap_control` for tear-free output
 - [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
 - [x] Window snapping (half/quarter screen) and edge tiling
 - [ ] Per-window rules (workspace, floating, size) in config
@@ -165,9 +168,9 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Honor `_NET_WM_STATE_FULLSCREEN` on a window that maps with it set: it covers the screen at once, with no decoration and no corner radius (the EWMH state used to be read only from a ClientMessage and the Super+F key)
 - [x] Timed animation curves: a back-out pop-in on map, a close fade-out (a snapshot of the window's last painted pixels shrinks to 96% and eases out over `fade_ms`; before, a closing window vanished between two frames), an out-cubic genie that starts at once, and a critically damped spring for dock magnification, the dock slide and OSD motion (`Common/anim.c`: `anim_spring`)
 - [ ] Sticky windows, "show desktop", and window overview
-- [ ] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`)
-- [ ] HiDPI scaling (`Xft.dpi`, scale factor config)
-- [ ] Flicker-free software fallback path
+- [ ] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`) (PARTIAL: `_NET_WM_MOVERESIZE` is supported; the other listed atoms are not)
+- [ ] HiDPI scaling (`Xft.dpi`, scale factor config) (PARTIAL: configurable scale is applied to Cairo surfaces/text; `Xft.dpi` integration is absent)
+- [ ] Flicker-free software fallback path (PARTIAL: an XRender compositor path exists, but flicker-free fallback behavior is not established)
 
 ## 8. Launcher and Settings (P2)
 
@@ -182,11 +185,11 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Theme/cursor integration: bundled Gruvbox cursor and GTK dark themes
 - [x] Force GTK theme discovery with `GTK_THEME_PATH` in the session, D-Bus/systemd activation, and GalaxyShell-launched children
 - [x] Activate GTK4/libadwaita theme files in the current user's `gtk-4.0`
-- [ ] Custom wallpaper support: select a user image and choose how it fits the screen
+- [ ] Custom wallpaper support: select a user image and choose how it fits the screen (PARTIAL: procedural backdrop modes and settings exist; user-image selection/fitting does not)
 - [ ] Provide a GalaxyShell-matched default KDE/Qt theme alongside the bundled GTK theme
-- [ ] File search row and recent files
-- [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
-- [ ] Settings GUI: scrolling for very small screens
+- [ ] File search row and recent files (PARTIAL: launcher searches apps and tracks launch frecency; file search/recent documents are absent)
+- [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering (PARTIAL: keybindings are configurable in the config file, and wallpaper options/applet toggles exist; there is no keybinding editor, image picker, or ordering UI)
+- [ ] Settings GUI: scrolling for very small screens (PARTIAL: rows shrink and the dialog is clamped to available height; scrolling is absent)
 - [ ] Input method support (XIM or IBus/Fcitx) in launcher and settings text fields
 - [ ] Clipboard history manager (selection ownership handling)
 
@@ -194,7 +197,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 - [x] D-Bus interface `org.galaxyshell.Control` (open launcher/settings, switch workspace, get state, reload config)
 - [x] CLI tool `galaxyctl` built on that interface (replace ad-hoc `_GALAXY_COMMAND` where possible, keep it for compatibility)
-- [ ] Event subscription for external bars and scripts
+- [ ] Event subscription for external bars and scripts (PARTIAL: external clients can query/control shell state over D-Bus, but cannot subscribe to shell events)
 - [x] Config reload on SIGHUP and D-Bus reload
 
 ## 10. Wayland backend (P3, after sections 2 and 3)
@@ -202,7 +205,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 Wayland merges the WM and compositor, so this is a second backend plus a shared UI core, not a port of a single module.
 
 - [ ] Choose approach: wlroots-based compositor, or layer-shell clients on top of an existing compositor
-- [ ] Surface backend with `wl_shm` buffers; panels keep drawing through the same Cairo canvas (`cairo_image_surface_create_for_data` on the shared buffer)
+- [ ] Surface backend with `wl_shm` buffers; panels keep drawing through the same Cairo canvas (`cairo_image_surface_create_for_data` on the shared buffer) (PARTIAL: the backend-neutral surface interface and Cairo canvas exist; no Wayland/`wl_shm` backend)
 - [ ] Panel, dock, wallpaper and OSD via `wlr-layer-shell` (note: GNOME Mutter does not support layer-shell)
 - [ ] Window list via `wlr-foreign-toplevel-management` or `ext-foreign-toplevel-list`
 - [ ] Workspaces via `ext-workspace-v1`
@@ -216,16 +219,16 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 
 ## 11. Quality, packaging and documentation (ongoing)
 
-- [ ] Extend `Tests/smoke.sh` for each new feature above (screenshot plus assertion)
+- [ ] Extend `Tests/smoke.sh` for each new feature above (screenshot plus assertion) (PARTIAL: the smoke suite covers several features, but not every roadmap feature)
 - [x] Add a `make check-cairo` target that fails if panel code uses Xft or Xrender directly
 - [x] Add `make check-anim` (`Tests/anim-test.c`): numerical checks of the easing curves and of the spring — settling, no overshoot when critically damped, the same path at 24 / 60 / 120 / 144 Hz, retargeting mid-flight
-- [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher)
+- [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher) (PARTIAL: tests exist for animation, windowing, SNI, and XSettings; the listed parsers/layout logic lack focused unit tests)
 - [ ] Fuzz the D-Bus message parsing paths and the icon loaders (PNG/XPM)
 - [ ] CI: build with gcc and clang, run `make test` and `make asan`
 - [ ] Accessibility: AT-SPI exposure for shell-owned windows (long-term)
-- [ ] Packaging: distro packages, a PKGBUILD, and a release process
-- [ ] Update `README.md` and `MEMORY.md` with every landed feature
-- [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface
+- [ ] Packaging: distro packages, a PKGBUILD, and a release process (PARTIAL: a generic `make install` target exists; distro packages and release process do not)
+- [ ] Update `README.md` and `MEMORY.md` with every landed feature (PARTIAL: README documents many features; a complete per-feature update process is not in place)
+- [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface (PARTIAL: backend documentation exists; the full set of requested guides does not)
 
 ---
 
