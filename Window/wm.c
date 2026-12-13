@@ -13,6 +13,7 @@
  */
 #include "galaxy/galaxy.h"
 #include <ctype.h>
+#include <X11/extensions/shape.h>
 
 /* Events selected on the root window: substructure lets us intercept
  * MapRequest/ConfigureRequest of new windows before they appear; the
@@ -493,6 +494,32 @@ static void apply_opacity(Client *c)
 }
 
 /*
+ * client_read_size_hints() — (re)read the client's WM_NORMAL_HINTS into
+ * the Client's constraint fields, resetting them to sane defaults
+ * first so a withdrawn property can never leave stale hints behind.
+ * Called at manage time and whenever the client rewrites the property
+ * (terminals resize their grid hints as their font changes).
+ */
+void client_read_size_hints(Client *c)
+{
+    c->min_w = c->min_h = 1;                  /* sane floor defaults */
+    c->max_w = c->max_h = 0;                  /* 0 = no maximum */
+    c->base_w = c->base_h = 0;
+    c->inc_w = c->inc_h = 1;
+    c->hint_flags = 0;
+    XSizeHints sh;
+    long supplied = 0;
+    if (XGetWMNormalHints(dpy, c->win, &sh, &supplied)) {
+        c->hint_flags = sh.flags;
+        if (sh.flags & PMinSize) { c->min_w = sh.min_width;  c->min_h = sh.min_height; }
+        if (sh.flags & PBaseSize) { c->base_w = sh.base_width; c->base_h = sh.base_height; }
+        if (sh.flags & PResizeInc) { c->inc_w = sh.width_inc ? sh.width_inc : 1;
+                                     c->inc_h = sh.height_inc ? sh.height_inc : 1; }
+        if (sh.flags & PMaxSize) { c->max_w = sh.max_width; c->max_h = sh.max_height; }
+    }
+}
+
+/*
  * wm_manage() — take ownership of a new top-level window.
  *
  * Reads everything the WM needs from the client before touching its
@@ -523,6 +550,23 @@ void wm_manage(Window w)
     c->win  = w;
     c->ws   = ws_current;                     /* born on the visible desktop */
     c->dock = ewmh_is_dock(w);
+
+    /* Listen for the client's lifecycle and property changes BEFORE any
+     * property is read: a change racing the read would otherwise be lost
+     * (ICCCM 4.1.9 — select first, then query).  Click-to-focus uses
+     * passive grabs on inactive clients, then replays clicks to the
+     * application. */
+    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask);
+    XAddToSaveSet(dpy, w);                    /* survive us if we crash */
+    /* Forced internal decoration — unified desktop policy: every
+     * non-dock toplevel receives the shell's own Material frame, and
+     * NO client request can lift it.  A _GTK_FRAME_EXTENTS property
+     * is not honored as an undecoration request: the shell keeps
+     * advertising the atom in _NET_SUPPORTED so GTK popup menus map
+     * on 32-bit ARGB surfaces, but a client that draws its own
+     * header bar simply renders it inside the shell frame, exactly
+     * like any other app content.  No MWM decoration hints are
+     * honored either — the decoration is non-overridable. */
     /* A window may map with EWMH state already set — a player that went
      * fullscreen before showing itself, or one that is re-mapped while
      * fullscreen.  The hint has to be read now: ewmh_set_client_states()
@@ -537,18 +581,13 @@ void wm_manage(Window w)
     c->floating = c->transient || c->dock || !ws_tiling[ws_current];
 
     /* ICCCM size hints */
-    XSizeHints sh;
-    long supplied = 0;
-    c->min_w = c->min_h = 1;                  /* sane floor defaults */
-    c->inc_w = c->inc_h = 1;
-    if (XGetWMNormalHints(dpy, w, &sh, &supplied)) {
-        c->hint_flags = sh.flags;
-        if (sh.flags & PMinSize) { c->min_w = sh.min_width;  c->min_h = sh.min_height; }
-        if (sh.flags & PBaseSize) { c->base_w = sh.base_width; c->base_h = sh.base_height; }
-        if (sh.flags & PResizeInc) { c->inc_w = sh.width_inc ? sh.width_inc : 1;
-                                     c->inc_h = sh.height_inc ? sh.height_inc : 1; }
-        if (sh.flags & PMaxSize) { c->max_w = sh.max_width; c->max_h = sh.max_height; }
-    }
+    client_read_size_hints(c);
+
+    /* CSD content insets — read AFTER the PropertyChangeMask select
+     * above, so an update that lands mid-manage still arrives as a
+     * PropertyNotify.  frame_create() wraps the CONTENT, not the
+     * shadow margins. */
+    client_read_content_extents(c);
 
     /* protocols */
     Atom *protos = nullptr;
@@ -562,12 +601,6 @@ void wm_manage(Window w)
             XFree(protos);
     }
 
-    /* Listen for the client's lifecycle and property changes. Click-to-
-     * focus uses passive grabs on inactive clients, then replays clicks
-     * to the application. */
-    XSelectInput(dpy, w, StructureNotifyMask | PropertyChangeMask);
-    XAddToSaveSet(dpy, w);                    /* survive us if we crash */
-
     frame_create(c, &wa);                     /* build + reparent frame  */
     apply_opacity(c);                /* honor a pre-set _NET_WM_OPACITY */
     client_link(c);                           /* MRU head (it's focused) */
@@ -575,6 +608,8 @@ void wm_manage(Window w)
     ewmh_set_client_states(c);
 
     frame_show(c);                            /* map frame + NormalState */
+    frame_send_configure(c);            /* ICCCM: tell it its geometry */
+    ewmh_set_frame_extents(c);
 
     wm_focus(c);                             /* focus first, so a tiled  */
     if (ws_tiling[c->ws] && !c->floating)    /* layout makes it master   */
@@ -637,13 +672,22 @@ void wm_unmanage(Client *c, bool destroyed)
     taskbar_icon_free(c);                     /* its cached icon too */
 
     if (!destroyed) {
-        /* hand the still-alive client back to the root */
+        /* hand the still-alive client back to the root: undo the WM's
+         * bounding shape and restore its own CSD geometry (the window
+         * keeps its content + shadow size — exactly what it published) */
         xtrap_push();                         /* the window may die mid-way */
         XUngrabButton(dpy, AnyButton, AnyModifier, c->win);
         XUnmapWindow(dpy, c->frame);
+        if (c->shaped_by_wm)              /* undo our bounding shape; a set
+                                          * flag implies the extension ran */
+            XShapeCombineMask(dpy, c->win, ShapeBounding, 0, 0, None,
+                              ShapeSet);
         XReparentWindow(dpy, c->win, root, c->x, c->y);
         XMoveResizeWindow(dpy, c->win, c->x, c->y,
-                          (unsigned)(c->w - c->decw), (unsigned)(c->h - c->dech));
+                          (unsigned)(c->w - c->decw + c->content_left +
+                                     c->content_right),
+                          (unsigned)(c->h - c->dech + c->content_top +
+                                     c->content_bottom));
         XRemoveFromSaveSet(dpy, c->win);
         xtrap_pop();
     }
@@ -682,12 +726,67 @@ void wm_unmanage(Client *c, bool destroyed)
  * window, so it is raised right after the panel: raising the full-width
  * panel alone would leave the tray slots buried under it after the first
  * focus change.
+ *
+ * Chrome ordering rule: a client window may overlap the panel and the
+ * dock — geometry is never clamped to the bar's rectangles — but the
+ * bars are always z-above any window.  Raising a client (focus,
+ * maximize, fullscreen, an application's own ConfigureRequest) must
+ * not put it between the shell surfaces and the rest of the stack.
+ * The XEmbed tray host (Applets/tray.c) shares the bar's strip but is
+ * its own window, so it is raised right after the panel: raising the
+ * full-width panel alone would leave the tray slots buried under it
+ * after the first focus change.
+ *
+ * The guard is idempotent: when the chrome already sits above every
+ * other root child (the common case — the restack callers fire on
+ * every focus change) no X request is issued at all.  XRaiseWindow
+ * on the panel alone would also raise it above the menus and popovers
+ * spawned at its edge, so the raise (when needed) re-asserts the full
+ * chrome order: panel, tray host, dock — the menus and popovers are
+ * transient and keep their own position at the very top.
  */
+static bool chrome_above_all(Window chrome[], int n)
+{
+    /* true when none of the root's mapped children above the chrome
+     * stack's own members is a client window (i.e. chrome is on top) */
+    Window rret, pret, *children = nullptr;
+    unsigned nc = 0;
+    if (!XQueryTree(dpy, root, &rret, &pret, &children, &nc))
+        return true;                            /* unknowable: assume fine */
+    bool ok = true;
+    for (unsigned i = 0; i < nc && ok; i++) {
+        bool own = false;                        /* part of the chrome set */
+        for (int k = 0; k < n && !own; k++)
+            if (children[i] == chrome[k] || children[i] == root)
+                own = true;
+        if (own)
+            continue;                            /* chrome member: fine  */
+        if (wm_find_frame(children[i]) || wm_find_client(children[i]))
+            ok = false;                          /* a client above chrome */
+    }
+    XFree(children);
+    return ok;
+}
+
 void wm_restack_panel(void)
 {
+    if (!g_panel_win && taskbar_window() == None)
+        return;
+    Window chrome[2];
+    int n = 0;
+    if (g_panel_win)
+        chrome[n++] = g_panel_win;
+    if (taskbar_window() != None)
+        chrome[n++] = taskbar_window();
+    if (chrome_above_all(chrome, n))
+        return;                                  /* already on top: no-op */
     if (g_panel_win)
         XRaiseWindow(dpy, g_panel_win);
     tray_restack();
+    /* the dock stays above client frames too: a tiled or maximized
+     * window raised over it (bug [4]) must not bury the strip again */
+    if (taskbar_window() != None)
+        XRaiseWindow(dpy, taskbar_window());
 }
 
 /*
@@ -1067,6 +1166,13 @@ void wm_set_maximized(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;
         c->save_w = c->w; c->save_h = c->h;
         c->maximized = true;
+        /* The frame fills the screen below the panel.  It may extend
+         * under the dock: the taskbar is z-above every window (see
+         * wm_restack_panel and the compositor's chrome-last paint
+         * order), so overlap is a visual layering question, not a
+         * geometry one.  Only a dock that reserves work area (the
+         * opt-in [taskbar] reserve_area config) keeps windows
+         * clear of the strip. */
         frame_set_geometry(c, 0, panel_height(), sw,
                            sh - panel_height() - taskbar_workarea_height());
         if (c->ws == ws_current && !c->hidden)
@@ -1287,7 +1393,12 @@ void wm_snap(Client *c, int zone)
 static void nudge(int dx, int dy)
 {
     if (g_focused && g_focused->floating && !g_focused->hidden)
-        frame_set_geometry(g_focused, g_focused->x + dx, g_focused->y + dy,
+        frame_set_geometry(g_focused, g_focused->x + dx,
+                           /* the panel rule clamps the top here too —
+                            * frame_set_geometry applies it, but the y we
+                            * pass must still be the requested one so the
+                            * clamp sees the raw movement */
+                           g_focused->y + dy,
                            g_focused->w, g_focused->h);
 }
 
@@ -1445,12 +1556,23 @@ void wm_dispatch(XEvent *e)
             xtrap_push();
             XConfigureWindow(dpy, ev->window, (unsigned)ev->value_mask, &wc);
             xtrap_pop();
+            /* the request may have raised this window above the shell
+             * chrome — the chrome ordering rule says that can't stand */
+            wm_restack_panel();
             break;
         }
-        /* ours: grant size changes unless a layout owns the geometry */
+        /* ours: the request came through the frame's SubstructureRedirect
+         * (the client resizes itself — VS Code / Chromium / GTK all do).
+         * The requested size is the client WINDOW: content plus its own
+         * CSD insets; the frame wraps the content.  Grant size changes
+         * unless a layout owns the geometry. */
+        int l = 0, r = 0, t = 0, b = 0;
+        frame_effective_extents(c, &l, &r, &t, &b);
         int nw = c->w, nh = c->h;
-        if (ev->value_mask & CWWidth)  nw = ev->width  + c->decw;
-        if (ev->value_mask & CWHeight) nh = ev->height + c->dech;
+        if (ev->value_mask & CWWidth)
+            nw = ev->width  - (l + r) + c->decw;
+        if (ev->value_mask & CWHeight)
+            nh = ev->height - (t + b) + c->dech;
         bool fixed = c->fullscreen || c->maximized || c->dock ||
                      (ws_tiling[c->ws] && !c->floating && !c->transient);
         if (!fixed) {
@@ -1458,7 +1580,23 @@ void wm_dispatch(XEvent *e)
              * their size, but an X/Y request belongs to the frame, not to
              * the child client and must never shift content inside it. */
             frame_set_geometry(c, c->x, c->y, nw, nh);
+            if (ev->value_mask & CWStackMode)
+                wm_restack_panel();             /* an app restack request */
+        } else {
+            /* refused: ICCCM 4.1.6 — answer with the real geometry so the
+             * client does not sit on a wrong idea of its own size */
+            frame_send_configure(c);
         }
+        break;
+    }
+
+    case CirculateNotify: {
+        /* XRaiseWindow/XLowerWindow/XCirculate raise/lower events land
+         * here: some other client (or a toolkit acting for one) has
+         * been shuffled in the stack.  The chrome ordering rule — the
+         * panel and the dock sit above any window — is re-asserted,
+         * idempotently, whenever that happened. */
+        wm_restack_panel();
         break;
     }
 
@@ -1579,6 +1717,27 @@ void wm_dispatch(XEvent *e)
         }
         else if (ev->atom == a_net_wm_window_opacity)
             apply_opacity(c);              /* transset-style tools changed it */
+        else if (ev->atom == a_gtk_frame_extents) {
+            /* the CSD shadow margins changed (focus shadow, a maximized
+             * GTK window dropping its shadow, ...).  The frame keeps the
+             * CONTENT area; only the client window is re-fit into it. */
+            int ol = c->content_left, or_ = c->content_right;
+            int ot = c->content_top,  ob  = c->content_bottom;
+            bool was = c->extents_valid;
+            client_read_content_extents(c);
+            if (c->extents_valid != was ||
+                    ol != c->content_left || or_ != c->content_right ||
+                    ot != c->content_top  || ob  != c->content_bottom) {
+                frame_sync_client(c);
+                frame_draw(c);
+                frame_send_configure(c);
+                ewmh_set_frame_extents(c);
+            }
+        }
+        else if (ev->atom == XA_WM_NORMAL_HINTS) {
+            /* grid hints changed: re-read and re-apply them */
+            client_read_size_hints(c);
+        }
         else if (ev->atom == XA_WM_HINTS) { /* urgency flag changed */
             XWMHints *h = XGetWMHints(dpy, c->win);
             c->urgent = h && (h->flags & XUrgencyHint);
@@ -1614,10 +1773,16 @@ void wm_dispatch(XEvent *e)
         }
         Client *c = wm_find_client(e->xconfigure.window);
         if (c) {
-            int x = c->fullscreen ? 0 : c->offx;
-            int y = c->fullscreen ? 0 : c->offy;
-            int width = c->w - (c->fullscreen ? 0 : c->decw);
-            int height = c->h - (c->fullscreen ? 0 : c->dech);
+            if (e->xconfigure.send_event)
+                break;            /* our own synthetic echo (ICCCM 4.1.5) */
+            /* the geometry the client window is expected to have inside
+             * the frame: interior + its own effective CSD insets */
+            int l, r, t, b;
+            frame_effective_extents(c, &l, &r, &t, &b);
+            int x = c->fullscreen ? 0 : c->offx - l;
+            int y = c->fullscreen ? 0 : c->offy - t;
+            int width = c->w - (c->fullscreen ? 0 : c->decw) + l + r;
+            int height = c->h - (c->fullscreen ? 0 : c->dech) + t + b;
             if (e->xconfigure.x != x || e->xconfigure.y != y ||
                     e->xconfigure.width != width ||
                     e->xconfigure.height != height)

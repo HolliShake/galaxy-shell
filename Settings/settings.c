@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <ctype.h>
+#include <limits.h>
 
 #define SET_WIDTH   720                /* dialog width                */
 #define ROW_H        34                /* one setting row             */
@@ -183,10 +184,12 @@ enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
 /* ------------------------------------------------------------------ */
 
 static Window set_win = None;
+static Window s_previous_focus = None;
 static bool   set_open = false;
 static int    set_w, set_h;             /* current dialog size        */
 static int    s_row_y[N_ROWS];          /* y of each row top          */
 static int    s_row_h_used;             /* row height in use          */
+static int    s_head_h_used;            /* section header height       */
 static int    s_head_y[N_HEADS];
 
 #define BTN_H 30
@@ -196,6 +199,24 @@ static GalaxyToggle s_toggles[N_ROWS];
 static GalaxyStepper s_steppers[N_ROWS];
 static GalaxyChoiceGroup s_choices[N_ROWS];
 static GalaxyButton s_btn_save, s_btn_reset;
+
+static int settings_split(void)
+{
+    int best_split = 0;
+    int best_height = INT_MAX;
+    for (int h = 1; h < N_HEADS; h++) {
+        int split = s_heads[h].first_row;
+        int left_height = split * ROW_H + h * HEAD_H;
+        int right_height = (N_ROWS - split) * ROW_H +
+                           (N_HEADS - h) * HEAD_H;
+        int height = left_height > right_height ? left_height : right_height;
+        if (height < best_height) {
+            best_height = height;
+            best_split = split;
+        }
+    }
+    return best_split;
+}
 
 /* ------------------------------------------------------------------ */
 /* Value access (all through the live config store)                     */
@@ -289,15 +310,37 @@ static void hook_panel(void)
  */
 static void compute_layout(void)
 {
-    int rows_per_col = (N_ROWS + N_HEADS) / 2 + 2;
+    int split = settings_split();
+    int left_heads = 0;
+    while (left_heads < N_HEADS &&
+            s_heads[left_heads].first_row < split)
+        left_heads++;
+    int right_heads = N_HEADS - left_heads;
+    int natural_left = split * ROW_H + left_heads * HEAD_H;
+    int natural_right = (N_ROWS - split) * ROW_H + right_heads * HEAD_H;
+    int natural_content = natural_left > natural_right
+                        ? natural_left : natural_right;
+
     s_row_h_used = ROW_H;
-    set_h = TOP_H + rows_per_col * (ROW_H + HEAD_H / 2) + BOTTOM_H;
-    if (set_h > sh - panel_height() - 60) {          /* short screens */
-        s_row_h_used = 28;
-        set_h = TOP_H + rows_per_col * (s_row_h_used + 13) + BOTTOM_H;
-        if (set_h > sh - panel_height() - 60)
-            set_h = sh - panel_height() - 60;        /* hard floor */
+    s_head_h_used = HEAD_H;
+    int available_h = sh - panel_height() - 60;
+    int available_content = available_h - TOP_H - BOTTOM_H;
+    if (natural_content > available_content) {
+        int scale = available_content > 0
+                  ? available_content * 100 / natural_content : 0;
+        s_row_h_used = ROW_H * scale / 100;
+        s_head_h_used = HEAD_H * scale / 100;
+        if (s_row_h_used < 18) s_row_h_used = 18;
+        if (s_head_h_used < 14) s_head_h_used = 14;
     }
+    int content_left = split * s_row_h_used + left_heads * s_head_h_used;
+    int content_right = (N_ROWS - split) * s_row_h_used +
+                        right_heads * s_head_h_used;
+    int content_h = content_left > content_right
+                  ? content_left : content_right;
+    set_h = TOP_H + content_h + BOTTOM_H;
+    if (set_h > available_h)
+        set_h = available_h;
     set_w = SET_WIDTH;
     if (set_w > sw - 40)
         set_w = sw - 40;
@@ -512,6 +555,31 @@ void settings_reset(void)
 /* Drawing                                                              */
 /* ------------------------------------------------------------------ */
 
+static void draw_row_label(Window w, XftFont *font, int x, int baseline,
+                           const char *label, int max_width)
+{
+    if (max_width <= 0)
+        return;
+    char shown[128];
+    snprintf(shown, sizeof shown, "%s", label);
+    if (text_width(font, shown) > max_width) {
+        int dots_width = text_width(font, "...");
+        size_t length = strlen(shown);
+        if (max_width > dots_width) {
+            while (length &&
+                    text_width(font, shown) > max_width - dots_width)
+                shown[--length] = '\0';
+            if (length)
+                strcat(shown, "...");
+        } else {
+            while (length && text_width(font, shown) > max_width)
+                shown[--length] = '\0';
+        }
+    }
+    if (*shown)
+        draw_text(w, font, x, baseline, shown, pal(PAL_TEXT));
+}
+
 /*
  * settings_paint() — full repaint: glass card, two columns of rows
  * with their section headers, footer buttons and the hint line.
@@ -537,15 +605,7 @@ void settings_paint(void)
 
     /* two columns of rows, split at a group boundary near the middle */
     int col_w = set_w / 2;
-    int desired_split = N_ROWS / 2;
-    int split = 0;                                 /* rows in column 1 */
-    /* nudge the split to the closest group start so headers stay whole */
-    for (int h = 0; h < N_HEADS; h++)
-        if (s_heads[h].first_row <= desired_split &&
-                s_heads[h].first_row > split)
-            split = s_heads[h].first_row;
-    if (split < 4)
-        split = 4;
+    int split = settings_split();
 
     int row_i = 0, head_i = 0;
     for (int pass = 0; pass < 2; pass++) {
@@ -556,11 +616,12 @@ void settings_paint(void)
             /* header due? */
             if (head_i < N_HEADS && s_heads[head_i].first_row == row_i) {
                 s_head_y[head_i] = y;
-                draw_text(w, font_get(FONT_PANEL_BOLD), x, y + 16,
+                draw_text(w, font_get(FONT_PANEL_BOLD), x,
+                          y + (s_head_h_used + 6) / 2,
                           s_heads[head_i].title, pal(PAL_PRIMARY));
-                win_fill(w, pal_alpha(PAL_FRAME, 0x80), x, y + 22,
-                         col_w - 44, 1);
-                y += HEAD_H;
+                win_fill(w, pal_alpha(PAL_FRAME, 0x80), x,
+                         y + s_head_h_used - 4, col_w - 44, 1);
+                y += s_head_h_used;
                 head_i++;
                 continue;
             }
@@ -568,22 +629,24 @@ void settings_paint(void)
                 break;
             const SettingRow *r = &s_rows[row_i];
             s_row_y[row_i] = y;
-            int cy = y + (s_row_h_used - (BTN_H - 4)) / 2;
-
-            XftFont *fl = font_get(FONT_PANEL);    /* label left */
-            draw_text(w, fl, x, y + s_row_h_used / 2 + 4, r->label,
-                      pal(PAL_TEXT));
+            int control_h = s_row_h_used - 4;
+            if (control_h < 8)
+                control_h = 8;
+            int cy = y + (s_row_h_used - control_h) / 2;
+            int control_left;
 
             int right = x + col_w - 44;            /* control right edge */
             if (r->kind == SET_TOGGLE) {
+                int toggle_h = control_h < 20 ? control_h : 20;
                 s_toggles[row_i] = (GalaxyToggle){
                     .x = right - 44,
-                    .y = y + s_row_h_used / 2 - 10,
+                    .y = y + (s_row_h_used - toggle_h) / 2,
                     .w = 44,
-                    .h = 20,
+                    .h = toggle_h,
                     .active = row_get_bool(r),
                 };
                 galaxy_toggle_draw(w, &s_toggles[row_i]);
+                control_left = s_toggles[row_i].x;
             } else if (r->kind == SET_STEPPER) {
                 char value[48];
                 if (r->unit && *r->unit)
@@ -592,25 +655,32 @@ void settings_paint(void)
                 else
                     snprintf(value, sizeof value, "%d", row_get_int(r));
                 if (!galaxy_stepper_init(&s_steppers[row_i], right, cy,
-                                         BTN_H - 4, value)) {
+                                         control_h, value)) {
                     fprintf(stderr, GALAXY_NAME
                             ": could not lay out settings stepper for %s\n",
                             r->key);
+                    control_left = right;
                 } else {
                     galaxy_stepper_draw(w, &s_steppers[row_i]);
+                    control_left = s_steppers[row_i].x;
                 }
             } else {
                 if (!galaxy_choice_group_init(&s_choices[row_i], right, cy,
-                                              BTN_H - 4, r->labels,
+                                              control_h, r->labels,
                                               (size_t)r->n_choices,
                                               (size_t)row_get_choice(r))) {
                     fprintf(stderr, GALAXY_NAME
                             ": could not lay out settings choices for %s\n",
                             r->key);
+                    control_left = right;
                 } else {
                     galaxy_choice_group_draw(w, &s_choices[row_i]);
+                    control_left = s_choices[row_i].x;
                 }
             }
+            draw_row_label(w, font_get(FONT_PANEL), x,
+                           y + s_row_h_used / 2 + 4, r->label,
+                           control_left - x - 12);
             y += s_row_h_used;
             row_i++;
         }
@@ -641,7 +711,7 @@ void settings_paint(void)
     galaxy_button_draw(w, &s_btn_save);
     galaxy_button_draw(w, &s_btn_reset);
 
-    draw_text(w, font_get(FONT_LAUNCH_TINY), 24, button_y + 21,
+    draw_text(w, font_get(FONT_LAUNCH_TINY), 24, button_y - 5,
               "writes ~/.config/galaxyshell/galaxy.conf · Esc closes",
               pal(PAL_TEXT_DIM));
 }
@@ -655,6 +725,10 @@ void settings_toggle(void)
     if (set_open) {
         set_open = false;
         backend_surface_unmap(set_win);
+        Window focus = s_previous_focus;
+        s_previous_focus = None;
+        XSetInputFocus(dpy, focus ? focus : PointerRoot,
+                       RevertToPointerRoot, CurrentTime);
         return;
     }
     compute_layout();
@@ -662,7 +736,8 @@ void settings_toggle(void)
         GalaxySurfaceDesc desc = surface_desc((sw - set_w) / 2,
                                               panel_height() + 40,
                                               set_w, set_h,
-                                              GEM_EXPOSE | GEM_PRESS,
+                                              GEM_EXPOSE | GEM_PRESS |
+                                              GEM_KEY_PRESS,
                                               true, true);
         set_win = backend_surface_create(&desc);
     } else {
@@ -671,10 +746,13 @@ void settings_toggle(void)
                           (unsigned)set_h);
         galaxy_cairo_resize(set_win, set_w, set_h);
     }
+    int revert_to;
+    XGetInputFocus(dpy, &s_previous_focus, &revert_to);
     set_open = true;
     settings_paint();
     backend_surface_map(set_win);
     backend_surface_raise(set_win);
+    XSetInputFocus(dpy, set_win, RevertToPointerRoot, CurrentTime);
 }
 
 bool settings_is_open(void)          { return set_open; }

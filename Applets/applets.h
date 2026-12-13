@@ -57,6 +57,11 @@ int  applet_audio_draw(Window w, int x);
 void applet_audio_click(void);
 void applet_audio_wheel(int up);
 
+/* Applets/displays.c — multiple display monitor applet. */
+int  applet_displays_width(void);
+int  applet_displays_draw(Window w, int x);
+void applet_displays_click(void);
+
 /* Applets/battery.c — battery capsule from sysfs; click for details. */
 int  applet_battery_width(void);
 int  applet_battery_draw(Window w, int x);

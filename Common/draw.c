@@ -602,14 +602,24 @@ void gdraw_round_rect(Window w, GalaxyColor fill, GalaxyColor border,
     cairo_save(c->cr);
     cairo_set_operator(c->cr, CAIRO_OPERATOR_OVER);
     if (border.a > 0.0) {
+        /* Fill first, then stroke the border on top.  The old way —
+         * fill the outer rect with the border color and refill an
+         * inset-1 copy — left a 1px *diagonal* sliver in the corners
+         * (same arc center, radius - 1), which antialiasing split
+         * into two ~50% pixels that vanish against the fill and the
+         * compositor shadow: corners looked erased.  A stroke of the
+         * same rounded path at line width 2 keeps the ring a uniform
+         * 2px wide all the way around, corners included. */
         border = flatten(border);
-        galaxy_cairo_rounded_path(c->cr, x, y, wd, ht, r);
-        gdraw_source(c->cr, border);
-        cairo_fill(c->cr);
-        int ir = (r > 1) ? r - 1 : 0;
-        galaxy_cairo_rounded_path(c->cr, x + 1, y + 1, wd - 2, ht - 2, ir);
+        galaxy_cairo_rounded_path(c->cr, x + 1, y + 1, wd - 2, ht - 2,
+                                  (r > 1) ? r - 1 : 0);
         gdraw_source(c->cr, fill);
         cairo_fill(c->cr);
+        cairo_set_line_width(c->cr, 2.0);
+        galaxy_cairo_rounded_path(c->cr, x + 1, y + 1, wd - 2, ht - 2,
+                                  (r > 1) ? r - 1 : 0);
+        gdraw_source(c->cr, border);
+        cairo_stroke(c->cr);
     } else {
         galaxy_cairo_rounded_path(c->cr, x, y, wd, ht, r);
         gdraw_source(c->cr, fill);

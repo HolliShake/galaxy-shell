@@ -28,8 +28,12 @@ dialog.
   frame-rate-independent motion, optional GPU blur and a software fallback
   for testing or systems where composition is disabled.
 
-**Platform note:** GalaxyShell currently targets X11, not Wayland, and
-supports one monitor. Its normal composited mode requires a direct hardware
+**Platform note:** GalaxyShell currently targets X11, not Wayland.
+Multiple displays are supported through RandR: a panel applet shows
+the connected outputs, and when a new monitor appears the shell asks
+what to do with it (Mirror / Extend / Primary only, GNOME-style) and
+applies the layout through xrandr — see [displays] in
+galaxy.conf.example. Its normal composited mode requires a direct hardware
 GLX driver with texture-from-pixmap, swap-control and XDamage support; see
 [Known limitations](#known-limitations) before installing.
 
@@ -114,9 +118,11 @@ and regular theme files use mode `0644`; source checkout permissions are not
 preserved.
 At startup it links the bundled GTK3 `gtk.css` and `gtk-dark.css` into the
 current user's `$XDG_CONFIG_HOME/gtk-3.0` (or `~/.config/gtk-3.0`). It also
-links the GTK4 dark stylesheet and optional assets into `$XDG_CONFIG_HOME/gtk-4.0`
-and applies the theme's libadwaita override as `gtk.css`. These links keep
-the user GTK configuration synchronized with the installed bundled theme.
+links the GTK4 dark stylesheet and optional assets into `$XDG_CONFIG_HOME/gtk-4.0`.
+On login, the session launcher copies the theme's libadwaita override to
+`$XDG_CONFIG_HOME/gtk-4.0/gtk.css`, replacing any existing link without
+following it and without creating a backup. A direct GalaxyShell start uses
+a link as a fallback when no GTK4 stylesheet is already present.
 Initialize both bundled submodules with `git submodule update --init`.
 
 ## Run
@@ -214,6 +220,18 @@ contents are copied into client memory during the live render path.
 Textured quads are drawn onto the overlay and swapped through an active
 GLX vsync interval.  Fullscreen clients are unredirected while active.
 
+Because the X server composites a redirected client window into its
+frame's offscreen pixmap with Src semantics, any pixel a client leaves
+transparent — the CSD shadow margins of Electron/GTK windows, plain
+unpainted padding — erases the frame's own surface in the texture.  The
+compositor therefore paints an opaque Material surface backing (the same
+color `frame_draw()` uses, the frame's exact rounded outline) under
+every WM-framed window before blending its texture, so transparent
+client padding reads as shell surface instead of letting the desktop
+bleed through the decoration; the backing follows every animation
+(pop-in, move snapshots, fades, genie warps) with the same rect, alpha
+and radius as the window itself.
+
 Normal startup fails if the GLX context is indirect, the renderer is
 identified as llvmpipe/softpipe/software, texture-from-pixmap is
 unavailable, vsync is unavailable, or XDamage is missing.  This prevents
@@ -280,6 +298,38 @@ skips, damage events and per-section timings.
   zoom from a snapshot of the window's last painted pixels (see
   *Animation*), soft shadows, frosted blur, rounded antialiased corners, and
   an optional repaint-rate cap.
+- **GTK CSD transparency, with forced internal window decoration** — the
+  shell speaks the GTK client-side decoration contract
+  (`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED`, plus the `_NET_WM_CM_S0` root
+  property), so gtk.css `border-radius` on GTK app windows and menus
+  (nm-applet, pasystray, ...) renders with real alpha corners instead of
+  black squares. Decoration policy is unified-desktop: the shell forces
+  its OWN Material frame (title strip, traffic lights, borders, rounded
+  corners, shadow) on every non-dock toplevel — non-overridable, NO CSD:
+  a client's `_GTK_FRAME_EXTENTS` declaration or MWM decorations=0 hint
+  never lifts the shell chrome, headerbar apps render their content
+  inside the shell frame, and the session exports `GTK_CSD=0` so plain
+  GTK windows stay server-side decorated. Menu item hover highlights
+  carry a matching corner radius (GTK never clips children to the
+  parent's `border-radius`), so the first/last item's hover background
+  stays inside the rounded corner instead of poking out of it. See
+  [Docs/gtk-csd-alpha-corners.md](Docs/gtk-csd-alpha-corners.md).
+- **CSD content geometry — the app fills the frame** — a client that
+  draws its own shadow (VS Code/Electron, GTK-CSD windows) sizes its
+  window to *content + shadow margins*; the shell reads the client's
+  `_GTK_FRAME_EXTENTS` and frames the **content**: the client window is
+  placed so its content area exactly fills the frame interior, its
+  shadow margins hanging outside the interior under a
+  `ShapeBounding` clip (they never paint over — or steal clicks from —
+  the shell's title bar and borders). The frame's own
+  `SubstructureRedirectMask` routes the client's self-resize requests
+  through the WM (translated through the same inset model instead of
+  being applied raw by the server), refused requests and frame moves
+  get the ICCCM 4.1.5 synthetic `ConfigureNotify` (menus open at the
+  right position after a move), size hints are re-read when a client
+  rewrites `WM_NORMAL_HINTS`, and `_NET_FRAME_EXTENTS` is published per
+  client. The decoration policy is unchanged — the insets are a
+  geometry contract, not a decoration request.
 - **Static galaxy wallpaper**: the default Gruvbox technical line-art
   wallpaper, or a procedural nebula / plain gradient / solid color.
   The galaxy mode adds two static aurora curtains and a static starfield of up

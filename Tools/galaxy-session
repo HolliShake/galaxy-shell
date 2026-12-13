@@ -83,6 +83,13 @@ fi
 
 session_desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-${XDG_SESSION_DESKTOP:-}}}"
 export GALAXY_SESSION=1
+# Unified desktop: the shell owns every window's decoration (forced
+# internal Material frames, never lifted by any client request).  GTK3
+# takes the same side here: GTK_CSD=0 keeps plain GtkWindows
+# server-side decorated even if the user's environment set GTK_CSD=1.
+# (An app that explicitly installs a GtkHeaderBar still renders it —
+# as app content, inside the shell's own frame.)
+export GTK_CSD=0
 export GTK_THEME="$gtk_theme"
 gtk_theme_path=""
 IFS=: read -r -a xdg_data_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
@@ -121,7 +128,7 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     fi
 elif command -v systemctl >/dev/null 2>&1; then
     if ! systemctl --user import-environment \
-        DISPLAY XAUTHORITY GALAXY_SESSION GTK_THEME GTK_THEME_PATH \
+        DISPLAY XAUTHORITY GALAXY_SESSION GTK_CSD GTK_THEME GTK_THEME_PATH \
         XCURSOR_THEME XCURSOR_PATH \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
             XDG_SESSION_TYPE; then
@@ -247,6 +254,57 @@ if ! update_gtk_settings "$config_home/gtk-3.0/settings.ini"; then
 fi
 if ! update_gtk_settings "$config_home/gtk-4.0/settings.ini"; then
     warn "GTK4 may not use the bundled theme"
+fi
+
+install_adwaita_gtk4_override() {
+    local source=""
+    local candidate
+    for candidate in \
+            "$script_dir/../share/themes/$gtk_theme/gtk-4.0/adwaita-gtk4-override.css" \
+            "$script_dir/../Themes/gruvbox-theme-lite/gtk-4.0/adwaita-gtk4-override.css" \
+            "$XDG_DATA_HOME/themes/$gtk_theme/gtk-4.0/adwaita-gtk4-override.css"; do
+        if [[ -r "$candidate" ]]; then
+            source="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$source" ]]; then
+        local data_dir
+        for data_dir in "${xdg_data_dirs[@]}"; do
+            candidate="$data_dir/themes/$gtk_theme/gtk-4.0/adwaita-gtk4-override.css"
+            if [[ -r "$candidate" ]]; then
+                source="$candidate"
+                break
+            fi
+        done
+    fi
+    if [[ -z "$source" ]]; then
+        warn "cannot find the bundled GTK4 libadwaita override"
+        return 1
+    fi
+
+    local dir="$config_home/gtk-4.0"
+    local destination="$dir/gtk.css"
+    local tmp
+    if ! mkdir -p "$dir"; then
+        warn "cannot create GTK4 configuration directory: $dir"
+        return 1
+    fi
+    tmp=$(mktemp "$dir/.gtk.css.XXXXXX") || {
+        warn "cannot create a temporary GTK4 stylesheet in $dir"
+        return 1
+    }
+    if ! cp -- "$source" "$tmp" || ! chmod 644 "$tmp" ||
+            ! mv -f -- "$tmp" "$destination"; then
+        rm -f "$tmp"
+        warn "cannot install GTK4 libadwaita override: $destination"
+        return 1
+    fi
+    return 0
+}
+
+if ! install_adwaita_gtk4_override; then
+    warn "GTK4 libadwaita applications may not use the bundled override"
 fi
 if [[ "$configured" != true ]]; then
     warn "no session settings service accepted the theme; GTK settings files were updated"

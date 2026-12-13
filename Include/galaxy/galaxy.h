@@ -354,6 +354,10 @@ struct Client {
     unsigned hint_flags;
     int      offx, offy;        /* client offset inside the frame          */
     int      decw, dech;        /* frame insets: borders and title bar     */
+    int      content_left, content_right;   /* CSD insets the client   */
+    int      content_top, content_bottom;    /* draws around its content */
+    bool     extents_valid;      /* _GTK_FRAME_EXTENTS read and sane       */
+    bool     shaped_by_wm;       /* we set a Bounding shape on the client  */
     int      ws;
     bool     floating;
     bool     transient;
@@ -438,6 +442,20 @@ int  frame_shape_rectangles(int width, int height,
 void frame_draw(Client *c);
 void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
+/* ICCCM 4.1.5: tell a reparented client its real geometry with a
+ * synthetic ConfigureNotify (frame moves, refused requests, syncs). */
+void frame_send_configure(Client *c);
+/* the client's CSD insets as this shell applies them: the published
+ * _GTK_FRAME_EXTENTS when the client qualifies, zeros otherwise. */
+void frame_effective_extents(const Client *c,
+                              int *left, int *right,
+                              int *top, int *bottom);
+/* may the client's _GTK_FRAME_EXTENTS insets be applied (owned by the
+ * shell's forced-decoration policy, not by the client)? */
+bool frame_client_extents_supported(const Client *c);
+/* re-derive the frame insets for a client after a configuration change
+ * (titlebar position); re-applies its geometry and chrome. */
+void frame_update_decoration(Client *c);
 void frame_show(Client *c);                  /* map frame (fade-in)        */
 void frame_hide(Client *c);                  /* unmap frame, ICCCM iconic  */
 void frame_iconify(Client *c);               /* unmap only the frame       */
@@ -462,6 +480,13 @@ void ewmh_client_message(XClientMessageEvent *e);
 void ewmh_set_client_states(Client *c);
 void icccm_set_state(Client *c, int state);
 bool ewmh_is_dock(Window w);
+/* refresh a client's CSD insets from its current _GTK_FRAME_EXTENTS
+ * property (validated; invalid or missing publishes zeros) */
+void client_read_content_extents(Client *c);
+/* re-read WM_NORMAL_HINTS (min/max/base/increment) for a client */
+void client_read_size_hints(Client *c);
+/* publish _NET_FRAME_EXTENTS (the shell's own decoration insets) */
+void ewmh_set_frame_extents(Client *c);
 /* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
  * before ewmh_set_client_states() rewrites the property */
 bool ewmh_mapped_fullscreen(Window w);
@@ -471,6 +496,10 @@ extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
 extern Atom a_net_wm_moveresize;
 extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
+/* _GTK_FRAME_EXTENTS: advertised in _NET_SUPPORTED so GTK popup menus
+ * map ARGB; deliberately never read as an undecoration request — the
+ * shell forces its own window decoration (no CSD, non-overridable). */
+extern Atom a_gtk_frame_extents;
 
 /* ------------------------------------------------------------------ */
 /* Taskbar (Taskbar/taskbar.c) — the floating Material dock              */
@@ -487,6 +516,7 @@ Window taskbar_window(void);    /* dock window (None before init)         */
 Window taskbar_preview_window(void); /* hover preview strip, if created   */
 int   taskbar_height(void);     /* automatic dock extent from icon + padding */
 int   taskbar_corner_radius(void);
+bool  taskbar_animating(void);  /* dock slide/magnify still in flight   */
 int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
@@ -624,10 +654,42 @@ void popover_hide(void);
 bool popover_is_open(void);
 bool popover_is_window(GWindow w);             /* event routing              */
 void popover_button(const GalaxyPointerEvent *b); /* clicks + wheel inside  */
+void popover_motion(const GalaxyPointerEvent *m); /* hover glow, strip-local  */
+void popover_leave(void);                     /* pointer left the strip      */
 void popover_paint(void);                    /* repaint the strip          */
 void popover_tick(void);                     /* slide animation driver     */
 void popover_panel_changed(void);            /* relayout while open        */
 void popover_shutdown(void);
+
+
+/* ------------------------------------------------------------------ */
+/* Multiple displays (Common/display.c) — TODO.md section 3            */
+/* ------------------------------------------------------------------ */
+/* RandR outputs are enumerated through the backend vtable; the hotplug
+ * watch (displays_enumerate) runs on every RandR notify the compositor
+ * sees.  A NEW output raises the ask dialog (displays_ask): Mirror /
+ * Extend / Primary only, GNOME-style, applied asynchronously through
+ * xrandr via the syspoll runner — never a blocking system().  After
+ * the server acknowledges the change the whole shell re-derives its
+ * geometry (work area, tiling, panel, dock, wallpaper, EWMH). */
+void displays_enumerate(void);
+int  displays_count(void);
+const GalaxyOutput *displays_output(int i);
+void displays_ask(const GalaxyOutput *extra);
+void displays_apply_choice(int choice);   /* 1 mirror 2 extend 3 primary */
+void displays_dialog_open(void);
+void displays_dialog_close(void);
+bool displays_dialog_is_open(void);
+bool displays_dialog_is_window(GWindow w);
+void displays_dialog_paint(void);
+void displays_dialog_button(const GalaxyPointerEvent *ev);
+void displays_dialog_motion(const GalaxyPointerEvent *ev);
+void displays_dialog_key(const GalaxyKeyEvent *e);
+void displays_shutdown(void);
+/* The panel applet (registered in Applets/applets.c). */
+int  applet_displays_width(void);
+int  applet_displays_draw(Window w, int x);
+void applet_displays_click(void);
 
 /* Panel/session_menu.c — session actions dropdown. */
 void session_menu_toggle(int anchor_x, int anchor_w);

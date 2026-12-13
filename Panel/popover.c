@@ -14,6 +14,18 @@
  * region table (panel_region_begin/add), and popover_button() routes
  * presses through it — one list, two windows.
  *
+ * Two fixes over the original:
+ *   - the Cairo canvas is resized (gdraw_resize) to the strip's real
+ *     extent on every (re)show; a canvas still sized 1x1 never
+ *     painted the applets, which is why an overflowed nm-applet zone
+ *     looked empty (bug [1]: "not properly rendered").
+ *   - hover feedback: while the pointer is inside the strip, the
+ *     hovered applet gets the same eased glow the bar gives it, kept
+ *     in the popover's own window-local coordinates so the chip draws
+ *     exactly under the applet it belongs to (bug [2]: the old
+ *     popover-local rectangles leaked into the bar's hover table and
+ *     the button/glow drew misaligned).
+ *
  * Animation: the window starts exactly behind the panel (the panel is
  * kept raised above it) and glides down into place with the shared
  * exponential-approach easing — frame-rate independent, the same
@@ -36,6 +48,14 @@ static bool   s_mapped;           /* window mapped?                   */
 static double s_pos;              /* 0 = tucked behind the bar, 1 = out */
 static int    s_x, s_w, s_h;      /* current geometry                 */
 static unsigned long s_last_tick; /* animation clock                  */
+
+/* Per-applet popover hover state (window-local coordinates). */
+#define POPOVER_MAX 16
+static double s_hover[POPOVER_MAX];       /* eased glow 0..1         */
+static double s_hover_target[POPOVER_MAX];
+static int    s_hover_x0[POPOVER_MAX];    /* on-strip glow rect      */
+static int    s_hover_x1[POPOVER_MAX];
+static double s_glow[POPOVER_MAX];       /* the paint-time value     */
 
 /* ------------------------------------------------------------------ */
 /* Content measurement                                                 */
@@ -63,6 +83,12 @@ static int content_width(void)
     return w + 8 * (n - 1) + 2 * POPOVER_PAD;
 }
 
+/* Clamp a registry index into the per-applet popover arrays. */
+static int pidx(int i)
+{
+    return i >= 0 && i < POPOVER_MAX ? i : -1;
+}
+
 /* ------------------------------------------------------------------ */
 /* Painting                                                            */
 /* ------------------------------------------------------------------ */
@@ -72,7 +98,9 @@ static int content_width(void)
  * and blit once: a rounded glass surface (the compositor frosts the
  * backdrop behind it) with the overflowed applets at their cursor,
  * exactly like a slice of the bar.  The applets register their hit
- * rectangles into the shared region table for this window.
+ * rectangles into the shared region table for this window, and the
+ * per-applet glow rectangles are collected from those registrations
+ * (window-local, so the hover chip lands under the applet itself).
  */
 void popover_paint(void)
 {
@@ -81,6 +109,9 @@ void popover_paint(void)
 
     int H = panel_height();
     s_h = H;                                 /* same row height as bar */
+
+    for (int i = 0; i < POPOVER_MAX; i++)
+        s_hover_x0[i] = s_hover_x1[i] = 0;    /* reseeded per paint */
 
     panel_region_begin(s_win);
     gdraw_round_rect(s_win, theme_color_alpha(PAL_PANEL, 0xf2),
@@ -92,7 +123,24 @@ void popover_paint(void)
         if (!panel_applet_overflows(i))
             continue;
         panel_region_applet(i);
+        int p = pidx(i);
+        int x0 = cursor - 2;
         cursor = g_panel_applets[i].draw(s_win, cursor) + 8;
+        if (p >= 0) {                        /* glow rect for the applet */
+            s_hover_x0[p] = x0 < cursor - 10 ? x0 : cursor - 12;
+            s_hover_x1[p] = cursor - 8;
+        }
+    }
+    /* hover glow over the strip's own applets (the bar's paint uses
+     * the same recipe in Panel/panel.c) */
+    for (int p = 0; p < POPOVER_MAX; p++) {
+        double glow = s_glow[p];
+        if (glow <= 0.02 || s_hover_x1[p] <= s_hover_x0[p])
+            continue;
+        GalaxyColor tint = gcolor(255, 255, 255, (int)(0x20 * glow));
+        gdraw_round_rect(s_win, tint, (GalaxyColor){0},
+                         s_hover_x0[p], 2, s_hover_x1[p] - s_hover_x0[p],
+                         H - 4, 6);
     }
     gdraw_flush(s_win);
 }
@@ -111,7 +159,8 @@ static void create_window(void)
     if (s_win)
         return;
     GalaxySurfaceDesc desc = surface_desc(0, 0, 1, 1,
-                                          GEM_EXPOSE | GEM_PRESS,
+                                          GEM_EXPOSE | GEM_PRESS |
+                                          GEM_MOTION | GEM_LEAVE,
                                           true, true);
     s_win = backend_surface_create(&desc);
 }
@@ -140,8 +189,22 @@ static void popover_show(void)
     if (s_x < 8)
         s_x = 8;
 
-    s_pos = 0.0;                             /* tucked behind the bar  */
+    /*
+     * The canvas must match the window: a 1x1 creation-time canvas
+     * never grows on its own, so the applets painted into a buffer
+     * smaller than the strip and the popover rendered empty (bug [1]).
+     */
     backend_surface_configure(s_win, s_x, 0, (unsigned)s_w, (unsigned)s_h);
+    gdraw_resize(s_win, s_w, s_h);
+    gdraw_clear(s_win);
+
+    for (int i = 0; i < POPOVER_MAX; i++) {   /* fresh hover state */
+        s_hover[i] = 0.0;
+        s_hover_target[i] = 0.0;
+        s_glow[i] = 0.0;
+    }
+
+    s_pos = 0.0;                             /* tucked behind the bar  */
     backend_surface_map(s_win);
     backend_surface_raise(s_win);
     wm_restack_panel();                      /* the bar and the tray host
@@ -150,7 +213,7 @@ static void popover_show(void)
     s_open = true;
 
     /* menu-style grab: outside presses dismiss, inside ones act */
-    backend->grab_pointer(s_win, GEM_PRESS | GEM_RELEASE);
+    backend->grab_pointer(s_win, GEM_PRESS | GEM_RELEASE | GEM_MOTION);
 
     popover_paint();
 }
@@ -239,6 +302,48 @@ void popover_button(const GalaxyPointerEvent *ev)
     /* padding or a display-only applet: keep the strip open */
 }
 
+/*
+ * popover_motion() — the pointer moved inside the strip while it
+ * holds the grab: retarget the per-applet hover glow and repaint the
+ * old and new applets' rectangles only.  All coordinates are
+ * window-local, so the glow draws under the applet the pointer is
+ * actually over (bug [2]).
+ */
+void popover_motion(const GalaxyPointerEvent *ev)
+{
+    if (!s_mapped || ev->window != s_win)
+        return;
+
+    int applet = -1, action = 0;
+    if (panel_region_lookup(s_win, ev->x, ev->y, &applet, &action) &&
+            applet >= 0 && g_panel_applets[applet].click == nullptr)
+        applet = -1;                 /* display-only: no glow either */
+
+    int previous = -1;
+    for (int i = 0; i < g_panel_applet_count; i++) {
+        int p = pidx(i);
+        if (p < 0)
+            continue;
+        if (s_hover_target[p] > 0.0)
+            previous = p;
+        s_hover_target[p] = (i == applet) ? 1.0 : 0.0;
+    }
+    int target = pidx(applet);
+    if (target != previous) {
+        if (target >= 0 && s_hover[target] < 0.15)
+            s_hover[target] = 0.15;          /* instantly perceivable */
+        popover_paint();                     /* full repaint: cheap, and
+                                              * the glow is a fresh rect */
+    }
+}
+
+/* The pointer left the strip (grab still held): fade the glows out. */
+void popover_leave(void)
+{
+    for (int p = 0; p < POPOVER_MAX; p++)
+        s_hover_target[p] = 0.0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Animation + lifecycle hooks                                         */
 /* ------------------------------------------------------------------ */
@@ -247,34 +352,57 @@ void popover_button(const GalaxyPointerEvent *ev)
  * popover_tick() — advance the slide every main-loop pass: the window
  * glides between y=0 (fully tucked behind the bar) and its open
  * position just below the bar, with the shared exponential approach
- * so the speed is frame-rate independent and the stop is soft.
+ * so the speed is frame-rate independent and the stop is soft.  The
+ * hover glow eases with the same clock; a moved glow repaints the
+ * strip (it is one row tall).
  */
 void popover_tick(void)
 {
-    if (!s_mapped)
-        return;
+    if (s_mapped) {
+        unsigned long now = now_ms();
+        unsigned long elapsed = s_last_tick ? now - s_last_tick : 16;
+        s_last_tick = now;
+        if (elapsed > 100)
+            elapsed = 100;
 
-    unsigned long now = now_ms();
-    unsigned long elapsed = s_last_tick ? now - s_last_tick : 16;
-    s_last_tick = now;
-    if (elapsed > 100)
-        elapsed = 100;
+        double target = s_open ? 1.0 : 0.0;
+        if (fabs(target - s_pos) < 0.004) {
+            s_pos = target;
+            if (!s_open) {                   /* glide home: unmap      */
+                backend_surface_unmap(s_win);
+                s_mapped = false;
+                s_last_tick = 0;
+            }
+        } else {
+            s_pos = anim_exp_approach(s_pos, target, 90.0,
+                                      (double)elapsed);
+            int H = panel_height();
+            int y = (int)(0.5 + s_pos * (double)(H + POPOVER_DROP));
+            backend_surface_move(s_win, s_x, y);
+        }
 
-    double target = s_open ? 1.0 : 0.0;
-    if (fabs(target - s_pos) < 0.004) {
-        s_pos = target;
-        if (!s_open) {                       /* glide home: unmap      */
-            backend_surface_unmap(s_win);
-            s_mapped = false;
-            s_last_tick = 0;
+        /* hover glow easing, same recipe as the bar's panel_tick() */
+        if (s_mapped) {
+            bool glowed = false;
+            for (int p = 0; p < POPOVER_MAX; p++) {
+                if (fabs(s_hover[p] - s_hover_target[p]) < 0.01) {
+                    s_hover[p] = s_hover_target[p];
+                } else {
+                    s_hover[p] = anim_exp_approach(
+                        s_hover[p], s_hover_target[p], 120.0,
+                        (double)elapsed);
+                    glowed = true;
+                }
+                s_glow[p] = s_hover[p];
+            }
+            if (glowed)
+                popover_paint();
         }
         return;
     }
-    s_pos = anim_exp_approach(s_pos, target, 90.0, (double)elapsed);
 
-    int H = panel_height();
-    int y = (int)(0.5 + s_pos * (double)(H + POPOVER_DROP));
-    backend_surface_move(s_win, s_x, y);
+    /* not mapped: still advance the clock so a re-show starts clean */
+    s_last_tick = 0;
 }
 
 /*
@@ -303,6 +431,8 @@ void popover_panel_changed(void)
         backend_surface_configure(s_win, s_x,
                           (int)(0.5 + s_pos * (double)(panel_height() + POPOVER_DROP)),
                           (unsigned)s_w, (unsigned)s_h);
+        gdraw_resize(s_win, s_w, s_h);       /* canvas follows the window */
+        gdraw_clear(s_win);
     }
     popover_paint();
 }

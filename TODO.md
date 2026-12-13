@@ -146,8 +146,9 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 ## 7. Window manager and compositor (P2)
 
-- [ ] XDamage-based per-window damage tracking (README: the full scene repaints every frame)
-- [ ] Skip repaint when nothing changed (idle frame budget)
+- [x] Track per-window XDamage to trigger compositor frames and refresh changed GLX textures
+- [x] Skip compositor frames when the scene is idle
+- [ ] Limit GLX scene rendering to damaged regions (the XRender path already clips to dirty rectangles)
 - [ ] Vsync/Present extension support for tear-free output
 - [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
 - [x] Window snapping (half/quarter screen) and edge tiling
@@ -232,7 +233,7 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 4. Multi-monitor support (section 3)
 5. logind, UPower, lock screen, polkit agent (section 4)
 6. Notification actions and icons (section 5)
-7. Compositor damage tracking (section 7)
+7. GLX dirty-region rendering (section 7)
 8. Native applets and IPC (sections 6, 9)
 9. Wayland backend (section 10)
 10. Custom wallpaper selection and KDE/Qt theme integration (section 8)

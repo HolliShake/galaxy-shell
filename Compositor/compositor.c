@@ -47,6 +47,8 @@ static FN_RedirectWindow       f_redirect_window;
 static FN_UnredirectWindow     f_unredirect_window;
 
 static Window gl_overlay = None;
+static Atom cm_selection = None;
+static Window cm_selection_owner = None;
 static GLXContext gl_context;
 static GLXFBConfig gl_fbconfig;
 static GLXWindow gl_window;
@@ -70,6 +72,7 @@ static BlurLevel blur_levels[GL_BLUR_LEVELS];
 static GLuint blur_vao, blur_vbo;
 static GLuint blur_down_program, blur_up_program;
 static GLuint textured_program;
+static GLuint fill_program;
 static GLuint shadow_program;
 static bool gl_overlay_hidden;
 static bool glx_pixmap_failure_warned;
@@ -151,6 +154,45 @@ static const char *textured_fragment_shader =
     "out vec4 color;\n"
     "void main() {\n"
     "  color = texture(tex, uv) * opacity;\n"
+    "  if (radius > 0.0) {\n"
+    "    vec2 half_size = rect_size * 0.5;\n"
+    "    vec2 q = abs(local_pos - half_size) - (half_size - vec2(radius));\n"
+    "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n"
+    "    float aa = max(fwidth(d), 0.5);\n"
+    "    float coverage = 1.0 - smoothstep(-aa, aa, d);\n"
+    "    color *= coverage;\n"
+    "  }\n"
+    "}\n";
+/*
+ * The fill program — the same rounded-rect coverage math as the
+ * textured program, but a solid premultiplied color instead of a
+ * sampled texture.  It paints the Material surface backing the
+ * compositor slides under every WM-framed window (see the backing
+ * note at gl_draw_top()).
+ */
+static const char *fill_vertex_shader =
+    "#version 330 core\n"
+    "layout(location = 0) in vec2 position;\n"
+    "uniform vec4 rect;\n"
+    "uniform vec2 screen_size;\n"
+    "out vec2 local_pos;\n"
+    "void main() {\n"
+    "  vec2 unit = position * 0.5 + 0.5;\n"
+    "  vec2 pixel = rect.xy + unit * rect.zw;\n"
+    "  gl_Position = vec4(pixel.x / screen_size.x * 2.0 - 1.0,\n"
+    "                     1.0 - pixel.y / screen_size.y * 2.0, 0.0, 1.0);\n"
+    "  local_pos = unit * rect.zw;\n"
+    "}\n";
+static const char *fill_fragment_shader =
+    "#version 330 core\n"
+    "uniform vec4 fill_color;\n"          /* premultiplied */
+    "uniform float opacity;\n"
+    "uniform float radius;\n"
+    "uniform vec2 rect_size;\n"
+    "in vec2 local_pos;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "  color = fill_color * opacity;\n"
     "  if (radius > 0.0) {\n"
     "    vec2 half_size = rect_size * 0.5;\n"
     "    vec2 q = abs(local_pos - half_size) - (half_size - vec2(radius));\n"
@@ -444,6 +486,7 @@ typedef struct Top {
     bool     ghost;         /* fading-out close snapshot, lives in <ghosts> */
     bool     ghost_from_gl;
     int      ghost_radius;
+    bool     frame_backing;   /* a WM frame: draw the Material surface  */
     double   ghost_t0;      /* paint time the ghost's curve started         */
     double   ghost_a0;      /* the window's opacity when it was snapshotted */
     unsigned order;         /* last index in the root stacking order      */
@@ -462,6 +505,8 @@ typedef struct Top {
     bool      gl_dirty;
     bool      unredirected;
     bool      gl_has_alpha;
+    XRectangle *shape;          /* XShape outline; nullptr = rectangular */
+    int       shape_n;
     struct Top *next;
 } Top;
 
@@ -559,10 +604,14 @@ static void top_release_buffers(Top *t)
     t->move_gl_texture = 0;
     t->ghost_from_gl = false;
     t->ghost_radius = 0;
-    if (t->blur_texture)
+    t->frame_backing = false;
         glDeleteTextures(1, &t->blur_texture);
     t->blur_texture = 0;
     t->blur_valid = false;
+    if (t->shape)
+        XFree(t->shape);
+    t->shape = nullptr;
+    t->shape_n = 0;
     if (t->shadow_glx_pix) {
         if (glx_release_texture) {
             /* same rule as the window pixmap above: release from OUR
@@ -719,6 +768,7 @@ static bool top_rounded_mask_create(Top *t, int w, int h, int radius)
  * shadow helpers.)
  */
 static bool top_is_panel(Top *t);
+static bool top_is_chrome(Top *t);
 
 /*
  * top_shadow_margin() — how far the shadow canvas extends past the
@@ -729,8 +779,8 @@ static bool top_is_panel(Top *t);
 static int top_shadow_margin(Top *t)
 {
     if (top_is_panel(t))
-        return 6;                     /* panel: minimal Material shadow */
-    return 14;
+        return 4;                     /* panel: shadow-xs               */
+    return 6;                          /* windows/dock: shadow-sm        */
 }
 
 static bool top_shadow_create(Top *t, int w, int h)
@@ -740,10 +790,21 @@ static bool top_shadow_create(Top *t, int w, int h)
     bool panel = top_is_panel(t);
     int margin = top_shadow_margin(t);
     Client *framed_client = wm_find_frame(t->w);
-    int radius = dock ? taskbar_corner_radius()
-        : frame_client_corner_radius(framed_client);
+    int radius = 0;
+    if (dock)
+        radius = taskbar_corner_radius();
+    else if (framed_client)
+        radius = frame_client_corner_radius(framed_client);
     if (panel)
         radius = 0;        /* the panel bar is square, never rounded */
+    /* Shell-owned rounded surfaces (menus, OSD, popover) are not wm
+     * clients; wm_find_frame() is NULL and the generic radius would be
+     * the *client* 16 instead of the 12px shape they actually draw.
+     * Their shadow must follow their own frame, or the gaussian hugs
+     * a tighter corner than the surface does. */
+    if (sni_menu_is_window(t->w) || session_menu_is_window(t->w) ||
+            osd_is_window(t->w) || popover_is_window(t->w))
+        radius = 12;
     if (t->shadow_pic && t->shadow_w == w && t->shadow_h == h &&
             t->shadow_radius == radius)
         return true;
@@ -790,20 +851,35 @@ static bool top_shadow_create(Top *t, int w, int h)
         radius = max_radius;
     double cx = margin + 1.0 + w / 2.0;
     double cy = margin + 2.0 + h / 2.0;
-    double sigma = panel ? 2.0 : 4.0;
-    /* The panel reads as Material elevation 2: a tight, low-opacity
-     * falloff (sigma 2) that fades within a few pixels below the bar.
-     * Windows keep the wider, softer cast; the dock sits on the mid
-     * value it always had. */
-    double strength = panel ? 0.28 : (dock ? 0.12 : 0.08);
+    /* Tailwind shadow-xs / shadow-sm scale: a tight single gaussian
+     * with a 1px downward drop and low opacity — the minimal "card
+     * lift" look, no ambient spread at all.  One flat wide gaussian
+     * read as a smudge/torch around the whole surface; this keeps
+     * the falloff inside a few pixels.
+     *   windows/dock  shadow-sm: sigma 1.5 @ 0.07 (≈ rgb(0 0 0 / 0.05-0.07)
+     *                + 1px drop)
+     *   panel        shadow-xs: sigma 1.0 @ 0.10, no drop
+     */
+    double key_sigma = panel ? 1.0 : 1.5;
+    double key_strength = panel ? 0.10 : 0.07;
+    double amb_sigma = 0.0;                /* no ambient layer: minimal */
+    double amb_strength = 0.0;
+    double drop = panel ? 0.0 : 1.0;       /* 1px drop, like Tailwind */
+    double cy_shadow = cy + drop;
     for (int sy = 0; sy < src_h; sy++) {
         double py = ((double)sy + 0.5) * canvas_h / src_h;
         for (int sx = 0; sx < src_w; sx++) {
             double px = ((double)sx + 0.5) * canvas_w / src_w;
-            double d = rounded_rect_distance(px, py, cx, cy,
+            double d = rounded_rect_distance(px, py, cx, cy_shadow,
                                              w / 2.0, h / 2.0, radius);
             if (d > 0.0) {
-                double alpha = strength * exp(-(d * d) / (2.0 * sigma * sigma));
+                double alpha = key_strength *
+                    exp(-(d * d) / (2.0 * key_sigma * key_sigma));
+                if (amb_sigma > 0.0)
+                    alpha += amb_strength *
+                        exp(-(d * d) / (2.0 * amb_sigma * amb_sigma));
+                if (alpha > 1.0)
+                    alpha = 1.0;
                 pixels[(size_t)sy * src_w + sx] =
                     (uint32_t)(alpha * 255.0 + 0.5) << 24;
             }
@@ -1054,17 +1130,67 @@ void compositor_release_wallpaper_texture(void)
     wallpaper_texture_source = None;
 }
 
+/*
+ * gl_fbconfig_for_depth() — texture-from-pixmap needs a config whose
+ * visual depth equals the pixmap depth.  Binding a 32-bit ARGB pixmap
+ * through a 24-bit config can drop its alpha on some drivers, which
+ * turns transparent rounded corners black.
+ */
+static GLXFBConfig gl_fbconfig_for_depth(unsigned depth)
+{
+    static GLXFBConfig cache[33];
+    if (depth > 32)
+        return nullptr;
+    if (cache[depth])
+        return cache[depth];
+
+    int count = 0;
+    GLXFBConfig *configs = glXGetFBConfigs(dpy, nscreen, &count);
+    int bind_attr = depth == 32 ? GLX_BIND_TO_TEXTURE_RGBA_EXT
+                                : GLX_BIND_TO_TEXTURE_RGB_EXT;
+    for (int i = 0; configs && i < count; i++) {
+        XVisualInfo *vi = glXGetVisualFromFBConfig(dpy, configs[i]);
+        if (!vi)
+            continue;
+        bool same_depth = (unsigned)vi->depth == depth;
+        XFree(vi);
+        int drawable = 0, bindable = 0, targets = 0;
+        glXGetFBConfigAttrib(dpy, configs[i], GLX_DRAWABLE_TYPE, &drawable);
+        glXGetFBConfigAttrib(dpy, configs[i], bind_attr, &bindable);
+        glXGetFBConfigAttrib(dpy, configs[i],
+                             GLX_BIND_TO_TEXTURE_TARGETS_EXT, &targets);
+        if (same_depth && (drawable & GLX_PIXMAP_BIT) && bindable &&
+                (targets & GLX_TEXTURE_2D_BIT_EXT)) {
+            cache[depth] = configs[i];
+            break;
+        }
+    }
+    if (configs)
+        XFree(configs);
+    return cache[depth];
+}
+
 static GLuint gl_texture_from_pixmap(Pixmap source, bool has_alpha,
                                      GLXPixmap *glx_pix,
                                      GLuint *texture)
 {
+    Window geometry_root;
+    int gx, gy;
+    unsigned gw, gh, border, depth = 0;
+    if (!XGetGeometry(dpy, source, &geometry_root, &gx, &gy, &gw, &gh,
+                      &border, &depth))
+        return 0;
+    GLXFBConfig config = gl_fbconfig_for_depth(depth);
+    if (!config)
+        config = gl_fbconfig;
+    has_alpha = has_alpha && depth == 32;
     const int attrs[] = {
         GLX_TEXTURE_TARGET_EXT, GLX_TEXTURE_2D_EXT,
         GLX_TEXTURE_FORMAT_EXT,
             has_alpha ? GLX_TEXTURE_FORMAT_RGBA_EXT : GLX_TEXTURE_FORMAT_RGB_EXT,
         None
     };
-    *glx_pix = glXCreatePixmap(dpy, gl_fbconfig, source, attrs);
+    *glx_pix = glXCreatePixmap(dpy, config, source, attrs);
     if (!*glx_pix) {
         if (!glx_pixmap_failure_warned) {
             fprintf(stderr, GALAXY_NAME
@@ -1295,18 +1421,31 @@ static void gl_draw_textured_rounded(GLuint texture, int x, int y, int w, int h,
 {
     if (!texture || w <= 0 || h <= 0 || alpha <= 0.0)
         return;
-    (void)radius;
-    glUseProgram(0);
-    glBindVertexArray(0);
+    /* The textured program's fragment shader already computes the
+     * rounded-rect coverage (radius + rect_size uniforms); the old
+     * immediate-mode quad path ignored the radius, so translucent
+     * surfaces — the blur behind them included — drew as a square
+     * that visibly overflowed the window's border-radius. */
+    glUseProgram(textured_program);
+    glUniform1i(glGetUniformLocation(textured_program, "tex"), 0);
+    glUniform4f(glGetUniformLocation(textured_program, "rect"),
+                (float)x, (float)y, (float)w, (float)h);
+    glUniform4f(glGetUniformLocation(textured_program, "tex_rect"),
+                (float)tx0, (float)ty0, (float)tx1, (float)ty1);
+    glUniform2f(glGetUniformLocation(textured_program, "screen_size"),
+                (float)sw, (float)sh);
+    glUniform1f(glGetUniformLocation(textured_program, "opacity"),
+                (float)alpha);
+    glUniform1f(glGetUniformLocation(textured_program, "radius"),
+                (float)(radius > 0.0 ? radius : 0.0));
+    glUniform2f(glGetUniformLocation(textured_program, "rect_size"),
+                (float)w, (float)h);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
-    glColor4d(alpha, alpha, alpha, alpha);
-    glBegin(GL_QUADS);
-    glTexCoord2d(tx0, ty0); glVertex2i(x, y);
-    glTexCoord2d(tx1, ty0); glVertex2i(x + w, y);
-    glTexCoord2d(tx1, ty1); glVertex2i(x + w, y + h);
-    glTexCoord2d(tx0, ty1); glVertex2i(x, y + h);
-    glEnd();
+    glBindVertexArray(blur_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glUseProgram(0);
 }
 
 static void gl_draw_textured(GLuint texture, int x, int y, int w, int h,
@@ -1315,6 +1454,38 @@ static void gl_draw_textured(GLuint texture, int x, int y, int w, int h,
 {
     gl_draw_textured_rounded(texture, x, y, w, h, alpha,
                              tx0, ty0, tx1, ty1, 0.0);
+}
+
+/*
+ * gl_fill_rounded() — solid rounded rectangle in the ONE /
+ * ONE_MINUS_SRC_ALPHA blend the paint loop runs.  <c> is straight
+ * alpha; the uniform carries it premultiplied.  This is the Material
+ * surface backing every WM-framed window is drawn over — see the
+ * backing note at gl_draw_top().
+ */
+static void gl_fill_rounded(GalaxyColor c, int x, int y, int w, int h,
+                             double alpha, double radius)
+{
+    if (w <= 0 || h <= 0 || alpha <= 0.0)
+        return;
+    glUseProgram(fill_program);
+    glUniform4f(glGetUniformLocation(fill_program, "rect"),
+                (float)x, (float)y, (float)w, (float)h);
+    glUniform2f(glGetUniformLocation(fill_program, "screen_size"),
+                (float)sw, (float)sh);
+    glUniform4f(glGetUniformLocation(fill_program, "fill_color"),
+                (float)(c.r * c.a), (float)(c.g * c.a),
+                (float)(c.b * c.a), (float)c.a);
+    glUniform1f(glGetUniformLocation(fill_program, "opacity"),
+                (float)alpha);
+    glUniform1f(glGetUniformLocation(fill_program, "radius"),
+                (float)(radius > 0.0 ? radius : 0.0));
+    glUniform2f(glGetUniformLocation(fill_program, "rect_size"),
+                (float)w, (float)h);
+    glBindVertexArray(blur_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glUseProgram(0);
 }
 
 static void gl_blur_storage(int width, int height)
@@ -1378,7 +1549,8 @@ static void gl_blur_pass(GLuint program, const BlurLevel *source,
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
-static void gl_blur_region(Top *top, int x, int y, int width, int height)
+static void gl_blur_region(Top *top, int x, int y, int width, int height,
+                           double clip_radius)
 {
     if (x < 0) {
         width += x;
@@ -1400,8 +1572,8 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height)
             top->blur_w == width && top->blur_h == height &&
             top->blur_config_generation == config_gen &&
             !damage_intersects(x, y, width, height)) {
-        gl_draw_textured(top->blur_texture, x, y, width, height, 1.0,
-                         0.0, 1.0, 1.0, 0.0);
+        gl_draw_textured_rounded(top->blur_texture, x, y, width, height,
+                                 1.0, 0.0, 1.0, 1.0, 0.0, clip_radius);
         return;
     }
     gl_blur_storage(width, height);
@@ -1448,10 +1620,66 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height)
     }
     glEnable(GL_SCISSOR_TEST);
     glScissor(x, sh - (y + height), width, height);
-    gl_draw_textured(blur_levels[0].texture, x, y, width, height, 1.0,
-                     0.0, (double)height / blur_levels[0].capacity_h,
-                     (double)width / blur_levels[0].capacity_w,
-                     0.0);
+    gl_draw_textured_rounded(blur_levels[0].texture, x, y, width, height,
+                             1.0, 0.0,
+                             (double)height / blur_levels[0].capacity_h,
+                             (double)width / blur_levels[0].capacity_w,
+                             0.0, clip_radius);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+/*
+ * top_query_shape() — remember the XShape bounding outline of an unframed
+ * popup.  Pixels outside it are undefined (usually black) in the named
+ * pixmap and must not be drawn.
+ */
+static void top_query_shape(Top *t)
+{
+    if (t->w == None)                /* a ghost keeps its last outline */
+        return;
+    if (t->shape)
+        XFree(t->shape);
+    t->shape = nullptr;
+    t->shape_n = 0;
+    if (wm_find_frame(t->w))         /* framed clients use the radius path */
+        return;
+
+    int bounding = 0, clip = 0, bx, by, cx, cy;
+    unsigned bw, bh, cw, ch;
+    if (!XShapeQueryExtents(dpy, t->w, &bounding, &bx, &by, &bw, &bh,
+                            &clip, &cx, &cy, &cw, &ch) || !bounding)
+        return;
+    int n = 0, order = 0;
+    t->shape = XShapeGetRectangles(dpy, t->w, ShapeBounding, &n, &order);
+    t->shape_n = t->shape ? n : 0;
+}
+
+/*
+ * gl_draw_top_texture() — draw a window texture, limited to its XShape
+ * outline when it has one (scaled along with pop-in and close animations).
+ */
+static void gl_draw_top_texture(const Top *t, GLuint texture, int x, int y,
+                                int w, int h, double alpha, double radius)
+{
+    if (!t->shape || t->wd < 1 || t->ht < 1) {
+        gl_draw_textured_rounded(texture, x, y, w, h,
+                                 alpha, 0.0, 0.0, 1.0, 1.0, radius);
+        return;
+    }
+    double sx = (double)w / t->wd, sy = (double)h / t->ht;
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < t->shape_n; i++) {
+        const XRectangle *r = &t->shape[i];
+        int x0 = x + (int)lround(r->x * sx);
+        int y0 = y + (int)lround(r->y * sy);
+        int x1 = x + (int)lround((r->x + r->width) * sx);
+        int y1 = y + (int)lround((r->y + r->height) * sy);
+        if (x1 <= x0 || y1 <= y0)
+            continue;
+        glScissor(x0, sh - y1, x1 - x0, y1 - y0);
+        gl_draw_textured_rounded(texture, x, y, w, h,
+                                 alpha, 0.0, 0.0, 1.0, 1.0, radius);
+    }
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -1497,6 +1725,7 @@ static bool gl_top_texture(Top *t)
         }
         t->gl_bound = true;
         t->gl_dirty = false;
+        top_query_shape(t);
         if (t->w != None && damage_available && !t->dmg && f_damage_create)
             t->dmg = f_damage_create(dpy, t->w,
                                      GALAXY_DAMAGE_REPORT_RAW_RECTANGLES);
@@ -1518,6 +1747,7 @@ static bool gl_top_texture(Top *t)
         glx_bind_texture(dpy, t->glx_pix, GLX_FRONT_LEFT_EXT, nullptr);
         t->gl_bound = true;
         t->gl_dirty = false;
+        top_query_shape(t);
     }
     return true;
 }
@@ -1717,6 +1947,7 @@ static void gl_blur_init(void)
                                        textured_fragment_shader);
     shadow_program = gl_link_program(textured_vertex_shader,
                                      shadow_fragment_shader);
+    fill_program = gl_link_program(fill_vertex_shader, fill_fragment_shader);
     static const GLfloat vertices[] = {
         -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f,
         -1.0f,  1.0f, 1.0f, -1.0f,  1.0f, 1.0f,
@@ -1755,11 +1986,14 @@ static void gl_blur_shutdown(void)
         glDeleteProgram(textured_program);
     if (shadow_program)
         glDeleteProgram(shadow_program);
+    if (fill_program)
+        glDeleteProgram(fill_program);
     if (blur_vbo)
         glDeleteBuffers(1, &blur_vbo);
     if (blur_vao)
         glDeleteVertexArrays(1, &blur_vao);
-    blur_down_program = blur_up_program = textured_program = shadow_program = 0;
+    blur_down_program = blur_up_program = textured_program =
+        shadow_program = fill_program = 0;
     blur_vbo = blur_vao = 0;
 }
 
@@ -1848,6 +2082,67 @@ static void glx_init(void)
             renderer ? renderer : "unknown");
 }
 
+static void compositor_claim_cm_selection(void)
+{
+    char name[64];
+    snprintf(name, sizeof name, "_NET_WM_CM_S%d", nscreen);
+    cm_selection = XInternAtom(dpy, name, False);
+
+    Window current_owner = XGetSelectionOwner(dpy, cm_selection);
+    if (current_owner != None) {
+        fprintf(stderr, GALAXY_NAME
+                ": compositing manager selection %s already owned by "
+                "0x%lx; leaving it alone\n",
+                name, (unsigned long)current_owner);
+        cm_selection = None;
+        return;
+    }
+
+    XSetWindowAttributes attrs = {0};
+    attrs.override_redirect = True;
+    cm_selection_owner = XCreateWindow(
+        dpy, root, 0, 0, 1, 1, 0, 0, InputOnly, CopyFromParent,
+        CWOverrideRedirect, &attrs);
+    if (cm_selection_owner == None) {
+        fprintf(stderr, GALAXY_NAME
+                ": could not create compositing manager selection window\n");
+        cm_selection = None;
+        return;
+    }
+
+    XSetSelectionOwner(dpy, cm_selection, cm_selection_owner, CurrentTime);
+    if (XGetSelectionOwner(dpy, cm_selection) != cm_selection_owner) {
+        fprintf(stderr, GALAXY_NAME
+                ": could not claim compositing manager selection %s\n", name);
+        XDestroyWindow(dpy, cm_selection_owner);
+        cm_selection_owner = None;
+        cm_selection = None;
+        return;
+    }
+
+    /* Publish the owner as a root property too (the freedesktop
+     * compositing-manager convention).  GTK probes the selection owner,
+     * but Qt, Chromium/Electron, JavaFX and SDL read the root property
+     * — without it they render as if no compositor existed, which is
+     * exactly what makes their translucent windows turn opaque. */
+    XChangeProperty(dpy, root, cm_selection, XA_WINDOW, 32, PropModeReplace,
+                    (unsigned char *)&cm_selection_owner, 1);
+}
+
+static void compositor_release_cm_selection(void)
+{
+    if (cm_selection_owner == None)
+        return;
+    if (cm_selection != None &&
+            XGetSelectionOwner(dpy, cm_selection) == cm_selection_owner) {
+        XSetSelectionOwner(dpy, cm_selection, None, CurrentTime);
+        XDeleteProperty(dpy, root, cm_selection);
+    }
+    XDestroyWindow(dpy, cm_selection_owner);
+    cm_selection_owner = None;
+    cm_selection = None;
+}
+
 /*
  * compositor_init() — try to bring the compositor up, fall back if not.
  *
@@ -1880,6 +2175,7 @@ void compositor_init(bool force_off)
                     f_redirect_subwindows(dpy, root, COMPOSITE_REDIRECT_MANUAL);
                     glx_init();
                     g_composite = true;
+                    compositor_claim_cm_selection();
                     pre_scan_existing();
                 }
             }
@@ -1931,6 +2227,7 @@ void compositor_init(bool force_off)
  */
 void compositor_shutdown(void)
 {
+    compositor_release_cm_selection();
     if (!g_composite)
         return;
     if (gl_ready)
@@ -1990,7 +2287,7 @@ void compositor_shutdown(void)
  */
 void compositor_track_create(Window w, bool override_redirect)
 {
-    (void)override_redirect;              /* even OR windows composite */
+    (void)override_redirect;
     if (g_composite)
         top_get(w);
 }
@@ -2093,8 +2390,16 @@ static bool top_make_ghost(Top *t)
     GLuint gpu_snapshot = 0;
     bool from_gpu = gl_ready && t->glx_pix && t->gl_texture &&
         gl_copy_texture(t->gl_texture, t->wd, t->ht, &gpu_snapshot);
-    int gpu_radius = from_gpu
-        ? frame_client_corner_radius(wm_find_frame(t->w)) : 0;
+    Client *framed_client = wm_find_frame(t->w);
+    int gpu_radius = from_gpu && framed_client
+        ? frame_client_corner_radius(framed_client) : 0;
+    /* Shell-owned rounded surfaces round their own corners via alpha;
+     * a closing menu/toast ghost must not be clipped with the client
+     * radius (16) either — see the draw path note above. */
+    if (from_gpu && (sni_menu_is_window(t->w) ||
+            session_menu_is_window(t->w) || osd_is_window(t->w) ||
+            popover_is_window(t->w)))
+        gpu_radius = 0;
 
     Picture source = None;
     int gx = t->x, gy = t->y, gw = t->wd, gh = t->ht;
@@ -2135,7 +2440,12 @@ static bool top_make_ghost(Top *t)
                          from_scene ? gx : 0, from_scene ? gy : 0, 0, 0,
                          0, 0, (unsigned)gw, (unsigned)gh);
     }
+    XRectangle *shape = t->shape; /* the ghost keeps the window's outline */
+    int shape_n = t->shape_n;
+    t->shape = nullptr;
     top_release_buffers(t);      /* out with the old, in with the copy */
+    t->shape = shape;
+    t->shape_n = shape_n;
     top_unlink(t);
     t->w = None;                 /* no longer a window of its own */
     if (from_gpu)
@@ -2151,6 +2461,7 @@ static bool top_make_ghost(Top *t)
     t->ghost = true;
     t->ghost_from_gl = from_gpu;
     t->ghost_radius = gpu_radius;
+    t->frame_backing = framed_client != nullptr;
     t->ghost_t0 = -1.0;          /* latched on the first painted frame */
     t->no_pic = false;
     t->mapped = true;            /* still drawn this frame */
@@ -2614,6 +2925,10 @@ bool compositor_needs_paint(void)
 {
     if (tree_dirty || damage_n > 0 || damage_full || ghosts || warps)
         return true;
+    if (taskbar_animating() || popover_is_open())
+        return true;      /* the dock slide / popover glide: keep
+                            repainting at the frame rate even while the
+                            XMoveWindow round trip is still in flight */
     for (Top *t = tops; t; t = t->next) {
         if (!t->mapped || t->no_pic)
             continue;
@@ -2845,6 +3160,31 @@ static bool top_is_panel(Top *t)
 }
 
 /*
+ * top_is_chrome() — is this tracked toplevel shell chrome rather than a
+ * client window?  The chrome set: the top panel, the XEmbed tray host,
+ * the floating dock and its preview, the menus / popovers / bubbles we
+ * spawn at a bar's edge, and the launcher and Settings overlays.
+ *
+ * Chrome ordering rule (the compositor side of it): a client window is
+ * free to overlap the bars — geometry is never clamped away from them —
+ * but the bars always render above any window.  The WM keeps the X
+ * stack that way for input too (wm_restack_panel()); paint order here
+ * is the backstop, re-asserting the same rule visually even if some
+ * stacking race on the X side slipped a frame through.
+ */
+static bool top_is_chrome(Top *t)
+{
+    return top_is_panel(t) ||
+           t->w == tray_window() ||
+           t->w == taskbar_window() ||
+           t->w == taskbar_preview_window() ||
+           t->w == launcher_window() ||
+           sni_menu_is_window(t->w) || session_menu_is_window(t->w) ||
+           popover_is_window(t->w) || displays_dialog_is_window(t->w) ||
+           osd_is_window(t->w) || settings_is_window(t->w);
+}
+
+/*
  * want_shadow() — should this window cast a soft shadow?
  * No shadow resource or nearly transparent windows: no. Full-screen
  * covers (launcher, fully maximized clients) and windows mid-genie-warp
@@ -2870,6 +3210,8 @@ static bool want_shadow(Top *t, int x, int y, int w, int h)
         return false;
     if (osd_is_window(t->w))
         return false;
+    if (popover_is_window(t->w))
+        return false;   /* glass strip: shadow bleeds past its corners */
     if (top_is_panel(t))                 /* the panel: its own minimal  */
         return true;                     /* Material shadow (below)     */
     if (h <= panel_height() + 4 && y <= 2)   /* other top strips: flush */
@@ -3345,11 +3687,16 @@ static void ghost_paint(unsigned at)
     }
 }
 
+static double frame_backing(const Client *c);  /* Material backing helper */
+
 static void gl_draw_warp(const Warp *w, Top *t)
 {
     int bands = w->fh < warp_bands() ? w->fh : warp_bands();
     if (bands < 1)
         return;
+    Client *warp_client = wm_find_frame(t->w);
+    double warp_radius = frame_backing(warp_client);
+    GalaxyColor warp_surface = theme_color(PAL_PANEL);
     for (int i = 0; i < bands; i++) {
         int src_y = i * w->fh / bands;
         int src_bottom = (i + 1) * w->fh / bands;
@@ -3369,12 +3716,48 @@ static void gl_draw_warp(const Warp *w, Top *t)
         int dest_bottom =
             (int)lround((w->fy + src_bottom) * (1.0 - bottom_e) +
                         w->ty * bottom_e);
+        /* a genie band of a framed window rides on the Material backing
+         * too — its texture row can carry the client's transparent
+         * margins, which must read as shell surface, not desktop */
+        if (warp_radius >= 0.0)
+            gl_fill_rounded(warp_surface,
+                            (int)lround(cx - dest_w / 2.0), dest_y,
+                            dest_w, dest_bottom - dest_y, 1.0, 0.0);
         gl_draw_textured(t->gl_texture,
                          (int)lround(cx - dest_w / 2.0), dest_y,
                          dest_w, dest_bottom - dest_y, 1.0,
                          0.0, (double)src_y / w->fh,
                          1.0, (double)src_bottom / w->fh);
     }
+}
+
+/*
+ * frame_backing() — the Material surface behind one WM frame.
+ *
+ * A redirected client window's pixels reach its frame's offscreen
+ * pixmap with Src semantics: every pixel the client leaves
+ * transparent — the CSD shadow margins of Electron/GTK apps,
+ * translucent windows, plain unpainted padding — ERASES the
+ * frame's own surface paint there.  Drawn over the desktop, those
+ * holes would let the wallpaper bleed through the decorated
+ * window.  This shell owns every decoration by policy, so the
+ * backing is the same Material surface frame_draw() paints and
+ * the frame's exact rounded outline; the frame texture (chrome +
+ * client) blends over it and every hole reads as shell surface,
+ * never as desktop.  Returns the corner radius to fill with.
+ */
+static double frame_backing(const Client *c)
+{
+    return c && !c->fullscreen ? frame_client_corner_radius((Client *)c) : -1.0;
+}
+
+static void frame_backing_fill(double radius, GalaxyColor surface,
+                                int x, int y, int w, int h,
+                                double alpha, double scale)
+{
+    if (radius < 0.0 || w <= 0 || h <= 0 || alpha <= 0.0)
+        return;
+    gl_fill_rounded(surface, x, y, w, h, alpha, radius * scale);
 }
 
 static void gl_draw_top(Top *t)
@@ -3450,9 +3833,16 @@ static void gl_draw_top(Top *t)
         x = t->gx + (t->wd - w) / 2;
         y = t->gy + (t->ht - h) / 2;
         double alpha = t->alpha * (t->ghost_from_gl ? t->opacity : 1.0);
-        gl_draw_textured_rounded(t->gl_texture, x, y, w, h,
-                                 alpha, 0.0, 0.0, 1.0, 1.0,
-                                 t->ghost_radius * shrink);
+        if (t->frame_backing) {
+            /* a fading frame fades its Material backing with it.  The
+             * ghost_radius latches 0 for pixmap-source ghosts; those
+             * need the square fill their texture is clipped to. */
+            double br = t->ghost_radius > 0 ? t->ghost_radius : 0.0;
+            frame_backing_fill(br, theme_color(PAL_PANEL),
+                               x, y, w, h, alpha, shrink);
+        }
+        gl_draw_top_texture(t, t->gl_texture, x, y, w, h,
+                            alpha, t->ghost_radius * shrink);
         return;
     }
 
@@ -3507,23 +3897,47 @@ static void gl_draw_top(Top *t)
     double alpha = t->alpha * t->opacity;
     if (blur_enabled() && t->gl_has_alpha && alpha > 0.01) {
         if (t->w == taskbar_window()) {
-            gl_blur_region(t, x, y, w, h);
+            gl_blur_region(t, x, y, w, h, taskbar_corner_radius());
         } else if (t->w == launcher_window()) {
             int lx, ly, lw, lh;
             launcher_dialog_rect(&lx, &ly, &lw, &lh);
-            gl_blur_region(t, lx - 8, ly - 8, lw + 16, lh + 16);
+            gl_blur_region(t, lx, ly, lw, lh, 16.0);
         } else if (popover_is_window(t->w) || osd_is_window(t->w)) {
-            gl_blur_region(t, x - 8, y - 8, w + 16, h + 16);
+            gl_blur_region(t, x, y, w, h, 12.0);
         }
     }
-    int radius = frame_client_corner_radius(wm_find_frame(t->w));
+    Client *framed_client = wm_find_frame(t->w);
+    /* Only WM-framed clients have a compositor-owned radius. Unframed
+     * popups must provide their own alpha corners; RGB pixels do not
+     * contain enough information to infer a CSS border radius. */
+    int radius = framed_client ? frame_client_corner_radius(framed_client) : 0;
     if (top_is_panel(t))
         radius = 0;             /* the panel bar is never rounded */
+    /* Shell-owned surfaces — the tray/session menus, the OSD bubbles
+     * and toasts, the popover strip — draw their own rounded frames
+     * with alpha (gdraw_round_rect).  They are not wm clients, so
+     * wm_find_frame() returns NULL and the generic path would clip
+     * them with the *client* radius (16): tighter than the 12px shape
+     * they draw, it eats the outer half of their 2px border stroke
+     * in the corners — the border reads 2px on the sides and ~1px,
+     * "erased", at the arcs.  Their own alpha already rounds the
+     * corners; skip the double clipping entirely. */
+    if (sni_menu_is_window(t->w) || session_menu_is_window(t->w) ||
+            osd_is_window(t->w) || popover_is_window(t->w))
+        radius = 0;
     GLuint texture = t->move_gl_texture
         ? t->move_gl_texture : t->gl_texture;
-    gl_draw_textured_rounded(texture, x, y, pop_w, pop_h,
-                             alpha, 0.0, 0.0, 1.0, 1.0,
-                             radius * pop);
+    if (framed_client) {
+        t->frame_backing = true;    /* latch for the closing ghost */
+        /* compositor-side Material backing — see frame_backing().  The
+         * backing follows the same animated rect, pop scale, fade alpha
+         * and corner radius as the texture draw right below. */
+        frame_backing_fill(frame_backing(framed_client),
+                           theme_color(PAL_PANEL),
+                           x, y, pop_w, pop_h, alpha, pop);
+    }
+    gl_draw_top_texture(t, texture, x, y, pop_w, pop_h,
+                        alpha, radius * pop);
     if (alpha > 0.01)
         t->drawn_no = frame_no;
 }
@@ -3603,8 +4017,19 @@ static void gl_compositor_paint(double t)
             ghost_pp = &ghost->next;
         }
     }
-    for (unsigned i = 0; i < n; i++)
-        gl_draw_top(top_get(children[i]));
+    /* Chrome ordering rule: client windows first, then the shell's own
+     * surfaces (panel, tray host, dock, menus, popovers, bubbles) on
+     * top — even when a window overlaps the bars, the bars win. */
+    for (unsigned i = 0; i < n; i++) {
+        Top *tp = top_get(children[i]);
+        if (!top_is_chrome(tp))
+            gl_draw_top(tp);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        Top *tp = top_get(children[i]);
+        if (top_is_chrome(tp))
+            gl_draw_top(tp);
+    }
 
     gl_debug_check("frame");
     glXSwapBuffers(dpy, gl_window);
@@ -3759,10 +4184,27 @@ void compositor_paint(double t)
     wallpaper_paint(root_pic);               /* static galaxy backdrop   */
     unsigned long long T2 = dbg_us();
 
-    for (unsigned i = 0; i < n; i++) {      /* bottom → top */
-        ghost_paint(i);                     /* what closed at this slot */
+    /* Chrome ordering rule: client windows first (bottom-to-top among
+     * themselves), then the shell's own surfaces — panel, tray host,
+     * dock, menus, popovers, bubbles — on top, whatever the X stack
+     * says.  A window may overlap the bars; the bars still win.
+     * ghost_paint(i) fires exactly once per tree index across the two
+     * passes (the first pass consumes window slots, the second chrome
+     * slots), so closing snapshots never double-draw. */
+    for (unsigned i = 0; i < n; i++) {      /* bottom → top: the windows */
         Top *tp = top_get(children[i]);
+        if (top_is_chrome(tp))
+            continue;
+        ghost_paint(i);                     /* what closed at this slot */
         tp->seen = false;                   /* was set by the pass above */
+        draw_top(tp);
+    }
+    for (unsigned i = 0; i < n; i++) {      /* then the chrome, on top  */
+        Top *tp = top_get(children[i]);
+        if (!top_is_chrome(tp))
+            continue;
+        ghost_paint(i);                     /* its closing ghosts too   */
+        tp->seen = false;
         draw_top(tp);
     }
     ghost_paint(n);                         /* ... or on top of everything */

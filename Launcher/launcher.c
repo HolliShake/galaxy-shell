@@ -1180,7 +1180,7 @@ void launcher_paint(void)
     char count[32];
     snprintf(count, sizeof count, "%d apps", n_matches);
     draw_text(w, ff, X + W - 24 - text_width(ff, count), Y + bh - 14,
-              count, rc8(0x6a, 0x74, 0xa0, 0xff));
+              count, pal(PAL_TEXT_DIM));
 }
 
 /*
