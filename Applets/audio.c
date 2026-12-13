@@ -182,6 +182,7 @@ static void audio_on_query_done(void *user, const char *out)
         audio.muted = muted;
     audio.taken_ms = now_ms();
     snprintf(audio.sink, sizeof audio.sink, "%.47s", sink);
+    panel_applet_touch("audio");       /* percent may change in place */
     panel_update();
 }
 
@@ -319,6 +320,7 @@ static void audio_mute_done(void *user, const char *out)
     if (sink[0])
         snprintf(audio.sink, sizeof audio.sink, "%.47s", sink);
     audio.taken_ms = now_ms();
+    panel_applet_touch("audio");       /* percent may change in place */
     panel_update();
     osd_message("Audio", audio.muted ? "Muted" : "Unmuted");
 }

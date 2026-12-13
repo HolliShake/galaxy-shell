@@ -52,6 +52,7 @@ static struct {
     int     x, w;
     int     icon_size;
     bool    icon_checked;
+    unsigned icon_gen;        /* icon_theme_generation() it decoded with */
     cairo_surface_t *desktop_icon;
     double  scale, target_scale;
     double  scale_vel;         /* the spring's velocity (anim_spring) */
@@ -370,10 +371,17 @@ static void taskbar_set_button(int index, Client *c, bool launcher,
     s_btn[index].member_count = 0;
     snprintf(s_btn[index].app_id, sizeof s_btn[index].app_id,
              "%s", app_id ? app_id : "");
-    if (!s_btn[index].icon_checked && s_btn[index].app_id[0]) {
+    if ((!s_btn[index].icon_checked ||
+            s_btn[index].icon_gen != icon_theme_generation()) &&
+            s_btn[index].app_id[0]) {
+        /* a theme flip re-resolves the desktop-entry icon instead of
+         * keeping the previous theme's stale tile on the button */
+        if (s_btn[index].desktop_icon)
+            cairo_surface_destroy(s_btn[index].desktop_icon);
         s_btn[index].desktop_icon =
             launcher_app_icon_surface(s_btn[index].app_id, icon_size);
         s_btn[index].icon_checked = true;
+        s_btn[index].icon_gen = icon_theme_generation();
     }
     s_btn[index].x = x;
     s_btn[index].w = w;
@@ -842,6 +850,19 @@ static void taskbar_stroke_rounded(cairo_t *cr, GalaxyColor color,
     gdraw_source(cr, color);
     cairo_set_line_width(cr, line_width);
     cairo_stroke(cr);
+}
+
+/*
+ * taskbar_client_icon() — the client's own _NET_WM_ICON as a referenced
+ * ARGB32 surface the caller destroys (null when the window set none).
+ * Shared by the dock buttons and the shared client-icon lookup the
+ * window titlebars use (Launcher/launcher.c).
+ */
+cairo_surface_t *taskbar_client_icon(Client *c, int size)
+{
+    (void)size;                            /* decoded at native size */
+    cairo_surface_t *s = load_client_icon(c);
+    return s ? cairo_surface_reference(s) : nullptr;
 }
 
 /*

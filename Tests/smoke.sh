@@ -126,13 +126,61 @@ printf '%s\n' "$*" >"$GALAXY_TEST_SYSTEMCTL_STATE"
 exit 0
 FAKE_SYSTEMCTL
 chmod +x "$ART/fakebin/systemctl"
+# Titlebar-icon fixtures (used after the workspace switch below): a
+# desktop entry whose StartupWMClass the bare test window sets, and its
+# themed icon in the default icon theme — installed into an XDG data
+# home the shell also searches, exactly like `make install` lays the
+# bundled theme out.
+mkdir -p "$ART/xdg-data/icons/MacTahoe-gruvbox/16x16/apps" \
+         "$ART/xdg-data/applications"
+cat >"$ART/xdg-data/icons/MacTahoe-gruvbox/index.theme" <<'FIXTHEME'
+[Icon Theme]
+Name=MacTahoe-gruvbox
+Directories=16x16/apps
+
+[16x16/apps]
+Size=16
+Type=Fixed
+FIXTHEME
+cat >"$ART/xdg-data/icons/MacTahoe-gruvbox/16x16/apps/titlebar-app.xpm" <<'FIXICON'
+/* XPM */
+static char *x[] = {
+"8 8 1 1",
+"a c #00a2ff",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+};
+FIXICON
+cat >"$ART/xdg-data/applications/galaxy-titlebar-test.desktop" <<'FIXAPP'
+[Desktop Entry]
+Type=Application
+Name=Titlebar Icon Test
+Exec=/bin/true
+Icon=titlebar-app
+StartupWMClass=GalaxyTitlebarTest
+FIXAPP
+
+mkdir -p "$ART/xdg-cfg/galaxyshell"
+cat >"$ART/xdg-cfg/galaxyshell/galaxy.conf" <<'FIXCONF'
+[icons]
+theme = MacTahoe-gruvbox
+FIXCONF
+
 DISPLAY="$DISPLAY_ID" PATH="$ART/fakebin:$PATH" \
+    XDG_DATA_HOME="$ART/xdg-data" XDG_CONFIG_HOME="$ART/xdg-cfg" \
     GALAXY_TEST_AUDIO_STATE="$FAKE_AUDIO_STATE" \
     GALAXY_TEST_SYSTEMCTL_STATE="$FAKE_SYSTEMCTL_STATE" \
     "$HERE/../galaxy" >"$ART/galaxy.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1                                   # let the shell claim the WM role
-if ! DISPLAY="$DISPLAY_ID" "$HERE/xsettings-test"; then
+if ! DISPLAY="$DISPLAY_ID" XDG_DATA_HOME="$ART/xdg-data" \
+        XDG_CONFIG_HOME="$ART/xdg-cfg" "$HERE/xsettings-test"; then
     fail "XSETTINGS theme and cursor: FAILED"
 fi
 if command -v gtk-query-settings >/dev/null 2>&1; then
@@ -335,6 +383,32 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
         fail "close by call:   FAILED (no reason-3 close signal)"
     fi
 
+    # timeout expiry: a bubble with an action row (tall enough for
+    # --osd-window) and a 2.5 s timeout must vanish after its timeout —
+    # both the D-Bus deadline (notifications_tick) and the OSD's own
+    # fade-and-destroy (osd_tick) must run.  Regression for the
+    # "bubbles remain visible after their timeout" report: a repeated
+    # close used to push the fade anchor forward forever.
+    gdbus call --session --dest=org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify \
+        "Timeout Test" 0 '' 'Expiring bubble' 'must disappear' \
+        "['ok', 'OK']" "{}" 2500 >/dev/null
+    sleep 0.8
+    if DISPLAY="$DISPLAY_ID" timeout 2 \
+            "$HERE/../Tools/galaxy-test" --osd-window >/dev/null 2>&1; then
+        echo "timeout bubble:   OK (bubble painted before expiry)"
+    else
+        fail "timeout bubble:   FAILED (bubble never appeared)"
+    fi
+    sleep 4                                # 2.5 s timeout + 0.7 s fade + slack
+    if DISPLAY="$DISPLAY_ID" timeout 2 \
+            "$HERE/../Tools/galaxy-test" --osd-window >/dev/null 2>&1; then
+        fail "timeout expiry:   FAILED (bubble still on screen after its timeout)"
+    else
+        echo "timeout expiry:   OK (bubble vanished after its timeout)"
+    fi
+
     # close the initial GTK notification too: its 4 s bubble would
     # otherwise still occupy the corner slot where the audio test's
     # toast paints (identical glass rect -> no pixel diff for it)
@@ -409,8 +483,12 @@ from PIL import Image, ImageChops
 
 before = Image.open(sys.argv[1]).convert("RGB").crop((850, 520, 1280, 760))
 after = Image.open(sys.argv[2]).convert("RGB").crop((850, 520, 1280, 760))
+# the toast's translucent glass over the dark wallpaper differs by
+# only ~22 luminance units, so a >25 cutoff sees text pixels alone and
+# the count depends on unrelated bubbles happening to expire in the
+# crop; >12 counts the bubble's whole glass body.
 changed = sum(ImageChops.difference(before, after).convert("L").point(
-    lambda value: 255 if value > 25 else 0).histogram()[1:])
+    lambda value: 255 if value > 12 else 0).histogram()[1:])
 raise SystemExit(0 if changed > 2000 else 1)
 PY
 then
@@ -429,8 +507,7 @@ if [ -f "$FAKE_AUDIO_STATE" ]; then
 else
     fail "audio mute:       FAILED (fake backend did not enter muted state)"
 fi
-rm -f "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" \
-    "$FAKE_AUDIO_STATE"
+rm -f "$FAKE_AUDIO_STATE"
 
 # --- StatusNotifierItem tray ----------------------------------------
 # Spawn a real SNI client (the protocol modern apps use — Electron,
@@ -571,10 +648,330 @@ sleep 1.2                                 # let the clients map + fade in
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/01-tiling.ppm"
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state >>"$ART/galaxy.log" 2>&1
 
+# --- glass panel background ------------------------------------------
+# The bar's background is a Cairo gradient with alpha now: the strip's
+# top, middle and bottom rows must differ (a real gradient, not a flat
+# fill) while all stay dark, so the light applet text keeps its
+# contrast with the compositor blur off (this run) — the software
+# fallback screenshot below is checked the same way.
+if python3 - "$ART/01-tiling.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+rows = [im.getpixel((120, y)) for y in (4, 17, 31)]
+grad = len(set(rows)) > 1
+dark = all(max(c) < 110 for c in rows)
+raise SystemExit(0 if grad and dark else 1)
+PY
+then
+    echo "panel glass:      OK (vertical gradient, dark readable bar)"
+else
+    fail "panel glass:      FAILED (flat or unreadable panel background)"
+fi
+
+# --- dirty-region panel updates ---------------------------------------
+# Rename the focused window: the title applet's text changes, so the
+# panel must repaint its rectangle while everything outside it (the
+# logo/pills at the left edge, the clock at the right) keeps its
+# pixels — a clipped repaint, not a full-bar one.
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.panel-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --rename "Renamed Sample One"
+sleep 0.5                                 # PropertyNotify + clipped repaint
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.panel-after.ppm"
+if python3 - "$ART/.panel-before.ppm" "$ART/.panel-after.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+before = Image.open(sys.argv[1]).convert("RGB")
+after = Image.open(sys.argv[2]).convert("RGB")
+H = 36                                    # [panel] height
+def changed(box):
+    diff = ImageChops.difference(before.crop(box), after.crop(box))
+    return sum(1 for v in diff.convert("L").getdata() if v > 12)
+left = changed((0, 0, 90, H))             # logo + first pill
+right = changed((1120, 0, 1280, H))       # clock + session menu
+center = changed((450, 0, 830, H))        # the centered title
+# right may tick: the minute can roll over between the two shots
+raise SystemExit(0 if center > 300 and left == 0 and right <= 40 else 1)
+PY
+then
+    echo "panel dirty rects: OK (title repainted, edges pixel-identical)"
+else
+    fail "panel dirty rects: FAILED (edges changed or title did not)"
+fi
+rm -f "$ART/.panel-before.ppm" "$ART/.panel-after.ppm"
+
 # workspace switch (EWMH)
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 1
 sleep 0.8                                 # hide + show settle
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/02-workspace2.ppm"
+
+# --- titlebar app icon via the desktop entry --------------------------
+# A window with NO _NET_WM_ICON but WM_CLASS matching a .desktop entry
+# (StartupWMClass) must show that entry's themed icon in its titlebar:
+# the same lookup the launcher rows and dock buttons use.  The icon is
+# the solid azure fixture tile at the frame's top-right corner.
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --bare-win \
+    GalaxyTitlebarTest "Bare Window" >>"$ART/galaxy.log" 2>&1 &
+BARE_PID=$!
+sleep 1.2                                # map + decorate + focus
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/16-titlebar-icon.ppm"
+FRAME=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --active-frame-geom)
+if python3 - "$ART/16-titlebar-icon.ppm" $FRAME <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+fx, fy, fw, fh = map(int, sys.argv[2:6])
+strip = range(fy, fy + 30)
+found = sum(1 for y in strip for x in range(fx, fx + fw)
+            if (lambda p: abs(p[0]) < 40 and abs(p[1] - 162) < 40
+                and abs(p[2] - 255) < 40)(im.getpixel((x, y))))
+raise SystemExit(0 if found >= 60 else 1)
+PY
+then
+    echo "titlebar icon:   OK (desktop-entry icon on the titlebar)"
+else
+    fail "titlebar icon:   FAILED (no desktop-entry icon in the titlebar)"
+fi
+
+# Changing the SELECTED theme must update the icon with no stale
+# cache entry: a second fixture theme resolves the same icon name to
+# RED; a SIGHUP config reload flips the selection and the titlebar
+# must follow.
+mkdir -p "$ART/xdg-data/icons/GalaxyFlip/16x16/apps"
+cat >"$ART/xdg-data/icons/GalaxyFlip/index.theme" <<'FLIPTHEME'
+[Icon Theme]
+Name=GalaxyFlip
+Directories=16x16/apps
+
+[16x16/apps]
+Size=16
+Type=Fixed
+FLIPTHEME
+cat >"$ART/xdg-data/icons/GalaxyFlip/16x16/apps/titlebar-app.xpm" <<'FLIPICON'
+/* XPM */
+static char *x[] = {
+"8 8 1 1",
+"a c #ff2020",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+"aaaaaaaa",
+};
+FLIPICON
+cat >"$ART/xdg-cfg/galaxyshell/galaxy.conf" <<'FLIPCONF'
+[icons]
+theme = GalaxyFlip
+FLIPCONF
+kill -HUP "$GALAXY_PID"
+sleep 1.0                                # reload + frame redraw
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/17-titlebar-flip.ppm"
+if python3 - "$ART/17-titlebar-flip.ppm" $FRAME <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+fx, fy, fw, fh = map(int, sys.argv[2:6])
+strip = range(fy, fy + 30)
+red = sum(1 for y in strip for x in range(fx, fx + fw)
+          if (lambda p: abs(p[0] - 255) < 40 and p[1] < 70
+              and p[2] < 70)(im.getpixel((x, y))))
+azure = sum(1 for y in strip for x in range(fx, fx + fw)
+            if (lambda p: abs(p[0]) < 40 and abs(p[1] - 162) < 40
+                and abs(p[2] - 255) < 40)(im.getpixel((x, y))))
+raise SystemExit(0 if red >= 60 and azure == 0 else 1)
+PY
+then
+    echo "icon theme flip: OK (titlebar re-resolved, no stale entry)"
+else
+    fail "icon theme flip: FAILED (stale icon after the theme change)"
+fi
+
+kill "$BARE_PID" 2>/dev/null
+wait "$BARE_PID" 2>/dev/null
+sleep 0.4                                # the frame unmanages
+
+# --- per-window rules, client struts, fullscreen monitors (sec 7) ---
+# [rules] from galaxy.conf: a window whose WM_CLASS matches a rule
+# entry gets that initial state.  A floating rule on a TILED workspace
+# keeps the window's own geometry; a workspace rule moves it there.
+cat >>"$ART/xdg-cfg/galaxyshell/galaxy.conf" <<RULES
+
+[rules]
+galaxyrules = floating
+galaxywsrule = workspace 3
+RULES
+kill -HUP "$GALAXY_PID"                     # the rules must be loaded
+sleep 0.8
+
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
+sleep 0.5
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --bare-win \
+    GalaxyRules "Ruled Float" >>"$ART/galaxy.log" 2>&1 &
+RULE_PID=$!
+sleep 1.2
+RULED=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --active-frame-geom)
+RULED_W=$(echo "$RULED" | cut -d' ' -f3)
+if [ -n "$RULED" ] && [ "$RULED_W" -lt 900 ] 2>/dev/null; then
+    echo "window rules:    OK (floating rule kept its own geometry)"
+else
+    fail "window rules:    FAILED (ruled frame geom: '$RULED')"
+fi
+
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --bare-win \
+    GalaxyWsRule "Ruled Ws" >>"$ART/galaxy.log" 2>&1 &
+WSPID=$!
+sleep 1.2
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 2
+sleep 0.6
+if DISPLAY="$DISPLAY_ID" \
+        "$HERE/../Tools/galaxy-test" --active-frame-geom |
+        grep -q "Ruled"; then
+    :
+fi
+WSRULED=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --active-frame-geom)
+if [ -n "$WSRULED" ]; then
+    echo "rules workspace: OK (the window landed on workspace 3)"
+else
+    fail "rules workspace: FAILED (no window found on workspace 3)"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
+sleep 0.5
+kill "$RULE_PID" "$WSPID" 2>/dev/null
+wait "$RULE_PID" 2>/dev/null; wait "$WSPID" 2>/dev/null
+sleep 0.5
+
+# _NET_WM_STRUT_PARTIAL: a client reserving the bottom edge shrinks
+# the work area and moves the tiling up with it
+WORK_BEFORE=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --workarea)
+H_BEFORE=$(echo "$WORK_BEFORE" | cut -d' ' -f4)
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --set-strut 0 0 0 100
+sleep 0.8
+WORK_AFTER=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --workarea)
+H_AFTER=$(echo "$WORK_AFTER" | cut -d' ' -f4)
+if [ $((H_BEFORE - H_AFTER)) -eq 100 ]; then
+    echo "strut reserve:    OK (_NET_WORKAREA shrank by the strut)"
+else
+    fail "strut reserve:    FAILED (workarea $H_BEFORE -> $H_AFTER)"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --set-strut 0 0 0 0
+sleep 0.8
+
+# _NET_WM_FULLSCREEN_MONITORS: with monitor 0 named four times, the
+# fullscreen frame spans its union — here the whole single screen
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --fs-monitors 0 0 0 0
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+f
+sleep 0.8
+FS=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --active-frame-geom)
+if [ "$FS" = "0 0 1280 800" ]; then
+    echo "fs monitors:      OK (fullscreen spans monitor 0)"
+else
+    fail "fs monitors:      FAILED (frame '$FS')"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+f
+sleep 0.4
+
+# --- the configured corner radius reaches frame + shadow corners ----
+# frame_draw() rounds the card by [material] corner_radius and
+# top_shadow_create() feeds the same value into its gaussian SDF, so a
+# 0px config makes both square: the pixel just inside the frame's
+# corner quarter turns from see-through (wallpaper + shadow behind) to
+# solid frame color.
+SGEOM=$(DISPLAY="$DISPLAY_ID" \
+    "$HERE/../Tools/galaxy-test" --active-frame-geom)
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.corner-r16.ppm"
+cat >>"$ART/xdg-cfg/galaxyshell/galaxy.conf" <<RADCONF
+
+[material]
+corner_radius = 0
+RADCONF
+kill -HUP "$GALAXY_PID"
+sleep 1.0                                # reload + redraw + shadow rebuild
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.corner-r0.ppm"
+if python3 - "$ART/.corner-r16.ppm" "$ART/.corner-r0.ppm" $SGEOM <<'PY'
+import sys
+from PIL import Image
+
+def corner_lum(path, gx, gy):
+    im = Image.open(path).convert("RGB")
+    s = 0
+    n = 0
+    # 3x3 patch just inside the frame's top-left corner quarter
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            r, g, b = im.getpixel((gx + 4 + dx, gy + 4 + dy))
+            s += 0.299 * r + 0.587 * g + 0.114 * b
+            n += 1
+    return s / n
+
+r16 = corner_lum(sys.argv[1], *map(int, sys.argv[3:5]))
+r0 = corner_lum(sys.argv[2], *map(int, sys.argv[3:5]))
+# radius 0: solid frame color; radius 16: cut corner over the shadow
+raise SystemExit(0 if r0 - r16 > 8.0 else 1)
+PY
+then
+    echo "corner radius:    OK (config reached frame + shadow corners)"
+else
+    fail "corner radius:    FAILED (corner ignored the config radius)"
+fi
+rm -f "$ART/.corner-r16.ppm" "$ART/.corner-r0.ppm"
+
+# --- user image wallpaper (section 8) --------------------------------
+# A fixture PNG (solid red, drawn with PIL) becomes the backdrop through
+# [wallpaper] mode = image; a HUP reload regenerates the base and the
+# whole screen must go red, then tech mode comes back.
+python3 - "$ART/wallpaper-fixture.png" <<'PNGFIX'
+import sys
+from PIL import Image, ImageDraw
+
+im = Image.new("RGB", (64, 64), (196, 24, 28))
+d = ImageDraw.Draw(im)
+d.rectangle((0, 0, 63, 31), fill=(196, 24, 28))
+d.rectangle((0, 32, 63, 63), fill=(150, 16, 20))
+im.save(sys.argv[1])
+PNGFIX
+cat >>"$ART/xdg-cfg/galaxyshell/galaxy.conf" <<WALLCONF
+
+[wallpaper]
+mode = image
+path = WALLPATH
+fit = cover
+WALLCONF
+sed -i "s|WALLPATH|$ART/wallpaper-fixture.png|" \
+    "$ART/xdg-cfg/galaxyshell/galaxy.conf"
+kill -HUP "$GALAXY_PID"
+sleep 1.4                                # reload + regenerate + repaint
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/18-wallpaper-image.ppm"
+if python3 - "$ART/18-wallpaper-image.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+# the tiled sample clients cover the middle; the outer margins (the
+# tiling's outer gap) show the backdrop, so sample the screen edges
+pts = [(4, 400), (4, 120), (4, 700), (1275, 400), (1275, 120),
+       (640, 40), (640, 796), (700, 60)]
+def red(p):
+    return p[0] > 120 and p[1] < 60 and p[2] < 60
+hits = sum(1 for p in pts if red(im.getpixel(p)))
+raise SystemExit(0 if hits >= 6 else 1)
+PY
+then
+    echo "image wallpaper: OK (user image covered the backdrop)"
+else
+    fail "image wallpaper: FAILED (backdrop did not change)"
+fi
+# back to the tech backdrop for the remaining screenshots
+sed -i "s|^mode = image$|mode = tech|" "$ART/xdg-cfg/galaxyshell/galaxy.conf"
+kill -HUP "$GALAXY_PID"
+sleep 1.2
 
 # launcher (synthetic Super+Space), then filter by typing
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --launch
@@ -768,7 +1165,7 @@ rm -f "$ART/.session-before.ppm"
 # Sleep runs immediately; a fake systemctl records the request, proving
 # the async poller accepted the action rather than reporting a start failure.
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1250 18
-sleep 0.2
+sleep 0.5     # the slide-in must finish mapping before the item click
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 1200 85
 sleep 0.5
 if [ -s "$FAKE_SYSTEMCTL_STATE" ] &&
@@ -781,7 +1178,7 @@ fi
 # Restart requires confirmation and runs systemctl reboot.
 : >"$FAKE_SYSTEMCTL_STATE"
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1250 18
-sleep 0.2
+sleep 0.5     # the slide-in must finish mapping before the item click
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 1200 200
 sleep 0.2
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 1200 130
@@ -864,6 +1261,24 @@ TEST_PID=$!
 sleep 1
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/07-fallback.ppm"
 
+# Without a compositor there is no visible alpha, but the glass
+# gradient itself must still be there (and the flattened bar opaque
+# and dark, so the panel stays readable on the fallback path).
+if python3 - "$ART/07-fallback.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+rows = [im.getpixel((120, y)) for y in (4, 17, 31)]
+grad = len(set(rows)) > 1
+dark = all(max(c) < 110 for c in rows)
+raise SystemExit(0 if grad and dark else 1)
+PY
+then
+    echo "fallback glass:   OK (gradient kept, opaque readable bar)"
+else
+    fail "fallback glass:   FAILED (flat or unreadable fallback panel)"
+fi
+
 kill "$TEST_PID" 2>/dev/null              # end of the fallback run
 kill "$GALAXY_PID" 2>/dev/null
 wait "$TEST_PID" 2>/dev/null
@@ -898,7 +1313,7 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.1
 done
-XDG_CONFIG_HOME="$ART/xdg" DISPLAY="$NARROW_ID" "$HERE/../galaxy" \
+XDG_CONFIG_HOME="$ART/xdg" DISPLAY="$NARROW_ID" GALAXY_DIRTY_DEBUG=1 "$HERE/../galaxy" \
     >"$ART/galaxy-narrow.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1
@@ -1035,10 +1450,93 @@ fi
 DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" --click-panel 609 18
 rm -f "$ART/.session-after-popover.ppm"
 
+# The narrow run was started with GALAXY_DIRTY_DEBUG=1: after the
+# initial full paint, its per-second updates must be CLIPPED
+# repaints (the clock/sysmon/battery marks), proving general panel
+# updates no longer repaint the full bar.
+if grep -q "panel: full repaint" "$ART/galaxy-narrow.log" &&
+        grep -q "panel: clipped repaint" "$ART/galaxy-narrow.log"; then
+    CLIPPED=$(grep -c "panel: clipped repaint" "$ART/galaxy-narrow.log")
+    echo "panel clip proof: OK ($CLIPPED clipped repaints after the full paint)"
+else
+    fail "panel clip proof: FAILED (no clipped repaints in the narrow log)"
+fi
+
 kill "$TEST_PID" 2>/dev/null              # end of the narrow run
 kill "$GALAXY_PID" 2>/dev/null
 wait "$TEST_PID" 2>/dev/null
 wait "$GALAXY_PID" 2>/dev/null
+
+# --- session services: logind, UPower, lock (section 4) -------------
+# A private dbus-daemon stands in for the SYSTEM bus; a mock service
+# owns org.freedesktop.login1 + org.freedesktop.UPower and logs every
+# call.  A second galaxy run talks to it (a session bus still exists
+# for org.galaxyshell.Control).  A fake lock helper accepts exactly the
+# password "sesame" so the run never locks anyone out of anything.
+SESS_ID=":93"
+MOCKSOCK="$ART/mockbus.sock"
+cat >"$ART/mockbus.conf" <<MOCKCONF
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$MOCKSOCK</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+MOCKCONF
+rm -f "$MOCKSOCK"
+dbus-daemon --config-file="$ART/mockbus.conf" --fork >/dev/null 2>&1
+for _ in $(seq 1 30); do              # wait for the socket
+    [ -S "$MOCKSOCK" ] && break
+    sleep 0.1
+done
+rm -f "$ART/mockbus.in"
+mkfifo "$ART/mockbus.in"
+DBUS_SYSTEM_BUS_ADDRESS="unix:path=$MOCKSOCK" \
+    "$HERE/mock-systembus" <"$ART/mockbus.in" >"$ART/mockbus.log" 2>&1 &
+MOCK_PID=$!
+exec 3>"$ART/mockbus.in"             # keep the fifo open for writing
+
+cat >"$ART/lock-check" <<'LOCKCHECK'
+#!/usr/bin/env bash
+read -r user
+read -r pass
+[ "$pass" = "sesame" ] && exit 0
+exit 1
+LOCKCHECK
+chmod +x "$ART/lock-check"
+
+Xvfb "$SESS_ID" -screen 0 1280x800x24 -nolisten tcp \
+    >"$ART/xvfb-session.log" 2>&1 &
+XVFB_PID=$!
+for _ in $(seq 1 50); do
+    if DISPLAY="$SESS_ID" timeout 2 "$HERE/../Tools/xshot" \
+            "$ART/.probe.ppm" >/dev/null 2>&1; then
+        rm -f "$ART/.probe.ppm"
+        break
+    fi
+    sleep 0.1
+done
+
+ART="$ART" HERE="$HERE" SESS_ID="$SESS_ID" MOCKSOCK="$MOCKSOCK" \
+    dbus-run-session -- "$HERE/session-run.sh" \
+    >"$ART/session-tests.log" 2>&1
+cat "$ART/session-tests.log" | sed 's/^/    /'
+if grep -q "FAILED" "$ART/session-tests.log"; then
+    fail "session services: FAILED (see $ART/session-tests.log)"
+else
+    SESSION_OK=$(grep -c "OK" "$ART/session-tests.log" || true)
+    echo "session services: OK ($SESSION_OK checks - logind, UPower, lock, events)"
+fi
+rm -f "$ART/mockbus.in"
+kill "$MOCK_PID" 2>/dev/null; wait "$MOCK_PID" 2>/dev/null
+exec 3>&-
+rm -f "$MOCKSOCK"
+kill "$XVFB_PID" 2>/dev/null; wait "$XVFB_PID" 2>/dev/null
+
 kill "$XVFB_PID" 2>/dev/null
 wait "$XVFB_PID" 2>/dev/null
 

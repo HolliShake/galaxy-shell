@@ -106,15 +106,66 @@ static int n_icons = 0;                    /* entries in use          */
 static char icon_theme[64] = "hicolor";    /* configured theme name   */
 static int  icon_cfg_size = 24;            /* configured icon size px  */
 
+static void icon_forget(int i);         /* evict cache entry (below) */
+static void icons_check_generation(void);  /* reload watcher (below) */
+
+/* Bumped whenever the selected theme (or size) changes, so callers
+ * that cache decoded icon surfaces (the launcher's app rows, the dock
+ * buttons, window titlebars) know to re-resolve instead of showing a
+ * stale entry from the previous theme. */
+static unsigned icon_theme_gen = 1;
+
+/* The config generation icons_init() last ran for. */
+static unsigned icons_cfg_gen = 0;
+
+/*
+ * icon_theme_generation() — the current theme/size generation.  It
+ * changes exactly when a new galaxy.conf ([icons] theme/size) took
+ * effect; caches keyed on it can never serve a stale icon.  The
+ * config re-check runs here too, so a caller that caches against the
+ * generation (launcher rows, dock buttons, titlebars) notices a
+ * reload even when nothing else touched the icon entry points.
+ */
+unsigned icon_theme_generation(void)
+{
+    icons_check_generation();
+    return icon_theme_gen;
+}
+
+/*
+ * icons_check_generation() — re-read the icon theme config when the
+ * config generation moved (live Settings change, SIGHUP/D-Bus reload).
+ * A theme or size flip drops every cached picture and bumps the theme
+ * generation; the per-name cache is keyed "name:size" only, so without
+ * this a theme change kept serving the old theme's pixels forever.
+ */
+static void icons_check_generation(void)
+{
+    if (icons_cfg_gen == config_generation())
+        return;
+    icons_cfg_gen = config_generation();
+    char old_theme[64];
+    int old_size = icon_cfg_size;
+    snprintf(old_theme, sizeof old_theme, "%s", icon_theme);
+    icons_init();
+    if (strcmp(old_theme, icon_theme) != 0 || old_size != icon_cfg_size) {
+        while (n_icons > 0)               /* every cached picture is stale */
+            icon_forget(n_icons - 1);
+        icon_theme_gen++;
+    }
+}
+
 /* The spec's icon search paths, assembled by icons_init(). */
 static char search_paths[8][1024];
 static int n_search_paths = 0;
 
 /*
  * icon_size() — the configured icon size (clamped by config_load).
+ * Re-reads the theme config when a live change bumped the generation.
  */
 int icon_size(void)
 {
+    icons_check_generation();
     return icon_cfg_size;
 }
 
@@ -734,9 +785,10 @@ static bool try_theme(const char *base, const char *theme, const char *name,
 /*
  * icon_find() — the full spec lookup for <name> at <size>:
  *   1. the configured theme (its whole inheritance chain),
- *   2. the hicolor fallback theme,
- *   3. unthemed fallbacks: every search path directly, then
- *      /usr/share/pixmaps/<name>.<ext>.
+ *   2. the hicolor fallback theme (with its own chain),
+ *   3. $XDG_DATA_DIRS/pixmaps/<name>.<ext> — the spec's unthemed
+ *      fallback,
+ *   4. last-ditch: an icon file at a search-path root.
  * Returns the file path, or nullptr when nothing exists anywhere.
  */
 static const char *icon_find(const char *name, int size)
@@ -768,11 +820,9 @@ static const char *icon_find(const char *name, int size)
         }
     }
 
-    /* 3: unthemed <path>/<name>.<ext> in every search dir */
-    for (int si = 0; si < n_search_paths; si++) {
-        if (try_file(search_paths[si], ".", name, true, found, sizeof found))
-            return found;
-    }
+    /* 3: $XDG_DATA_DIRS/pixmaps/<name>.<ext> — the spec's unthemed
+     * fallback — BEFORE the search-path root probe below, so a name
+     * that exists in both resolves to the documented location. */
     const char *data_dirs = getenv("XDG_DATA_DIRS");
     if (!data_dirs || !*data_dirs)
         data_dirs = "/usr/local/share:/usr/share";
@@ -784,6 +834,12 @@ static const char *icon_find(const char *name, int size)
         char pixmaps[1152];
         snprintf(pixmaps, sizeof pixmaps, "%s/pixmaps", dir);
         if (try_file(pixmaps, ".", name, true, found, sizeof found))
+            return found;
+    }
+
+    /* 4: last-ditch tolerance — an icon file at a search-path root */
+    for (int si = 0; si < n_search_paths; si++) {
+        if (try_file(search_paths[si], ".", name, true, found, sizeof found))
             return found;
     }
     return nullptr;
@@ -995,6 +1051,7 @@ Picture icon_get(const char *name, int size)
 {
     if (!name || !*name)
         return None;
+    icons_check_generation();
 
     /* cache hit? */
     for (int i = 0; i < n_icons; i++)
@@ -1048,6 +1105,7 @@ cairo_surface_t *icon_surface(const char *name, int size)
 {
     if (!name || !*name || !dpy)
         return nullptr;
+    icons_check_generation();
     const char *path = name[0] == '/' ? name : icon_find(name, size);
     if (!path)
         return nullptr;

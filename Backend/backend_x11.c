@@ -1095,6 +1095,16 @@ static unsigned x11_idle_seconds(void)
 /* The vtable                                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * x11_lock() — the vtable's lock hook: show the fullscreen lock
+ * surface (OSD/lock.c); true once armed.
+ */
+static bool x11_lock(void)
+{
+    lock_screen_show();
+    return true;
+}
+
 static GalaxyBackend backend_x11 = {
     .name            = "x11",
     .connect         = x11_connect,
@@ -1117,7 +1127,7 @@ static GalaxyBackend backend_x11 = {
     .workspace_current = x11_workspace_current,
     .switch_workspace  = x11_switch_workspace,
     .idle_seconds    = x11_idle_seconds,
-    .lock_screen     = nullptr,     /* section 4: the lock surface */
+    .lock_screen     = x11_lock,    /* section 4: the lock surface */
 };
 
 /* The active backend (Include/galaxy/backend.h's global). */

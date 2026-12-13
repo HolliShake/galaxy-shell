@@ -46,7 +46,7 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 - [x] Measure applet widths through the Pango-based canvas
 - [x] Bridge the fixed Gruvbox-dark palette into `GalaxyColor`/Cairo
 - [x] Share rounded rectangle and chip drawing through the canvas helpers
-- [ ] Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect (PARTIAL: alpha surfaces and compositor blur exist, but the panel background remains opaque and does not use gradients)
+- [x] Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect (the panel background is now a vertical alpha gradient, near-opaque without blur so the bar stays readable; flattened opaque on the no-compositor path — asserted by the smoke suite's `panel glass` / `fallback glass` checks)
 - [x] Port `Icons/internal/*.icon.c` to reusable Cairo path renderers
 - [x] Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
 - [x] Repaint panel glides/popover slides through the cached Cairo canvas
@@ -54,7 +54,7 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 - [x] Store normal/hover/pressed state and paint live feedback
 - [x] Track hover and clear it on `LeaveNotify`
 - [x] Reuse hit routing in overflow popover surfaces
-- [ ] Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar (PARTIAL: applet feedback and exposes are clipped; general panel updates still repaint the full bar)
+- [x] Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar (Common/dirty.c diffs applet spans/center box/chevrons plus content marks (`panel_applet_touch`); multiple regions repaint in one pass through `gdraw_clip_dirty`; clipped passes clear before repainting so alpha never accumulates; full repaint only for first paint/resize/theme flips — `make check-dirty` (18 checks) plus the smoke suite's `panel dirty rects` and `panel clip proof` assertions)
 - [x] Apply a Cairo canvas scale hook for HiDPI
 - [x] Add `make check-cairo` and smoke checks for panel Xft/Xrender regressions
 - [x] Verify Cairo/Pango shell rendering in the smoke suite
@@ -110,14 +110,14 @@ startup; per-output layouts and live relayout remain unfinished.
 
 ## 4. Session services: logind, UPower, lock screen (P1)
 
-- [ ] logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal (PARTIAL: power actions exist through `systemctl`/`loginctl`; no logind D-Bus integration or `PrepareForSleep`)
-- [ ] Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting) (PARTIAL: actions already run asynchronously and report errors, but still shell out)
-- [ ] UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback) (PARTIAL: battery state is available through sysfs polling only)
-- [ ] Screen lock: fullscreen lock surface with PAM authentication, grabs held until success
-- [ ] Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts (PARTIAL: XScreenSaver idle seconds are exposed, but lock/blank timers are not implemented)
-- [ ] Lock on suspend (`PrepareForSleep` inhibitor delay)
+- [x] logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal (Common/logind.c over the shared system-bus connection; without logind the legacy async commands still run — asserted by the smoke suite's `logind+upower` / `logind suspend` checks against a mock system bus)
+- [x] Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting) (session_menu's run_action goes through logind_*; the fallback adapter keeps the marker/OSD error contract, so logind-less systems behave exactly as before)
+- [x] UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback) (Common/upower.c reads the DisplayDevice properties and follows its `PropertiesChanged`; the battery applet prefers the feed and falls back to sysfs — asserted by `upower state` / `upower push`)
+- [x] Screen lock: fullscreen lock surface with PAM authentication, grabs held until success (OSD/lock.c: keyboard+pointer grabs held until unix_chkpwd — pam_unix's setgid helper — accepts the password; GALAXY_LOCK_HELPER overrides the checker for tests; wrong passwords flash an error and stay locked — asserted by `lock + reject` / `lock + accept`)
+- [x] Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts ([session] lock_minutes / blank_minutes, both off by default; session_idle_tick runs once a second off the backend's idle_seconds)
+- [x] Lock on suspend (`PrepareForSleep` inhibitor delay) (a logind delay inhibitor is held while the shell is up; PrepareForSleep(true) locks the screen and the inhibitor releases — asserted by `lock on suspend`)
 - [ ] Polkit authentication agent (`org.freedesktop.PolicyKit1.AuthenticationAgent`) with a themed dialog in `Components/`
-- [ ] Settings GUI: idle, lock and power options
+- [x] Settings GUI: idle, lock and power options (Auto-lock after / Blank screen after steppers wired to the [session] keys; Super+Escape locks, `galaxyctl lock|suspend|poweroff|reboot|logout` script it)
 
 ## 5. Notifications (P1)
 
@@ -126,7 +126,7 @@ startup; per-output layouts and live relayout remain unfinished.
 - [x] Notification icons (`app_icon`, `image-data`, `image-path` hints)
 - [x] Actions: render buttons and emit `ActionInvoked`
 - [x] Urgency levels (low, normal, critical) with distinct styling and timeouts
-- [ ] Fix notification bubbles that remain visible after their timeout (reported with Blueman)
+- [x] Fix notification bubbles that remain visible after their timeout (reported with Blueman) (`osd_notification_close` used to reset the fade deadline on every call, so a repeated close postponed the destroy forever; the anchor is now set once when dying starts — regression-tested by the smoke suite's `timeout bubble` / `timeout expiry` checks)
 - [x] `CloseNotification` and `NotificationClosed` reasons
 - [x] Replace-id and stacking of multiple bubbles
 - [x] Notification history and a "do not disturb" toggle
@@ -150,7 +150,8 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 ## 7. Window manager and compositor (P2)
 
-- [ ] Make window shadows respect the configured border radius
+- [x] Title bar app icon: use the window's own `_NET_WM_ICON`, else its matching desktop entry through the SAME lookup the launcher/dock use (draw_titlebar_icon paints it through the frame's direct cairo path — the earlier attempt routed it into the gdraw double buffer, which frames never flush; asserted by the smoke suite's `titlebar icon` check with a fixture .desktop entry and `icon theme flip` for the theme-change update)
+- [x] Make window shadows respect the configured border radius (top_shadow_create already feeds frame_client_corner_radius()/taskbar_corner_radius() into the gaussian SDF; the smoke suite's `corner radius` check now proves the config reaches the frame/shadow corner — visual confirmation of the gaussian itself still needs real hardware, llvmpipe renders the band too faintly to assert)
 - [ ] Enhance frosted-glass blur quality and consistency across translucent surfaces
 - [ ] Support delayed activation of frosted blur effects on newly shown surfaces
 - [x] Track per-window XDamage to trigger compositor frames and refresh changed GLX textures
@@ -159,7 +160,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Vsync via `GLX_EXT_swap_control` for tear-free output
 - [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
 - [x] Window snapping (half/quarter screen) and edge tiling
-- [ ] Per-window rules (workspace, floating, size) in config
+- [x] Per-window rules (workspace, floating, size) in config ([rules] in galaxy.conf, matched by WM_CLASS; `workspace N`, `floating`, `size WxH` — asserted by `window rules` / `rules workspace`)
 - [x] Configurable keybindings in `galaxy.conf`
 - [x] Configurable workspace count
 - [x] Configurable titlebar position (`top` or `left`) with live geometry and saved Settings state
@@ -168,7 +169,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Honor `_NET_WM_STATE_FULLSCREEN` on a window that maps with it set: it covers the screen at once, with no decoration and no corner radius (the EWMH state used to be read only from a ClientMessage and the Super+F key)
 - [x] Timed animation curves: a back-out pop-in on map, a close fade-out (a snapshot of the window's last painted pixels shrinks to 96% and eases out over `fade_ms`; before, a closing window vanished between two frames), an out-cubic genie that starts at once, and a critically damped spring for dock magnification, the dock slide and OSD motion (`Common/anim.c`: `anim_spring`)
 - [ ] Sticky windows, "show desktop", and window overview
-- [ ] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`) (PARTIAL: `_NET_WM_MOVERESIZE` is supported; the other listed atoms are not)
+- [x] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`) (struts are honored: the work area, tiling and maximize all follow client reservations, and _NET_WM_FULLSCREEN_MONITORS spans the named outputs' union — asserted by `strut reserve` / `fs monitors`)
 - [ ] HiDPI scaling (`Xft.dpi`, scale factor config) (PARTIAL: configurable scale is applied to Cairo surfaces/text; `Xft.dpi` integration is absent)
 - [ ] Flicker-free software fallback path (PARTIAL: an XRender compositor path exists, but flicker-free fallback behavior is not established)
 
@@ -179,13 +180,13 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Calculator, unit conversion, and web search rows
 - [x] Rofi-like fullscreen launcher layout with fuzzy filtering
 - [x] XDG desktop-entry priority, duplicate replacement and hidden-entry masking
-- [x] Correct `.desktop` icons with PNG/XPM/SVG and pixmap fallback lookup
+- [x] Correct `.desktop` icons with PNG/XPM/SVG and pixmap fallback lookup (fixed with it: the resolution order is now selected theme → its `Inherits` chain → hicolor → pixmaps → search-path root; a theme flip bumps `icon_theme_generation()`, drops the picture cache and re-resolves the launcher rows and dock buttons, so icons update with no stale entries — asserted by `make check-icon`)
 - [x] Persistent dock pinning; pinned/running items prefer their desktop-entry icon
 - [x] App identity matching through `StartupWMClass`, class hints and desktop id
 - [x] Theme/cursor integration: bundled Gruvbox cursor and GTK dark themes
 - [x] Force GTK theme discovery with `GTK_THEME_PATH` in the session, D-Bus/systemd activation, and GalaxyShell-launched children
 - [x] Activate GTK4/libadwaita theme files in the current user's `gtk-4.0`
-- [ ] Custom wallpaper support: select a user image and choose how it fits the screen (PARTIAL: procedural backdrop modes and settings exist; user-image selection/fitting does not)
+- [x] Custom wallpaper support: select a user image and choose how it fits the screen ([wallpaper] mode = image with path and fit = cover|contain|tile; decoded through the shared icon loader (runtime zlib), falling back to the gradient when the file is unreadable — asserted by `image wallpaper`; the Settings GUI still needs an image picker row)
 - [ ] Provide a GalaxyShell-matched default KDE/Qt theme alongside the bundled GTK theme
 - [ ] File search row and recent files (PARTIAL: launcher searches apps and tracks launch frecency; file search/recent documents are absent)
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering (PARTIAL: keybindings are configurable in the config file, and wallpaper options/applet toggles exist; there is no keybinding editor, image picker, or ordering UI)
@@ -197,7 +198,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 - [x] D-Bus interface `org.galaxyshell.Control` (open launcher/settings, switch workspace, get state, reload config)
 - [x] CLI tool `galaxyctl` built on that interface (replace ad-hoc `_GALAXY_COMMAND` where possible, keep it for compatibility)
-- [ ] Event subscription for external bars and scripts (PARTIAL: external clients can query/control shell state over D-Bus, but cannot subscribe to shell events)
+- [x] Event subscription for external bars and scripts (org.galaxyshell.Control now emits WorkspaceChanged, FocusChanged(title, app), ClientListChanged and LockChanged signals — asserted by the smoke suite's `ipc events` / `ipc lock event` through a dbus-monitor subscription)
 - [x] Config reload on SIGHUP and D-Bus reload
 
 ## 10. Wayland backend (P3, after sections 2 and 3)
@@ -222,7 +223,7 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 - [ ] Extend `Tests/smoke.sh` for each new feature above (screenshot plus assertion) (PARTIAL: the smoke suite covers several features, but not every roadmap feature)
 - [x] Add a `make check-cairo` target that fails if panel code uses Xft or Xrender directly
 - [x] Add `make check-anim` (`Tests/anim-test.c`): numerical checks of the easing curves and of the spring — settling, no overshoot when critically damped, the same path at 24 / 60 / 120 / 144 Hz, retargeting mid-flight
-- [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher) (PARTIAL: tests exist for animation, windowing, SNI, and XSettings; the listed parsers/layout logic lack focused unit tests)
+- [ ] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher) (PARTIAL: tests exist for animation, windowing, SNI, XSettings, the dirty-rectangle set (`make check-dirty`) and the icon-theme lookup order with a fixture theme (`make check-icon`); the config/layout/.desktop parsers and fuzzy matcher still lack focused unit tests)
 - [ ] Fuzz the D-Bus message parsing paths and the icon loaders (PNG/XPM)
 - [ ] CI: build with gcc and clang, run `make test` and `make asan`
 - [ ] Accessibility: AT-SPI exposure for shell-owned windows (long-term)

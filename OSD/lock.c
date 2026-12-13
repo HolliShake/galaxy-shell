@@ -1,0 +1,314 @@
+/*
+ * lock.c — the fullscreen screen lock (OSD/, section 4).
+ *
+ * One override-redirect surface covering the whole screen, drawn as
+ * an opaque dark card so nothing of the session shows through, with
+ * keyboard and pointer grabs held until authentication succeeds.
+ *
+ * Authentication runs through PAM's setgid password checker:
+ * /usr/sbin/unix_chkpwd (the same helper pam_unix uses), fed the
+ * user's name and the typed password on stdin.  GALAXY_LOCK_HELPER
+ * overrides the checker command — used by the tests to avoid locking
+ * a test session behind a real password — with the same stdin
+ * protocol: first line the user name, second line the password, exit
+ * status 0 on success.
+ *
+ * Shown by the idle timer ([session] lock_minutes), the lock
+ * keybinding ([keys] lock), the D-Bus Control.Lock method, and
+ * logind's PrepareForSleep (lock-on-suspend).
+ */
+#include "galaxy/galaxy.h"
+#include "galaxy/draw.h"
+#include <sys/wait.h>
+#include <unistd.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <errno.h>
+#include "galaxy/cairo_draw.h"
+
+#define LOCK_PASS_MAX 96
+
+static GWindow s_window;                 /* the fullscreen surface   */
+static bool s_active;
+static char s_password[LOCK_PASS_MAX];
+static int  s_pass_len;
+static char s_error[96];                 /* last failure message     */
+static bool s_auth_running;              /* one helper at a time     */
+
+/* ------------------------------------------------------------------ */
+/* Drawing                                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * draw_lock() — the lock card: opaque dark backdrop (the session must
+ * not bleed through), a centered glass card with the prompt, the
+ * password field as dots, and the failure flash.
+ */
+static void draw_lock(void)
+{
+    if (!s_window)
+        return;
+    int W = sw, H = sh;
+    gdraw_clear(s_window);
+    gdraw_fill(s_window, theme_color_alpha(PAL_BG, 0xff), 0, 0, W, H);
+
+    int card_w = 420, card_h = s_error[0] ? 240 : 210;
+    if (card_w > W - 40)
+        card_w = W - 40;
+    int cx = (W - card_w) / 2, cy = (H - card_h) / 2;
+    gdraw_round_rect(s_window, theme_color_alpha(PAL_FRAME_BG, 0xff),
+                     theme_color_alpha(PAL_FRAME, 0x90),
+                     cx, cy, card_w, card_h, 16);
+
+    GFont *big = gfont_get(FONT_OSD_BIG);
+    if (big) {
+        const char *title = GALAXY_NAME " — locked";
+        gdraw_text(s_window, big,
+                   cx + (card_w - gfont_text_width(big, title)) / 2,
+                   cy + 52, title, theme_color(PAL_TEXT));
+    }
+    GFont *body = gfont_get(FONT_PANEL);
+    if (body) {
+        const char *prompt = "Enter your password to unlock";
+        gdraw_text(s_window, body,
+                   cx + (card_w - gfont_text_width(body, prompt)) / 2,
+                   cy + 96, prompt, theme_color(PAL_TEXT_DIM));
+    }
+
+    /* the password field: a pill with one dot per typed character */
+    int field_w = card_w - 80, field_h = 36;
+    int fx = cx + 40, fy = cy + 116;
+    gdraw_round_rect(s_window, theme_color_alpha(PAL_BG, 0xff),
+                     theme_color_alpha(PAL_FRAME, 0xb4),
+                     fx, fy, field_w, field_h, field_h / 2);
+    GFont *dots = gfont_get(FONT_PANEL);
+    if (dots) {
+        char dotsbuf[LOCK_PASS_MAX * 2];
+        int n = 0;
+        for (int i = 0; i < s_pass_len && n < (int)sizeof dotsbuf - 2; i++) {
+            dotsbuf[n++] = '*';
+            dotsbuf[n++] = ' ';
+        }
+        dotsbuf[n] = '\0';
+        gdraw_text(s_window, dots,
+                   fx + 20 + (field_w - 40 -
+                              gfont_text_width(dots, dotsbuf)) / 2,
+                   fy + field_h / 2 + 5, dotsbuf, theme_color(PAL_TEXT));
+    }
+
+    if (s_error[0] && body) {
+        gdraw_text(s_window, body,
+                   cx + (card_w - gfont_text_width(body, s_error)) / 2,
+                   cy + 186, s_error, theme_color(PAL_DANGER));
+    }
+    gdraw_flush(s_window);
+}
+
+/* ------------------------------------------------------------------ */
+/* Authentication                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * run_checker() — run the password checker with the credentials on
+ * stdin.  Default: PAM's unix_chkpwd; GALAXY_LOCK_HELPER overrides.
+ * Returns true (accepted) / false (rejected or failed to run).
+ */
+static bool run_checker(const char *password)
+{
+    const char *helper = getenv("GALAXY_LOCK_HELPER");
+    char command[256];
+    const char *user = getenv("USER");
+    if (!user || !*user)
+        user = "nobody";
+    if (helper && *helper)
+        snprintf(command, sizeof command, "%s", helper);
+    else
+        snprintf(command, sizeof command,
+                 "/usr/sbin/unix_chkpwd \"%s\" nullok", user);
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0)
+        return false;
+    /* the shell auto-reaps children (SIGCHLD is SIG_IGN, Common/util.c);
+     * restore the default around the wait so waitpid can see the
+     * checker's real exit status — the same dance tray.c does */
+    signal(SIGCHLD, SIG_DFL);
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return false;
+    }
+    if (pid == 0) {                      /* the child */
+        close(pipefd[1]);
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execl("/bin/sh", "sh", "-c", command, nullptr);
+        _exit(127);
+    }
+    close(pipefd[0]);
+    /* stdin protocol: user name line, then the password line */
+    dprintf(pipefd[1], "%s\n%s\n", user, password);
+    close(pipefd[1]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    signal(SIGCHLD, SIG_IGN);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/*
+ * lock_submit() — verify the typed password: on success unlock, on
+ * failure flash the error and clear the field.
+ */
+static void lock_submit(void)
+{
+    s_auth_running = true;                /* keep the loop out */
+    bool ok = run_checker(s_password);
+    s_auth_running = false;
+    s_pass_len = 0;
+    s_password[0] = '\0';
+    if (ok) {
+        snprintf(s_error, sizeof s_error, "%s", "");
+        lock_screen_hide();
+        return;
+    }
+    snprintf(s_error, sizeof s_error, "%s", "Incorrect password");
+    draw_lock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                          */
+/* ------------------------------------------------------------------ */
+
+void lock_screen_show(void)
+{
+    if (s_active)
+        return;
+    if (!s_window) {
+        GalaxySurfaceDesc desc = surface_desc(0, 0, sw, sh,
+                                              GEM_EXPOSE, true, true);
+        s_window = backend_surface_create(&desc);
+    }
+    if (!s_window)
+        return;
+    s_active = true;
+    s_pass_len = 0;
+    s_password[0] = '\0';
+    s_error[0] = '\0';
+    backend_surface_configure(s_window, 0, 0, (unsigned)sw, (unsigned)sh);
+    gdraw_resize(s_window, sw, sh);
+    backend_surface_map(s_window);
+    backend_surface_raise(s_window);
+    if (!backend->grab_keyboard())
+        fprintf(stderr, GALAXY_NAME
+                ": lock could not grab the keyboard\n");
+    backend->grab_pointer(s_window, 0);
+    draw_lock();
+    ipc_emit_lock(true);
+}
+
+void lock_screen_hide(void)
+{
+    if (!s_active)
+        return;
+    s_active = false;
+    backend->ungrab_pointer();
+    backend->ungrab_keyboard();
+    backend_surface_unmap(s_window);
+    ipc_emit_lock(false);
+}
+
+bool lock_screen_active(void)
+{
+    return s_active;
+}
+
+bool lock_screen_is_window(GWindow w)
+{
+    return s_active && s_window == w;
+}
+
+void lock_screen_expose(GWindow w)
+{
+    if (s_active && s_window == w)
+        draw_lock();
+}
+
+/*
+ * lock_screen_key() — every key while locked goes here (the keyboard
+ * grab delivers to the lock surface).  Printable characters extend
+ * the password, Backspace erases, Return submits; Escape does nothing
+ * — the session stays locked until authentication succeeds.
+ */
+bool lock_screen_key(const GalaxyKeyEvent *e)
+{
+    if (!s_active || !e)
+        return false;
+    if (e->unicode >= 32 && e->unicode < 127) {
+        if (s_pass_len < LOCK_PASS_MAX - 1) {
+            s_password[s_pass_len++] = (char)e->unicode;
+            s_password[s_pass_len] = '\0';
+            s_error[0] = '\0';
+            draw_lock();
+        }
+        return true;
+    }
+    if (e->keysym == 0xff08) {           /* Backspace */
+        if (s_pass_len > 0)
+            s_password[--s_pass_len] = '\0';
+        s_error[0] = '\0';
+        draw_lock();
+        return true;
+    }
+    if (e->keysym == 0xff0d) {           /* Return */
+        lock_submit();
+        return true;
+    }
+    return true;                          /* everything else: eaten */
+}
+
+void lock_screen_shutdown(void)
+{
+    if (s_active)
+        lock_screen_hide();
+    if (s_window) {
+        galaxy_cairo_forget(s_window);
+        gdraw_forget(s_window);
+        backend_surface_destroy(s_window);
+        s_window = 0;
+    }
+}
+
+/*
+ * session_idle_tick() — once per second with the user's idle time:
+ * after [session] lock_minutes of inactivity the screen locks; after
+ * [session] blank_minutes the display blanks (XActivateScreenSaver —
+ * the server decides what "blank" means, DPMS on real hardware).
+ * Zero disables a timer; the lock never unlocks on activity, only
+ * through authentication.
+ */
+void session_idle_tick(unsigned idle_seconds)
+{
+    int lock_min = cfg_int("session.lock_minutes",
+                           DEFAULT_CONFIG_SESSION_LOCK_MINUTES, 0, 240);
+    int blank_min = cfg_int("session.blank_minutes",
+                            DEFAULT_CONFIG_SESSION_BLANK_MINUTES, 0, 240);
+    if (lock_min > 0 && !s_active &&
+            idle_seconds >= (unsigned)(lock_min * 60))
+        lock_screen_show();
+    static bool s_blank_done;            /* blank once per idle period */
+    if (idle_seconds < 2)                 /* fresh activity: re-arm */
+        s_blank_done = false;
+    if (blank_min > 0 && !s_blank_done &&
+            idle_seconds >= (unsigned)(blank_min * 60)) {
+        s_blank_done = true;
+        XActivateScreenSaver(dpy);
+    }
+}

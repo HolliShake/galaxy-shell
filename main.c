@@ -144,6 +144,11 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
         return false;
 
     case GEV_KEY_PRESS:
+        /* the screen lock eats everything first: the keyboard grab
+         * delivers to the lock surface, and no shell action may run
+         * while the session is locked */
+        if (lock_screen_key(&g->u.key))
+            return true;
         /* the open launcher and Settings GUI eat keys before the WM's
          * Super chords see them (the original wm_key() prefix) */
         if (launcher_is_open() && launcher_key(&g->u.key))
@@ -162,6 +167,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
         if (g->window == g_panel_win) {
             panel_expose(g->u.expose.x, g->u.expose.y,
                         g->u.expose.width, g->u.expose.height);
+            return true;
+        }
+        if (lock_screen_is_window(g->window)) {
+            lock_screen_expose(g->window);
             return true;
         }
         if (session_menu_is_window(g->window)) {
@@ -366,6 +375,9 @@ static void shutdown_shell(void)
     tray_shutdown();
     taskbar_shutdown();
     launcher_shutdown();
+    lock_screen_shutdown();
+    logind_shutdown();
+    upower_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
     compositor_shutdown();
     wallpaper_shutdown();                    /* free the backdrop */
@@ -422,6 +434,8 @@ int main(void)
     osd_init();                      /* bubbles, created later  */
     notifications_init();            /* session-bus notification endpoint */
     ipc_init();                      /* org.galaxyshell.Control + galaxyctl */
+    logind_init();                   /* login1 power + PrepareForSleep */
+    upower_init();                   /* UPower battery feed (sysfs fallback) */
     displays_enumerate();             /* RandR outputs + hotplug watch */
 
     osd_message("Welcome to " GALAXY_NAME,
@@ -452,6 +466,7 @@ int main(void)
         }
         notifications_dispatch(nullptr);
         ipc_dispatch(nullptr);
+        logind_dispatch(nullptr);
         if (g_reload_requested) {    /* SIGHUP: re-read galaxy.conf */
             g_reload_requested = false;
             config_load();
@@ -481,6 +496,9 @@ int main(void)
         int ipcfd = ipc_fill_fds(&fds);
         if (ipcfd > maxfd)
             maxfd = ipcfd;
+        int sbusfd = logind_fill_fds(&fds);
+        if (sbusfd > maxfd)
+            maxfd = sbusfd;
         if (xfd > maxfd)
             maxfd = xfd;
 
@@ -503,11 +521,20 @@ int main(void)
             last_paint_us = frame_now_us;
         }
 
-        /* Once per second: refresh the clock/date on the panel. */
+        /* Once per second: refresh the clock/date on the panel.  The
+         * time-varying applets raise their content marks so the dirty
+         * diff repaints their rectangles even when the text width
+         * did not change (the minute rollover inside a same-width
+         * clock, CPU/RAM percentages, battery estimates). */
         if (now >= next_second) {
             tray_tick();                 /* also collects applet exits */
             displays_enumerate();        /* RandR hotplug watch        */
+            panel_applet_touch("clock");
+            panel_applet_touch("sysmon");
+            panel_applet_touch("battery");
+            panel_applet_touch("displays");
             panel_update();
+            session_idle_tick(backend->idle_seconds());
             next_second = now + 1000;
         }
         if (now >= next_fps) {

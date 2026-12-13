@@ -389,8 +389,10 @@ static void sni_item_changed(SniItem *item, bool relayout)
 {
     if (relayout)
         tray_notify_layout();          /* same path an XEmbed dock takes */
-    else
+    else {
+        panel_applet_touch("tray");    /* icon/status changed in place  */
         panel_update();                /* just repaint the icons         */
+    }
 }
 
 static void sni_copy_string(DBusMessageIter *value, char *out, size_t size)

@@ -105,6 +105,16 @@ static const SettingRow s_rows[] = {
       .def = 44, .lo = 35, .hi = 100, .step = 2, .unit = "px",
       .on_change = hook_generic },
 
+    /* Session (section 4: idle, lock and power) */
+    { .kind = SET_STEPPER, .label = "Auto-lock after",
+      .key = "session.lock_minutes",
+      .def = DEFAULT_CONFIG_SESSION_LOCK_MINUTES, .lo = 0, .hi = 240,
+      .step = 1, .unit = "min", .on_change = hook_generic },
+    { .kind = SET_STEPPER, .label = "Blank screen after",
+      .key = "session.blank_minutes",
+      .def = DEFAULT_CONFIG_SESSION_BLANK_MINUTES, .lo = 0, .hi = 240,
+      .step = 1, .unit = "min", .on_change = hook_generic },
+
     /* Tiling */
     { .kind = SET_STEPPER, .label = "Inner gaps", .key = "tiling.inner_gap",
       .def = DEFAULT_CONFIG_TILING_INNER_GAP, .lo = 0, .hi = 40, .step = 2,

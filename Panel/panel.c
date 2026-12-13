@@ -52,6 +52,22 @@ static int   s_target[MAX_APPLETS];    /* layout-assigned panel x      */
 static double s_cur[MAX_APPLETS];      /* animated x (exp-approach)    */
 static bool  s_laid_out;               /* first layout done?          */
 static bool  s_shown[MAX_APPLETS];     /* visible on the bar last layout */
+static int   s_want[MAX_APPLETS];      /* last measured applet width   */
+
+/*
+ * Dirty-region state (section 0): the last-painted span of every
+ * applet, the center box and the chevrons, plus the content marks
+ * applets raise when their text changes in place (same width).
+ * panel_update() diffs these against the fresh layout and repaints
+ * only the changed rectangles — a full-bar repaint now happens only
+ * for structural changes (first paint, resize, theme/config flips).
+ */
+static int   s_paint_x0[MAX_APPLETS]; /* last painted span start     */
+static int   s_paint_x1[MAX_APPLETS];  /* last painted span end        */
+static bool  s_content[MAX_APPLETS];   /* content changed in place     */
+static int   s_center_paint_x, s_center_paint_w;   /* center box painted */
+static int   s_chev_paint_x[2];        /* painted chevron x, -1 none  */
+static unsigned s_paint_gen;          /* config generation at paint   */
 
 /*
  * napplets() — the registry size, clamped to the capacity of the
@@ -402,6 +418,7 @@ static void layout(void)
     /* Commit: remember which applets overflow and seed animation. */
     for (int i = 0; i < n && i < MAX_APPLETS; i++) {
         s_over[i] = over[i];
+        s_want[i] = want[i];
         s_rect_x0[i] = 0;                   /* reseeded by regions     */
         s_rect_x1[i] = 0;
         bool shown = want[i] && !over[i];
@@ -445,24 +462,83 @@ static void draw_chevron(Window w, int x, bool point_left)
 }
 
 /*
- * paint() — repaint the bar at the CURRENT (animated) positions into
- * its Cairo double buffer and blit once: opaque background, every
- * visible applet at its cursor, hover glow / press feedback, and the
- * overflow chevrons.  Callers may gdraw_clip_push() a dirty rectangle
- * first — everything outside it keeps the previous frame's pixels.
+ * draw_glass() — the bar's frosted-glass background: a vertical Cairo
+ * gradient with alpha, replacing the former flat opaque fill.  With
+ * the optional compositor blur running, the strip reads as ground
+ * glass over the content scrolling beneath; with blur off — or no
+ * compositor at all, where the canvas flattens alpha — the same
+ * gradient stays a near-opaque surface, so the bar remains readable
+ * in every mode.  Called from paint() only, inside the active clip.
  */
-static void paint(void)
+static void draw_glass(Window w)
+{
+    int H = panel_height();
+    bool blur = g_composite &&
+        cfg_bool("material.blur", DEFAULT_CONFIG_MATERIAL_BLUR);
+    int a_top = blur ? 0xd8 : 0xf2;        /* 85 % frosted · 95 % plain */
+    int a_bot = blur ? 0xe8 : 0xfa;
+    /* the panel surface eases toward the raised frame surface toward
+     * the lower edge: a quiet vertical shade that gives the bar depth
+     * without disturbing the text contrast */
+    GalaxyColor top = theme_color_alpha(PAL_PANEL, a_top);
+    GalaxyColor low = theme_color_alpha(PAL_FRAME_BG, a_bot);
+    gdraw_gradient(w, 0, 0, sw, H, top, low, false);
+}
+
+/*
+ * paint() — repaint the bar at the CURRENT (animated) positions into
+ * its Cairo double buffer and blit once.  <dirty> is null for a full
+ * repaint; otherwise the buffer is cleared and repainted through a
+ * clip of exactly the dirty rectangles (cairo_rectangle +
+ * cairo_clip), so everything outside them keeps the previous frame's
+ * pixels.  Translucent areas are always cleared before the glass is
+ * painted, so alpha never accumulates from stale pixels.  <record>
+ * updates the last-painted spans used by the next dirty diff.
+ *
+ * Every applet's draw hook runs on every paint (even clipped ones):
+ * that is what keeps the shared hit-region table and the hover
+ * rectangles in sync with the layout; only the pixels are clipped.
+ */
+static void paint(const GalaxyDirty *dirty, bool record)
 {
     if (!g_panel_win)
         return;
     Window w = g_panel_win;
     int H = panel_height();
 
-    /* Solid surface prevents content behind the panel showing through.
-     * The bar is deliberately square and full-bleed: no rounded corners,
-     * no side margins — any elevation comes from the compositor's
-     * minimal Material shadow, not from the bar's own shape. */
-    gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, sw, H);
+    bool clipped = dirty && !dirty->full && dirty->count > 0;
+    if (dirty && dirty->full)
+        dirty = nullptr;                    /* full: paint unclipped */
+    if (dirty && !clipped)
+        return;                             /* empty damage: no repaint */
+
+    if (clipped)
+        gdraw_clip_dirty(w, dirty);
+    /* erase what this pass owns (the whole bar, or just the dirty
+     * region) so the translucent glass starts from clean pixels
+     * instead of compositing over the previous frame */
+    gdraw_clear(w);
+    draw_glass(w);
+
+    /* GALAXY_DIRTY_DEBUG=1: report how much of the bar this pass
+     * repainted (the smoke suite greps this to prove general updates
+     * clip to the damaged rectangles). */
+    static int dbg = -1;
+    if (dbg < 0)
+        dbg = getenv("GALAXY_DIRTY_DEBUG") != nullptr;
+    if (dbg) {
+        if (!clipped)
+            fprintf(stderr, "panel: full repaint %dx%d\n", sw, H);
+        else {
+            long area = 0;
+            for (int i = 0; i < dirty->count; i++)
+                area += (long)dirty->rects[i].width *
+                        dirty->rects[i].height;
+            fprintf(stderr, "panel: clipped repaint %ld px of %d (%d rect%s)\n",
+                    area, sw * H, dirty->count,
+                    dirty->count == 1 ? "" : "s");
+        }
+    }
 
     /* applets at their animated positions; each draw hook registers
      * its clickable rectangles into the shared hit-region table */
@@ -497,7 +573,99 @@ static void paint(void)
     if (s_chev_x[1] >= 0)
         draw_chevron(w, s_chev_x[1], true);        /* right: points left */
 
+    if (clipped)
+        gdraw_clip_pop(w);
     gdraw_flush(w);
+
+    if (record) {
+        for (int i = 0; i < napplets(); i++) {
+            if (s_over[i] || s_want[i] <= 0) {
+                s_paint_x0[i] = s_paint_x1[i] = 0;
+                continue;
+            }
+            int x = (int)(s_cur[i] + 0.5);
+            s_paint_x0[i] = x - 2;
+            s_paint_x1[i] = x + s_want[i] + 2;
+        }
+        s_center_paint_x = s_center_x;
+        s_center_paint_w = s_center_w;
+        s_chev_paint_x[0] = s_chev_x[0];
+        s_chev_paint_x[1] = s_chev_x[1];
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Dirty-region diffing                                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * span_current() — the span applet <i> is about to occupy at its
+ * animated position, or the empty span when it is not on the bar.
+ * The title (center segment) paints centered inside its box rather
+ * than at the layout cursor, so its damage is the center box.
+ */
+static void span_current(int i, int *x0, int *x1)
+{
+    if (s_over[i] || s_want[i] <= 0) {
+        *x0 = *x1 = 0;
+        return;
+    }
+    if (g_panel_applets[i].segment == SEG_CENTER) {
+        *x0 = s_center_x;
+        *x1 = s_center_x + s_center_w;
+        return;
+    }
+    int x = (int)(s_cur[i] + 0.5);
+    *x0 = x - 2;
+    *x1 = x + s_want[i] + 2;
+}
+
+/*
+ * collect_damage() — build the dirty-rectangle set for one repaint:
+ * every applet whose position, width or overflow state changed since
+ * the last paint, every applet with a content mark, the center box
+ * when it moved, and the chevrons when they shifted.  Returns true
+ * when at least one rectangle is damaged (or the set degraded to a
+ * full repaint); false means nothing on the bar changed at all.
+ */
+static bool collect_damage(GalaxyDirty *dirty)
+{
+    bool any = false;
+    dirty_reset(dirty, false);
+    for (int i = 0; i < napplets(); i++) {
+        int nx0, nx1;
+        span_current(i, &nx0, &nx1);
+        bool changed = s_content[i] ||
+                nx0 != s_paint_x0[i] || nx1 != s_paint_x1[i];
+        if (!changed)
+            continue;
+        dirty_add(dirty, s_paint_x0[i], 0, s_paint_x1[i] - s_paint_x0[i],
+                  panel_height());           /* the old span          */
+        dirty_add(dirty, nx0, 0, nx1 - nx0,
+                 panel_height());            /* ...and the new one    */
+        any = true;
+    }
+    /* the center box may move (side segments widened) without the
+     * title's own span diff catching it, because the title paints
+     * inside the box it is handed */
+    if (s_center_x != s_center_paint_x ||
+            s_center_w != s_center_paint_w) {
+        dirty_add(dirty, s_center_paint_x, 0, s_center_paint_w,
+                  panel_height());
+        dirty_add(dirty, s_center_x, 0, s_center_w, panel_height());
+        any = true;
+    }
+    for (int c = 0; c < 2; c++) {            /* shifted chevrons       */
+        if (s_chev_x[c] != s_chev_paint_x[c]) {
+            if (s_chev_paint_x[c] >= 0)
+                dirty_add(dirty, s_chev_paint_x[c], 0, CHEVRON_W,
+                          panel_height());
+            if (s_chev_x[c] >= 0)
+                dirty_add(dirty, s_chev_x[c], 0, CHEVRON_W, panel_height());
+            any = true;
+        }
+    }
+    return any || dirty_is_full(dirty);
 }
 
 /*
@@ -526,9 +694,10 @@ static void paint_dirty(int a, int b)
     }
     if (x1 <= x0)
         return;
-    gdraw_clip_push(g_panel_win, x0, 0, x1 - x0, panel_height());
-    paint();
-    gdraw_clip_pop(g_panel_win);
+    GalaxyDirty dirty;
+    dirty_reset(&dirty, false);
+    dirty_add(&dirty, x0, 0, x1 - x0, panel_height());
+    paint(&dirty, false);
 }
 
 /* ------------------------------------------------------------------ */
@@ -574,38 +743,74 @@ void panel_resize(void)
                       (unsigned)panel_height());
     gdraw_resize(g_panel_win, sw, panel_height());
     tray_panel_update();                 /* the tray host follows suit */
+    s_paint_gen = 0;                     /* buffer realloc: full repaint */
     panel_update();
 }
 
 /*
  * panel_update() — relayout and repaint.  Called whenever anything
- * changes (focus, clock tick, workspace switch, tray icon docking) —
- * the layout is recomputed from scratch, so the bar always reflects
- * the applets' current widths, and open popovers follow the new
- * layout.
+ * changes (focus, clock tick, workspace switch, tray icon docking).
+ * The layout is recomputed from scratch every time; the PAINT is not:
+ * the damage since the last painted frame is diffed (applet spans,
+ * center box, chevrons, content marks) and only the changed
+ * rectangles are cleared and repainted.  Structural changes — first
+ * paint, a config/theme flip, a resize — repaint the full bar, and
+ * open popovers follow the new layout either way.
  */
 void panel_update(void)
 {
     if (!g_panel_win)
         return;                              /* not created yet */
     layout();
-    paint();
+    GalaxyDirty dirty;
+    if (s_paint_gen != config_generation()) {
+        /* theme/config changed: the whole surface is damage */
+        dirty_reset(&dirty, true);
+        s_paint_gen = config_generation();
+    } else if (!collect_damage(&dirty)) {
+        /* nothing on the bar changed: keep the previous frame */
+        popover_panel_changed();
+        return;
+    }
+    paint(dirty_is_full(&dirty) ? nullptr : &dirty, true);
+    for (int i = 0; i < napplets(); i++)
+        s_content[i] = false;                 /* marks consumed */
     popover_panel_changed();
 }
 
 /*
+ * panel_applet_touch() — mark one applet's content as changed.  The
+ * dirty diff cannot see content that changed without moving or
+ * resizing (the minute rollover inside a same-width clock, a
+ * same-width title, the bright pill of another workspace), so the
+ * applet's owner raises this mark and the next panel_update()
+ * repaints its rectangle.
+ */
+void panel_applet_touch(const char *name)
+{
+    if (!name)
+        return;
+    for (int i = 0; i < napplets(); i++)
+        if (strcmp(g_panel_applets[i].name, name) == 0) {
+            s_content[i] = true;
+            return;
+        }
+}
+
+/*
  * panel_expose() — repaint a freshly exposed piece of the bar.  The
- * strip is one row tall, so the exposed region grows to the full
- * width and the paint is clipped to it; the rest of the buffer is
- * still valid.
+ * paint is clipped to the exposed rectangle; the rest of the buffer
+ * is still valid, and the recorded spans are not touched because
+ * nothing moved — only the window's pixels were lost.
  */
 void panel_expose(int x, int y, int w, int h)
 {
     if (!g_panel_win || w < 1 || h < 1)
         return;
-    gdraw_clip_push(g_panel_win, x, y, w, h);
-    paint();
-    gdraw_clip_pop(g_panel_win);
+    GalaxyDirty dirty;
+    dirty_reset(&dirty, false);
+    dirty_add(&dirty, x, y, w, h);
+    paint(&dirty, false);
 }
 
 void panel_refresh_fps(void)
@@ -654,9 +859,14 @@ void panel_tick(void)
         moved = true;
     }
     if (moved) {
-        paint();
+        /* Repaint only the rectangles the glide crossed: each moving
+         * applet contributes its last-painted span and the span it
+         * occupies now.  The buffer keeps everything else. */
+        GalaxyDirty dirty;
+        if (collect_damage(&dirty))
+            paint(dirty_is_full(&dirty) ? nullptr : &dirty, true);
         popover_tick();
-        return;                             /* full paint covers hover */
+        return;                             /* clipped paint covers hover */
     }
 
     /* hover glow easing — repaint only the applets whose glow moved */

@@ -325,6 +325,10 @@ void     config_foreach(void (*fn)(const char *key, const char *val,
 
 void    icons_init(void);      /* build the spec's search paths        */
 Picture icon_get(const char *name, int size);   /* cached; None if absent */
+/* Bumped whenever the selected icon theme (or size) changes; caches
+ * holding decoded icon surfaces key on this and re-resolve, so a
+ * theme flip never shows stale icons. */
+unsigned icon_theme_generation(void);
 Picture icon_upload_argb(uint8_t *bgra, int w, int h);  /* takes ownership */
 int     icon_size(void);       /* the configured icon size              */
 /* The Cairo counterpart of icon_get(): an owned premultiplied ARGB32
@@ -363,6 +367,11 @@ struct Client {
     bool     transient;
     bool     dock;               /* _NET_WM_WINDOW_TYPE_DOCK: unframed     */
     bool     fullscreen;
+    /* _NET_WM_FULLSCREEN_MONITORS: which outputs a fullscreen frame
+     * spans (indices into the RandR monitor list) */
+    int      fullscreen_monitors[4];
+    /* _NET_WM_STRUT_PARTIAL edges this client reserves (0 = none) */
+    int      strut_left, strut_right, strut_top, strut_bottom;
     bool     maximized;
     bool     hidden;             /* on a non-visible workspace             */
     bool     minimized;          /* iconified to the taskbar               */
@@ -468,6 +477,16 @@ void frame_pointer_release(void);
 bool frame_dragging(void);
 Client *frame_drag_client(void);   /* the frame the drag moves, or null */
 void frame_reconfigure_all(void);
+/* Apply galaxy.conf [rules] to a newly managed client (Window/rules.c) */
+void wm_apply_rules(Client *c);
+/* EWMH struts / workarea (Window/ewmh.c) */
+void ewmh_workarea(int *x, int *y, int *w, int *h);
+void ewmh_update_workarea(void);
+void ewmh_set_fullscreen_monitors(Client *c, const long *data);
+bool ewmh_read_struts(Client *c);
+/* _NET_WM_FULLSCREEN_MONITORS geometry: the union of outputs <m> */
+void ewmh_fullscreen_geometry(const int *monitors, int *x, int *y,
+                              int *w, int *h);
 void frame_begin_external_drag(Client *c, int direction,
                                int root_x, int root_y);
 
@@ -495,6 +514,8 @@ bool ewmh_mapped_fullscreen(Window w);
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
 extern Atom a_net_wm_moveresize;
+extern Atom a_net_wm_strut, a_net_wm_strut_partial;
+extern Atom a_net_wm_fullscreen_monitors;
 extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
 /* _GTK_FRAME_EXTENTS: advertised in _NET_SUPPORTED so GTK popup menus
  * map ARGB; deliberately never read as an undecoration request — the
@@ -522,6 +543,7 @@ bool  taskbar_geometry(int *x, int *y, int *w, int *h);
 bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
 void  taskbar_icon_free(Client *c);   /* free the cached icon surface     */
+cairo_surface_t *taskbar_client_icon(Client *c, int size); /* ref'd _NET_WM_ICON */
 bool  taskbar_icon_draw(Window w, Client *c, int x, int y, int size);
                                       /* fit the client icon inside a square */
 
@@ -603,6 +625,11 @@ typedef enum {
 void panel_init(void);
 void panel_update(void);                     /* relayout + redraw           */
 void panel_resize(void);                     /* apply a new [panel] height  */
+/* Mark one applet's content as changed (by registry name) so the next
+ * panel_update() repaints its rectangle even when its width is the
+ * same — the dirty-region path needs this for text that changes in
+ * place (clock ticks, a same-width title, the active pill). */
+void panel_applet_touch(const char *name);
 void panel_click(const GalaxyPointerEvent *b);
 void panel_tick(void);                       /* glide + popover animation   */
 void panel_motion(const GalaxyPointerEvent *m); /* hover tracking           */
@@ -793,8 +820,89 @@ void sni_menu_tick(void);                  /* answer timeouts          */
 void sni_menu_shutdown(void);
 
 /* ------------------------------------------------------------------ */
+/* Session services (Common/systembus.c, logind.c, upower.c; OSD/lock.c) */
+/* ------------------------------------------------------------------ */
+
+/* The shared SYSTEM bus (Common/systembus.c): one private connection
+ * watched by the main select() loop; logind and UPower register their
+ * message handlers here.  Absent on systems without a system bus —
+ * every caller then uses its legacy path. */
+typedef bool (*SystemBusHandler)(DBusMessage *message, void *user);
+void sbus_init(void);
+bool sbus_connected(void);
+DBusConnection *sbus_connection(void);
+bool sbus_add_handler(SystemBusHandler handler, void *user);
+int  sbus_fill_fds(fd_set *set);
+void sbus_dispatch(fd_set *readable);
+void sbus_shutdown(void);
+
+/* logind (Common/logind.c): power actions over the login1 Manager
+ * interface with an async completion; falls back to the legacy
+ * systemctl commands when login1 is not reachable. */
+typedef void (*LogindDone)(void *user, bool ok, const char *message);
+void logind_init(void);
+bool logind_available(void);
+int  logind_fill_fds(fd_set *set);
+void logind_dispatch(fd_set *readable);
+void logind_shutdown(void);
+void logind_suspend(LogindDone done, void *user);
+void logind_poweroff(LogindDone done, void *user);
+void logind_reboot(LogindDone done, void *user);
+void logind_logout(LogindDone done, void *user);
+
+/* UPower (Common/upower.c): battery state from the DisplayDevice's
+ * properties; false when UPower did not answer (sysfs fallback). */
+void upower_init(void);
+void upower_refresh(void);
+bool upower_available(void);
+bool upower_battery(int *capacity, bool *charging, bool *full,
+                    long *seconds_left);
+void upower_shutdown(void);
+
+/* The screen lock (OSD/lock.c): fullscreen surface + grabs held
+ * until PAM authentication (unix_chkpwd, or GALAXY_LOCK_HELPER)
+ * succeeds. */
+void lock_screen_show(void);
+void lock_screen_hide(void);
+bool lock_screen_active(void);
+bool lock_screen_is_window(GWindow w);
+void lock_screen_expose(GWindow w);
+bool lock_screen_key(const GalaxyKeyEvent *e);
+void lock_screen_shutdown(void);
+void session_idle_tick(unsigned idle_seconds); /* [session] lock/blank */
+
+/* Event signals on org.galaxyshell.Control (Common/ipc.c): emitted for
+ * external bars and scripts (section 9). */
+void ipc_emit_workspace(int index);
+void ipc_emit_focus(const char *title, const char *app_id);
+void ipc_emit_clients(int count);
+void ipc_emit_lock(bool locked);
+
+/* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Dirty rectangles (Common/dirty.c) — partial-repaint bookkeeping      */
+/* ------------------------------------------------------------------ */
+
+/* GalaxyDirty — a bounded set of damaged rectangles for one repaint.
+ * Fixed capacity, no allocation; overflow degrades to a full repaint
+ * instead of losing damage.  Used by the panel to clip general updates
+ * to the pixels that actually changed. */
+#define GALAXY_DIRTY_MAX 8
+typedef struct {
+    GalaxyRect rects[GALAXY_DIRTY_MAX];
+    int  count;                              /* rectangles in use        */
+    bool full;                               /* repaint everything       */
+} GalaxyDirty;
+
+void dirty_reset(GalaxyDirty *d, bool full); /* clear (full = all damaged) */
+void dirty_full(GalaxyDirty *d);             /* force a full repaint      */
+void dirty_add(GalaxyDirty *d, int x, int y, int width, int height);
+bool dirty_is_full(const GalaxyDirty *d);
+int  dirty_count(const GalaxyDirty *d);      /* 0 when full               */
+const GalaxyRect *dirty_rect(const GalaxyDirty *d, int i);
 
 /* A panel applet is one self-contained unit of the top bar (the logo /
  * launcher button, the workspace pills, the focused-window title, the
@@ -852,6 +960,10 @@ void launcher_dialog_rect(int *x, int *y, int *w, int *h);   /* dialog rect */
 bool launcher_app_info(const char *id, char *name, int name_size);
 cairo_surface_t *launcher_app_icon_surface(const char *id, int size);
 bool launcher_app_id_for_client(Client *c, char *id, int id_size);
+/* The shared app-icon lookup (titlebars + dock + launcher rows): the
+ * window's own icon when present, else its desktop entry's themed
+ * icon.  Returns a REFERENCED surface the caller destroys. */
+cairo_surface_t *launcher_client_icon_surface(Client *c, int size);
 bool launcher_launch_id(const char *id);
 bool launcher_draw_app_icon(Window w, const char *id,
                             int x, int y, int size);
