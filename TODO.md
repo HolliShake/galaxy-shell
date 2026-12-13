@@ -123,6 +123,7 @@ Currently single monitor with a fixed screen size at startup.
 - [x] Notification icons (`app_icon`, `image-data`, `image-path` hints)
 - [x] Actions: render buttons and emit `ActionInvoked`
 - [x] Urgency levels (low, normal, critical) with distinct styling and timeouts
+- [ ] Fix Blueman notification bubbles that remain visible after their timeout
 - [x] `CloseNotification` and `NotificationClosed` reasons
 - [x] Replace-id and stacking of multiple bubbles
 - [x] Notification history and a "do not disturb" toggle
