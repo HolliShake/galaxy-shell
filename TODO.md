@@ -92,11 +92,14 @@ All of `Window/`, `Compositor/`, `Panel/`, `Taskbar/` and `main.c` use Xlib type
 - [x] Keep these modules backend-neutral: `Panel/`, `Applets/`, `Launcher/`, `Settings/`, `Components/`, `OSD/`, `Common/`
 - [x] Document the interface in `Docs/BACKEND.md`
 
-## 3. Multiple screens / multi-monitor support (P1)
+## 3. Multiple screens / multi-monitor support (P1, PARTIAL)
 
-Currently single monitor with a fixed screen size at startup.
+RandR output enumeration, hotplug detection, and the mirror/extend/disable
+prompt are implemented. The shell still uses one screen-wide geometry at
+startup; per-output layouts and live relayout remain unfinished.
 
-- [ ] Enumerate outputs through RandR (`XRRGetMonitors`) and track hotplug events
+- [x] Enumerate outputs through RandR (`XRRGetMonitors`) and track hotplug events
+- [x] Prompt when a new output appears to mirror, extend, or disable it
 - [ ] Apply screen-size and layout changes live (resize wallpaper, panel, dock)
 - [ ] Per-output panel and dock (or choose a primary output) via config
 - [ ] Per-output workspaces or a shared workspace set (decide and document)
