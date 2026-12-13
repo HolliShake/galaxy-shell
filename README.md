@@ -94,7 +94,9 @@ the install layout. `make` also builds utilities including `galaxyctl` and
 `galaxy-screenshot`.
 
 `make install` also installs the bundled **MacTahoe-gruvbox** icon theme and
-variants, Gruvbox cursor themes, and the **Gruvbox-Orange-Dark** GTK theme.
+variants, recolors its non-symbolic SVG icons to the Gruvbox palette, installs
+the Gruvbox cursor themes, and installs the **Gruvbox-Orange-Dark** GTK theme.
+Set `GRUVBOX_APPS=0` to leave the icon theme's app/system SVG colors unchanged.
 The `galaxy-session` entry selects the GTK and icon themes for GTK/XSettings
 and KDE Frameworks (`kdeglobals`), and selects the **Gruvbox-Charcoal** cursor
 for the current user, using the active `xfconf-query` or `gsettings` service

@@ -267,8 +267,8 @@ install: all
 	@test -f Icons/gruvbox-macos-tahoe-icons/src/index.theme && \
 		test -d Icons/gruvbox-macos-tahoe-icons/colors/color-gruvbox || \
 		{ echo "icon theme submodule missing or incomplete; run: git submodule update --init" >&2; exit 1; }
-	bash Icons/gruvbox-macos-tahoe-icons/install.sh \
-		-t gruvbox -d $(DESTDIR)$(DATADIR)/icons
+	bash Icons/gruvbox-macos-tahoe-icons/gruvbox.sh \
+		install -d $(DESTDIR)$(DATADIR)/icons
 	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
 		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
 		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type d \
