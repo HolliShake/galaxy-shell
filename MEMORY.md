@@ -62,6 +62,67 @@
   The Makefile in the previous archive had SPACES instead of TABs
   (recipe lines) — fixed in place this round.
 
+## Real-hardware fixes: lock auth + popover fallback + runtime dep gate
+
+User report: "gtk_popover not working on production (bare metal) as
+primary session, but works inside Xephyr — falls back to the
+galaxy-drawn popover tray (nm-applet, pasystray); screen-saver, lock
+and login always incorrect password."  Three root causes, all
+verified against the REAL helper sources (Linux-PAM 1.7.0,
+polkit 126), not the in-tree stubs that had been standing in for them:
+
+1. **THE LOCK PASSWORD NEVER ARRIVED (again, one level deeper)**:
+   run_checker() sent the password as "%s\n" — one LINE.  The real
+   pam_unix writes write(fd, passwd, len) + write(fd, "", 1):
+   NUL-TERMINATED, no newline (support.c), and unix_chkpwd's
+   pam_read_passwords() splits stdin on the '\0' (it is memchr'd, not
+   line-based).  Without a NUL the helper reports "no password
+   supplied" and verifies a BLANK password — every unlock failed on
+   bare metal while the line-reading test stub passed.  The password
+   is now written NUL-terminated, the default checker is exec'd
+   DIRECTLY as "unix_chkpwd <user> nullok" (no /bin/sh in the middle
+   of an authentication path), and the account name comes from
+   getpwuid(getuid()) — $USER is whatever the DM exported and a
+   mismatched name makes the non-root helper bail before the hash is
+   read.  lock_screen_show() also REFUSES to lock when neither
+   unix_chkpwd nor a GALAXY_LOCK_HELPER is executable (OSD +
+   stderr say why) — no more lock-ins behind a card that cannot
+   accept any password.  The session-test lock stub reads the NUL
+   stream (IFS= read -r -d '') so the harness enforces the REAL
+   contract from now on.
+2. **Popover "not working on bare metal"**: the spawn was
+   fire-and-forget — a helper that failed to start (GTK runtime
+   absent, exec error, crash before mapping, empty layout) left the
+   click DEAD: no GTK menu AND no drawn menu, because the shell had
+   already reported the menu "handled".  In Xephyr the dev-tree
+   helper sits next to ./galaxy so it usually started; a DM-launched
+   session runs /usr/local/bin/galaxy with the helper missing or its
+   GTK libs unloaded, so bare metal hit the dead click constantly.
+   The helper now gets a readiness pipe on fd 3 and writes one byte
+   once its GtkMenu is mapped (g_idle_add after gtk_menu_popup); the
+   shell watches the pipe from the main loop
+   (sni_gtk_watch_fds/sni_gtk_dispatch) and on EOF or a 900 ms
+   timeout draws its own menu for the SAME item, with the reason on
+   stderr AND the OSD (a DM session has no terminal to read logs
+   from).  The negative-x refusal in the helper was dropped — a
+   second output left of the primary gives negative root
+   coordinates for the tray and that refusal killed real
+   multi-monitor popovers.  Tests: the fake helper in session-run.sh
+   writes the readiness byte; smoke.sh keeps asserting the REAL
+   helper's spawned GtkMenu.
+3. **Runtime dependency gate**: `make check-runtime` (a prerequisite
+   of `all` and `galaxy`) verifies every LINKED .so (libX11, Xrender,
+   Xft, Xext, Xrandr, GL, dbus-1, cairo, pangocairo, pango, gobject,
+   glib, fontconfig, freetype, harfbuzz) and every DLOPENED soname
+   (libXcomposite.so.1, libXdamage.so.1, libXfixes.so.3, libXss.so.1,
+   libXcursor.so.1, libz.so.1, libgdk_pixbuf-2.0.so.0) through
+   ldconfig, and warns when the external helper binaries
+   (/usr/sbin/unix_chkpwd, /usr/lib/polkit-1/polkit-agent-helper-1)
+   are missing.  The Makefile documents the Debian/Ubuntu package
+   for each (libpam-modules-bin, polkitd, libxcomposite1, ...) and a
+   one-shot apt install line — the "library/module/.so required to
+   run this shell" list the user asked for.
+
 # GalaxyShell — landed features memory
 
 What is DONE and verified (`make test` + `make asan` green when each

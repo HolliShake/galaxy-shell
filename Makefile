@@ -117,7 +117,7 @@ TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
 	       Tests/sni-menu-test.c Tests/mock-systembus.c \
 	       Tests/mock-polkit.c Tests/selbox-test.c
 
-all: fetch-assets check-deps galaxy tools
+all: fetch-assets check-deps check-runtime galaxy tools
 
 # These visual assets are separate repositories, fetched on demand rather
 # than tracked as Git submodules.
@@ -201,7 +201,7 @@ check-deps:
 	fi
 
 # The shell binary — one translation unit list, one link.
-galaxy: $(GALAXY_OBJ)
+galaxy: check-runtime $(GALAXY_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(GALAXY_OBJ) $(LIBS)
 
 # The native-GTK SNI menu helper (Tools/galaxy-sni-menu.c) is optional:
@@ -411,4 +411,84 @@ check-cairo:
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-anim check-deps check-gtktheme fetch-assets
+# --- Runtime library prerequisite list ---------------------------------
+# Every library the shell and its helpers need at RUN time, on a
+# Debian/Ubuntu machine, and the package that provides it.  Two kinds:
+#
+#   LINKED   — resolved by the dynamic linker at process start; a
+#              missing one means "galaxy: command not found"-style
+#              loader errors and the session dies instantly.
+#              (= what $(LIBS) pulls in through pkg-config)
+#   DLOPENED — loaded lazily by the shell itself (compositor, icons,
+#              idle, cursor); a missing one degrades a feature
+#              (no compositing, no SVG icons, no idle timer...).
+#
+# HELPER BINS are external programs the shell execs at runtime:
+#   /usr/sbin/unix_chkpwd            screen-lock password verification
+#   /usr/lib/polkit-1/polkit-agent-helper-1   polkit authentication
+#   nm-applet, pasystray             supervised tray applets (optional)
+#
+# check-runtime verifies each DLOPENED soname is loadable and each
+# helper binary exists (helpers missing only WARN — a lock without a
+# checker refuses to lock rather than locking the user out, and polkit
+# goes dormant gracefully — while a missing library FAILS the build,
+# because the binary would not run).
+RUNTIME_LINK_LIBS := libX11.so.6 libXrender.so.1 libXft.so.2 \
+		     libXext.so.6 libXrandr.so.2 libGL.so.1 \
+		     libdbus-1.so.3 libcairo.so.2 libpangocairo-1.0.so.0 \
+		     libpango-1.0.so.0 libgobject-2.0.so.0 libglib-2.0.so.0 \
+		     libfontconfig.so.1 libfreetype.so.6 libharfbuzz.so.0
+RUNTIME_DLOPEN_LIBS := libXcomposite.so.1 libXdamage.so.1 \
+		       libXfixes.so.3 libXss.so.1 libXcursor.so.1 \
+		       libz.so.1 libgdk_pixbuf-2.0.so.0
+RUNTIME_HELPER_BINS := /usr/sbin/unix_chkpwd \
+		       /usr/lib/polkit-1/polkit-agent-helper-1
+
+# The apt packages behind the lists above (Debian/Ubuntu 24.04+ names;
+# the t64 suffix on some arm builds aside, these are stable):
+#   build+linked:  libx11-dev libxrender-dev libxft-dev libxext-dev
+#                  libxrandr-dev libgl-dev libdbus-1-dev
+#                  libcairo2-dev libpango1.0-dev libfontconfig-dev
+#                  libfreetype-dev libharfbuzz-dev
+#   dlopen'd:      libxcomposite1 libxdamage1 libxfixes3 libxss1
+#                  libxcursor1 zlib1g libgdk-pixbuf-2.0-0
+#   helper bins:   libpam-modules-bin polkitd
+#   optional:      libgtk-3-dev (native-GTK tray menus: Tools/galaxy-sni-menu)
+#                  network-manager-gnome (nm-applet) pasystray
+# One-shot install line:
+#   sudo apt install build-essential pkg-config git \
+#     libx11-dev libxrender-dev libxft-dev libxext-dev libxrandr-dev \
+#     libgl-dev libdbus-1-dev libcairo2-dev libpango1.0-dev \
+#     libfontconfig-dev libfreetype-dev libharfbuzz-dev \
+#     libxcomposite1 libxdamage1 libxfixes3 libxss1 libxcursor1 \
+#     zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd \
+#     libgtk-3-dev network-manager-gnome pasystray
+RUNTIME_PKGBRIEF := "libx11-dev libxrender-dev libxft-dev libxext-dev libxrandr-dev libgl-dev libdbus-1-dev libcairo2-dev libpango1.0-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libxcomposite1 libxdamage1 libxfixes3 libxss1 libxcursor1 zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd libgtk-3-dev"
+
+check-runtime:
+	@set -eu; \
+	missing=0; \
+	for lib in $(RUNTIME_LINK_LIBS) $(RUNTIME_DLOPEN_LIBS); do \
+		if ! ldconfig -p 2>/dev/null | grep -q "$$lib"; then \
+			echo "check-runtime: MISSING runtime library: $$lib" >&2; \
+			missing=1; \
+		fi; \
+	done; \
+	if [ "$$missing" -ne 0 ]; then \
+		echo "check-runtime: install the runtime packages above, then retry." >&2; \
+		echo "check-runtime: apt install $(RUNTIME_PKGBRIEF)" >&2; \
+		exit 1; \
+	fi; \
+	for bin in $(RUNTIME_HELPER_BINS); do \
+		if [ ! -x "$$bin" ]; then \
+			case "$$bin" in \
+			*unix_chkpwd*) \
+				echo "check-runtime: WARNING: $$bin not found — the screen lock will REFUSE to lock (install libpam-modules-bin)" >&2 ;; \
+			*polkit*) \
+				echo "check-runtime: note: $$bin not found — polkit authentication dialogs stay dormant (install polkitd)" >&2 ;; \
+			esac; \
+		fi; \
+	done
+	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
+
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps check-gtktheme check-runtime fetch-assets

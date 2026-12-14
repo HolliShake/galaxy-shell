@@ -1289,6 +1289,7 @@ void sni_shutdown(void)
     if (!bus)
         return;
     sni_menu_shutdown();                     /* it may be waiting on a call */
+    sni_gtk_shutdown();                      /* the readiness pipe, if any */
     for (int i = 0; i < SNI_MAX_ITEMS; i++)
         items[i].alive = false;              /* first: their pending reads
                                               * must not count as failures */
@@ -1441,10 +1442,14 @@ void sni_button(int px, int py, int xembed_end, unsigned button)
                 "menu='%s' service='%s'\n", px, py,
                 item - items, item->menu, item->service);
     if (item->menu[0]) {
-        if (sni_gtk_menu_spawn((int)(item - items), px, py))
+        /* the drawn-menu anchor for the fallback path: if the native
+         * GTK helper cannot produce its popover (not built, GTK
+         * runtime missing, crash before mapping), sni_gtk_menu_spawn
+         * re-draws this very menu at the same place through it */
+        int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
+        if (sni_gtk_menu_spawn((int)(item - items), px, py, fallback_x))
             return;
-        sni_menu_open((int)(item - items),
-                      tray_sni_zone_x() + (slot_x - xembed_end), SNI_ICON_SIZE);
+        sni_menu_open((int)(item - items), fallback_x, SNI_ICON_SIZE);
         return;
     }
 

@@ -945,11 +945,22 @@ void sni_menu_shutdown(void);
  * GtkMenu drawn by the active GTK theme, which is what GTK tray apps
  * (pasystray, nm-applet) expect their menus to look like.  <px, py> are
  * the press coordinates on the tray host; the helper pops up there.
- * True when the helper was launched (the shell draws nothing itself);
- * false when no helper exists and the caller opens sni_menu_open's own
- * drawn menu instead.  The helper is resolved through the
- * GALAXY_SNI_GTK_HELPER override or as "galaxy-sni-menu" on PATH. */
-bool sni_gtk_menu_spawn(int slot, int px, int py);
+ * <fallback_x> is the drawn-menu anchor to use when the helper fails
+ * (the same value sni.c would pass sni_menu_open).  True when the
+ * helper was launched (the shell draws nothing itself); false when no
+ * helper exists and the caller opens sni_menu_open's own drawn menu
+ * instead.  The helper is resolved through the GALAXY_SNI_GTK_HELPER
+ * override, next to the shell's own executable, or as
+ * "galaxy-sni-menu" on PATH.
+ *
+ * The spawn is watched: the helper writes one byte on fd 3 when its
+ * menu is actually mapped; on EOF or a short timeout the shell draws
+ * its own menu for the same item instead of leaving a dead click
+ * (sni_gtk_watch_fds / sni_gtk_dispatch, called from the main loop). */
+bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x);
+int  sni_gtk_watch_fds(fd_set *set);
+void sni_gtk_dispatch(fd_set *readable);
+void sni_gtk_shutdown(void);
 
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/

@@ -35,6 +35,11 @@
  *
  * Exits when the menu is dismissed (selection-done), or after 60 s as
  * a safety net so no helper can outlive its menu.
+ *
+ * Readiness (fd 3): the spawning shell dup2s a pipe onto fd 3 before
+ * exec and waits briefly for ONE byte.  The byte is written after the
+ * menu's first map — no byte (crash, no bus, no display, empty layout)
+ * tells the shell to draw its own menu instead of leaving a dead click.
  */
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -318,6 +323,23 @@ static void position_menu(GtkMenu *menu, gint *x, gint *y,
     (void)menu;
 }
 
+/*
+ * announce_ready() — one byte on fd 3 once the menu is MAPPED: the
+ * spawning shell (Applets/sni_gtk.c) waits for exactly this byte, and
+ * falls back to drawing its own menu when it never comes (crash, no
+ * bus, no display, empty layout).  fd 3 is the readiness pipe the
+ * shell dup2'd before exec; nothing else sits there.  Write it late —
+ * after gtk_menu_popup and the first map — so "ready" really means
+ * "a menu is on screen the user can see".
+ */
+static gboolean announce_ready(gpointer user)
+{
+    int fd = GPOINTER_TO_INT(user);
+    ssize_t ignored = write(fd, "R", 1);
+    (void)ignored;                          /* the shell may be gone: fine */
+    return FALSE;                           /* one-shot */
+}
+
 /* the menu is gone (something was picked or dismissed): time to exit */
 static void on_selection_done(GtkMenuShell *menu)
 {
@@ -341,11 +363,6 @@ int main(int argc, char **argv)
         return 2;
     }
     PopupPos pos = { atoi(argv[3]), atoi(argv[4]) };
-    if (pos.x < 0 || pos.y < 0) {
-        fprintf(stderr, "%s: refusing to pop up off-screen at %d,%d\n",
-                argv[0], pos.x, pos.y);
-        return 2;
-    }
 
     gtk_init(&argc, &argv);
 
@@ -442,6 +459,10 @@ int main(int argc, char **argv)
     send_event(0, "opened", GDK_CURRENT_TIME);
     gtk_menu_popup(GTK_MENU(menu), NULL, NULL, position_menu, &pos,
                    0, GDK_CURRENT_TIME);
+    /* readiness: the byte goes out once the menu is actually mapped —
+     * an idle callback fires after the popup's first map/expose cycle,
+     * which is the first moment the popover is really on screen */
+    g_idle_add(announce_ready, GINT_TO_POINTER(3));
     gtk_main();
     return 0;
 }

@@ -24,11 +24,14 @@ rm -rf "$ART"/*
 : >"$ART/mockbus.log"
 
 # The lock password checker the harness runs instead of unix_chkpwd:
-# ONE stdin line — the password (the contract pam_unix speaks to
-# unix_chkpwd; the user name travels in argv), exit 0 only for "sesame".
+# pam_unix's exact byte stream — password bytes, then ONE NUL, no
+# newline (unix_chkpwd's pam_read_passwords splits stdin on the '\0';
+# a stub that read a LINE passed while real machines failed with
+# "always incorrect password").  Read it the way pam_unix does:
+# IFS= read -r -d '' until the NUL.  Exit 0 only for "sesame".
 cat >"$ART/lock-check" <<'LOCKCHECK'
 #!/usr/bin/env bash
-read -r pass
+IFS= read -r -d '' pass
 [ "$pass" = "sesame" ] || exit 1
 LOCKCHECK
 chmod +x "$ART/lock-check"

@@ -509,6 +509,9 @@ int main(void)
         int snifd = sni_fill_fds(&fds);
         if (snifd > maxfd)
             maxfd = snifd;
+        int gtkfd = sni_gtk_watch_fds(&fds); /* spawned menu helper */
+        if (gtkfd > maxfd)
+            maxfd = gtkfd;
         int ipcfd = ipc_fill_fds(&fds);
         if (ipcfd > maxfd)
             maxfd = ipcfd;
@@ -590,8 +593,9 @@ int main(void)
             syspoll_dispatch(&fds);            /* poll outputs arrived */
             notifications_dispatch(&fds);
             sni_dispatch(&fds);                /* SNI watcher items      */
+            sni_gtk_dispatch(&fds);            /* popover helper readiness */
             ipc_dispatch(&fds);                /* galaxyctl remote control */
-            logind_dispatch(&fds);            /* system bus became readable */
+            logind_dispatch(&fds);             /* system bus became readable */
             polkit_dispatch(&fds);             /* agent replies + cancels */
         }
     }

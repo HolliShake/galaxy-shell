@@ -14,12 +14,16 @@ dbus-monitor --session \
 MONITOR_PID=$!
 
 # The native-GTK popover helper stand-in: records the argv the shell
-# hands it (bus name, DBusMenu path, popup x/y) and exits — the stub
-# for Tools/galaxy-sni-menu, which a pasystray/nm-applet menu is
+# hands it (bus name, DBusMenu path, popup x/y), writes the readiness
+# byte on fd 3 (the real Tools/galaxy-sni-menu contract: one byte once
+# its GtkMenu is mapped; the shell falls back to its own drawn menu
+# when the byte never comes) and exits — the stub for
+# Tools/galaxy-sni-menu, which a pasystray/nm-applet menu is
 # delegated to when it is installed (see Applets/sni_gtk.c).
 cat >"$ART/fake-gtk-menu" <<'FAKE_GTK_MENU'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$GALAXY_TEST_GTK_MENU_ARGS"
+printf 'R' >&3
 exit 0
 FAKE_GTK_MENU
 chmod +x "$ART/fake-gtk-menu"
