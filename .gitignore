@@ -13,3 +13,8 @@
 /Tools/sni-test
 /Tools/galaxyctl
 /Tests/artifacts/
+
+# Downloaded visual assets
+/Icons/gruvbox-cursors/
+/Icons/gruvbox-macos-tahoe-icons/
+/Themes/gruvbox-theme-lite/

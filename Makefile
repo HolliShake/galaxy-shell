@@ -106,7 +106,37 @@ TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
                Tests/galaxy-test.c Tests/sni-test.c \
                Tests/sni-menu-test.c
 
-all: check-deps galaxy tools
+all: fetch-assets check-deps galaxy tools
+
+# These visual assets are separate repositories, fetched on demand rather
+# than tracked as Git submodules.
+fetch-assets:
+	@set -eu; \
+	if ! command -v git >/dev/null 2>&1; then \
+		echo "fetch-assets: git is required to download bundled assets" >&2; \
+		exit 1; \
+	fi; \
+	clone_if_missing() { \
+		dest="$$1"; marker="$$2"; url="$$3"; \
+		if [ -f "$$marker" ]; then \
+			return; \
+		fi; \
+		if [ -e "$$dest" ] && \
+		   [ -n "$$(find "$$dest" -mindepth 1 -maxdepth 1 -print -quit)" ]; then \
+			echo "fetch-assets: $$dest exists but is incomplete; remove it and retry" >&2; \
+			exit 1; \
+		fi; \
+		git clone --depth 1 -- "$$url" "$$dest"; \
+	}; \
+	clone_if_missing Icons/gruvbox-cursors \
+		Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme \
+		https://github.com/HolliShake/gruvbox-cursors.git; \
+	clone_if_missing Icons/gruvbox-macos-tahoe-icons \
+		Icons/gruvbox-macos-tahoe-icons/README.md \
+		https://github.com/HolliShake/gruvbox-macos-tahoe-icons.git; \
+	clone_if_missing Themes/gruvbox-theme-lite \
+		Themes/gruvbox-theme-lite/index.theme \
+		https://github.com/HolliShake/gruvbox-theme-lite.git
 
 # Fail early with actionable diagnostics instead of partial compiler/linker
 # errors. The compile-and-link probe catches missing headers or libraries even
@@ -243,8 +273,6 @@ install: all
 	install -m 644 Data/galaxyshell-screenshot.desktop $(DESTDIR)$(DATADIR)/applications/
 	install -d $(DESTDIR)$(CONFDIR)/galaxyshell
 	install -m 644 galaxy.conf.example $(DESTDIR)$(CONFDIR)/galaxyshell/galaxy.conf
-	@test -f Icons/gruvbox-cursors/Gruvbox-Charcoal/index.theme || \
-		{ echo "cursor submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/icons
 	cp -R Icons/gruvbox-cursors/Gruvbox-Charcoal \
 		Icons/gruvbox-cursors/Gruvbox-Cream $(DESTDIR)$(DATADIR)/icons/
@@ -254,8 +282,6 @@ install: all
 	find $(DESTDIR)$(DATADIR)/icons/Gruvbox-Charcoal \
 		$(DESTDIR)$(DATADIR)/icons/Gruvbox-Cream -type f \
 		-exec chmod 644 {} +
-	@test -f Themes/gruvbox-theme-lite/index.theme || \
-		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark
 	cp -R Themes/gruvbox-theme-lite/gtk-2.0 \
 		Themes/gruvbox-theme-lite/gtk-3.0 \
@@ -295,4 +321,4 @@ check-cairo:
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-anim check-deps
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps fetch-assets

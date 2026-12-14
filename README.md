@@ -44,8 +44,8 @@ GLX driver with texture-from-pixmap, swap-control and XDamage support; see
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
                  audio, battery, tray, clock, session (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
-   Icons/internal/ Cairo icon renderers + the Gruvbox cursor submodule
-   Themes/       Gruvbox Theme Lite submodule installed by `make install`
+   Icons/internal/ Cairo icon renderers + fetched Gruvbox cursor and app icons
+   Themes/       Gruvbox Theme Lite fetched by `make`, installed by `make install`
    Launcher/     overlay run-dialog + .desktop app scanner + themed icons
    Settings/     the live Settings GUI (Super+S / galaxyshell-settings)
    Components/   reusable Material controls, one source file per component
@@ -79,7 +79,7 @@ dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
 `pactl` or `amixer` only when one exists).
 
 ```sh
-git clone --recurse-submodules https://github.com/HolliShake/galaxy-shell.git
+git clone https://github.com/HolliShake/galaxy-shell.git
 cd galaxy-shell
 make check-deps
 make
@@ -123,7 +123,8 @@ On login, the session launcher copies the theme's libadwaita override to
 `$XDG_CONFIG_HOME/gtk-4.0/gtk.css`, replacing any existing link without
 following it and without creating a backup. A direct GalaxyShell start uses
 a link as a fallback when no GTK4 stylesheet is already present.
-Initialize both bundled submodules with `git submodule update --init`.
+The default `make` target downloads the bundled cursor, icon and GTK theme
+repositories as needed; `sudo make install` does the same before installing.
 
 ## Run
 
