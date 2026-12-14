@@ -206,6 +206,10 @@ static void dialog_show(void)
     gdraw_resize(s_window, sw, sh);
     backend_surface_map(s_window);
     backend_surface_raise(s_window);
+    /* focus belt and braces besides the grab (the lock.c fix): a
+     * server that rejects the grab still routes keys to the dialog */
+    XSetInputFocus(dpy, s_window, RevertToPointerRoot,
+                   backend_x11_timestamp());
     if (!backend->grab_keyboard())
         fprintf(stderr, GALAXY_NAME
                 ": polkit dialog could not grab the keyboard\n");

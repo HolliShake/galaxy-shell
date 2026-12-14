@@ -894,7 +894,7 @@ void settings_toggle(void)
     settings_paint();
     backend_surface_map(set_win);
     backend_surface_raise(set_win);
-    XSetInputFocus(dpy, set_win, RevertToPointerRoot, CurrentTime);
+    XSetInputFocus(dpy, set_win, RevertToPointerRoot, backend_x11_timestamp());
     /*
      * The dialog is MODAL, so the keyboard is grabbed for its whole
      * lifetime — the same contract as the launcher, the polkit dialog
