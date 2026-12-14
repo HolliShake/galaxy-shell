@@ -201,6 +201,41 @@ XRenderColor pal_icon_fallback(unsigned int index); /* Gruvbox tile colors */
 const char *pal_name(PalId id);   /* CSS-style #rrggbb, for debugging/docs */
 
 /* ------------------------------------------------------------------ */
+/* GTK theme colors (Common/gtktheme.c)                                */
+/* ------------------------------------------------------------------ */
+
+/* The structural colors of a GTK3 theme, read from its gtk-3.0/gtk.css
+ * @define-color block (0xRRGGBB each; 0 when the theme does not
+ * define one).  Common/theme.c maps these onto the shell's PalId roles
+ * so shell-drawn surfaces (popovers included) follow the active GTK
+ * theme instead of the fixed Gruvbox palette. */
+typedef struct {
+    uint32_t bg;              /* theme_bg_color                          */
+    uint32_t fg;              /* theme_fg_color                          */
+    uint32_t base;            /* theme_base_color                        */
+    uint32_t selected_bg;     /* theme_selected_bg_color                 */
+    uint32_t selected_fg;     /* theme_selected_fg_color                 */
+    uint32_t borders;         /* borders                                 */
+    uint32_t insensitive_fg;  /* insensitive_fg_color                    */
+} GtkThemeColors;
+
+/* Resolve the theme named <theme> (see Common/gtktheme.c for the
+ * search order); false when no gtk-3.0/gtk.css was found, in which
+ * case the caller keeps the Gruvbox palette. */
+bool gtktheme_load(const char *theme, GtkThemeColors *out);
+
+/* Map a loaded GtkThemeColors onto the shell's PalId roles (with
+ * lightened / mixed derivatives for the surface roles); Gruvbox is
+ * used for the roles the theme left at 0.  theme.c calls this whenever
+ * [gtk] follow_theme is on. */
+void palette_apply_gtk(const GtkThemeColors *colors);
+
+/* Re-read [gtk] follow_theme and re-apply the palette when the config
+ * generation moved; the main loop calls this once per second so a
+ * live theme switch (Settings GUI, SIGHUP) recolors the shell. */
+void theme_palette_refresh(void);
+
+/* ------------------------------------------------------------------ */
 /* Util (Common/util.c)                                                */
 /* ------------------------------------------------------------------ */
 

@@ -1043,6 +1043,9 @@ date_format = %A %d %B
 time_format = %H:%M:%S
 [windows]
 titlebar_position = left
+[gtk]
+theme = NarrowTest-Dark
+follow_theme = false
 NARROW_CONF
 Xvfb "$NARROW_ID" -screen 0 640x480x24 -nolisten tcp \
     >"$ART/xvfb-narrow.log" 2>&1 &
@@ -1059,6 +1062,15 @@ XDG_CONFIG_HOME="$ART/xdg" DISPLAY="$NARROW_ID" "$HERE/../galaxy" \
     >"$ART/galaxy-narrow.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1
+# The XSETTINGS publication must follow the CONFIG, not the compiled
+# default: this run's [gtk] theme is NarrowTest-Dark, so Net/ThemeName
+# has to say exactly that (follow_theme=false keeps the shell's own
+# palette Gruvbox — the chevron assertions below depend on it).
+if DISPLAY="$NARROW_ID" "$HERE/xsettings-test" "NarrowTest-Dark"; then
+    echo "XSETTINGS follows config: OK ([gtk] theme published)"
+else
+    fail "XSETTINGS follows config: FAILED (published theme != configured)"
+fi
 DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2

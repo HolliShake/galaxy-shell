@@ -701,6 +701,12 @@ static void sni_add(const char *service, const char *path, const char *owner)
     snprintf(item->path, sizeof item->path, "%s", path);
     snprintf(item->status, sizeof item->status, "Active");
 
+    /* GALAXY_SNI_DEBUG=1: the slot, bus name and menu path of every
+     * registration — diagnosing which tray icon sits where. */
+    if (getenv("GALAXY_SNI_DEBUG"))
+        fprintf(stderr, GALAXY_NAME ": SNI slot %d <- %s %s\n",
+                slot, item->service, item->path);
+
     sni_emit("StatusNotifierItemRegistered", item->service);
     if (!item->owner[0])
         sni_resolve_owner(item);
@@ -1430,6 +1436,10 @@ void sni_button(int px, int py, int xembed_end, unsigned button)
      * helper is available it gets the menu instead — a pasystray /
      * nm-applet menu only looks right in the GTK theme GTK itself
      * draws; otherwise the shell's own DBusMenu window opens. */
+    if (getenv("GALAXY_SNI_DEBUG"))
+        fprintf(stderr, GALAXY_NAME ": SNI click px=%d py=%d slot=%ld "
+                "menu='%s' service='%s'\n", px, py,
+                item - items, item->menu, item->service);
     if (item->menu[0]) {
         if (sni_gtk_menu_spawn((int)(item - items), px, py))
             return;

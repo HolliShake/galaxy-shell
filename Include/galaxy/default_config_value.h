@@ -17,6 +17,12 @@
 #define DEFAULT_CONFIG_GTK_THEME "Gruvbox-Orange-Dark"
 #define DEFAULT_CONFIG_CURSOR_THEME "Gruvbox-Charcoal"
 
+/* [gtk] — the theme the shell publishes and follows */
+#define DEFAULT_CONFIG_GTK_FOLLOW_THEME true
+
+/* [tray] — native GTK menus vs the shell's own canvas */
+#define DEFAULT_CONFIG_TRAY_MENU "native"
+
 #define DEFAULT_CONFIG_TASKBAR_ICON_SIZE 44
 #define DEFAULT_CONFIG_TASKBAR_RESERVE_AREA false
 #define DEFAULT_CONFIG_DISPLAYS_ASK_ON_CONNECT true

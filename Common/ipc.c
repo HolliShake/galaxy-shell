@@ -105,14 +105,19 @@ static void ipc_reload_config(void)
 
 /*
  * ipc_power_done() — the logind result of a Control power method:
- * keep the OSD error reporting the old systemctl path had.
+ * keep the OSD error reporting the old systemctl path had, and mirror
+ * the failure text to the log (the same line session_menu.c writes),
+ * so a failed power action is greppable in the shell's stderr too.
  */
 static void ipc_power_done(void *user, bool ok, const char *message)
 {
     (void)user;
-    if (!ok)
-        osd_message("Session action failed",
-                    message ? message : "The request did not succeed");
+    if (!ok) {
+        const char *text = (message && *message) ? message
+                            : "The request did not succeed";
+        fprintf(stderr, GALAXY_NAME ": session action failed: %s\n", text);
+        osd_message("Session action failed", text);
+    }
 }
 
 static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)

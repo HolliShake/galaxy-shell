@@ -17,6 +17,19 @@
  *   wake            emit PrepareForSleep(false) — the wake-up side
  *   batt P C        emit PropertiesChanged on DisplayDevice
  *                   (P = percent, C = 1 charging / 0 discharging)
+ *   strict          toggle strict argument checking: every power call
+ *                   (Suspend/PowerOff/Reboot) is answered with the
+ *                   polkit-style "Interactive authentication required"
+ *                   error — the reply the shell must surface
+ *
+ * Strict mode is also on from the start when
+ * MOCK_LOGIN1_REQUIRE_INTERACTIVE=1 is set in the mock's environment.
+ *
+ * Argument checking (always on, matching the REAL logind API):
+ *   Manager.TerminateSession answers org.freedesktop.DBus.Error.
+ *   InvalidArgs unless its single argument is a STRING — the old shell
+ *   sent an object path and a real logind rejected the logout with
+ *   exactly this error, which the old mock (accepting anything) hid.
  *
  * Usage: mock-systembus 2>mockbus.log
  * Needs a session-style dbus-daemon at DBUS_SYSTEM_BUS_ADDRESS.
@@ -32,6 +45,12 @@
 /* The battery fixture the mock reports; changed by "batt" commands. */
 static int s_percent = 55;
 static int s_charging = 1;
+
+/* Strict mode (the "strict" stdin command): while on, the power calls
+ * are answered with the error a real logind + polkit give a caller
+ * that passed interactive = FALSE and is not authorized — the exact
+ * failure mode the shell's session menu used to hit silently. */
+static bool s_strict = false;
 
 static DBusConnection *bus;
 
@@ -79,6 +98,39 @@ static void emit_battery_changed(void)
     dbus_connection_flush(bus);
 }
 
+static void reply_error(DBusMessage *m, const char *name,
+                        const char *text)
+{
+    DBusMessage *r = dbus_message_new_error(m, name, text);
+    if (r) {
+        dbus_connection_send(bus, r, nullptr);
+        dbus_message_unref(r);
+    }
+}
+
+/* The first argument's D-Bus type, or 0 when the call has none. */
+static int first_arg_type(DBusMessage *m)
+{
+    DBusMessageIter it;
+    if (!dbus_message_iter_init(m, &it))
+        return 0;
+    return dbus_message_iter_get_arg_type(&it);
+}
+
+/* The boolean "interactive" argument of the power calls (or -1 when
+ * the call has none). */
+static int interactive_flag(DBusMessage *m)
+{
+    DBusMessageIter it;
+    if (!dbus_message_iter_init(m, &it))
+        return -1;
+    if (dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_BOOLEAN)
+        return -1;
+    dbus_bool_t on = FALSE;
+    dbus_message_iter_get_basic(&it, &on);
+    return on ? 1 : 0;
+}
+
 static DBusHandlerResult on_message(DBusConnection *c, DBusMessage *m,
                                     void *user)
 {
@@ -110,17 +162,45 @@ static DBusHandlerResult on_message(DBusConnection *c, DBusMessage *m,
     } else if (strcmp(iface, "org.freedesktop.login1.Manager") == 0 &&
             (strcmp(member, "Suspend") == 0 ||
              strcmp(member, "PowerOff") == 0 ||
-             strcmp(member, "Reboot") == 0)) {
-        fprintf(stderr, "login1: %s called\n", member);
-        DBusMessage *r = dbus_message_new_method_return(m);
-        dbus_connection_send(bus, r, nullptr);
-        dbus_message_unref(r);
+             strcmp(member, "Reboot") == 0 ||
+             strcmp(member, "Hibernate") == 0)) {
+        int interactive = interactive_flag(m);
+        fprintf(stderr, "login1: %s called interactive=%d\n",
+                member, interactive);
+        if (s_strict) {
+            /* the "not authorized / agent dismissed" outcome: the error
+             * reply a real logind sends back, which the shell's reply
+             * callback must surface (the old pop_message() drain
+             * discarded it — nothing ever happened) */
+            reply_error(m, DBUS_ERROR_ACCESS_DENIED,
+                        "Interactive authentication required.");
+        } else {
+            DBusMessage *r = dbus_message_new_method_return(m);
+            dbus_connection_send(bus, r, nullptr);
+            dbus_message_unref(r);
+        }
     } else if (strcmp(iface, "org.freedesktop.login1.Manager") == 0 &&
             strcmp(member, "TerminateSession") == 0) {
-        fprintf(stderr, "login1: TerminateSession called\n");
-        DBusMessage *r = dbus_message_new_method_return(m);
-        dbus_connection_send(bus, r, nullptr);
-        dbus_message_unref(r);
+        int type = first_arg_type(m);
+        if (type != DBUS_TYPE_STRING) {
+            /* a real logind takes the session id as a string (s); the
+             * object path the old shell sent lands here */
+            fprintf(stderr, "login1: TerminateSession rejected: "
+                    "argument type %d is not a string\n", type);
+            reply_error(m, DBUS_ERROR_INVALID_ARGS,
+                        "Manager.TerminateSession takes the session id "
+                        "as a string, not an object path.");
+        } else {
+            const char *id = nullptr;
+            DBusMessageIter it;
+            if (dbus_message_iter_init(m, &it))
+                dbus_message_iter_get_basic(&it, &id);
+            fprintf(stderr, "login1: TerminateSession called with '%s'\n",
+                    id ? id : "?");
+            DBusMessage *r = dbus_message_new_method_return(m);
+            dbus_connection_send(bus, r, nullptr);
+            dbus_message_unref(r);
+        }
     } else if (strcmp(iface, "org.freedesktop.DBus.Properties") == 0 &&
             strcmp(member, "GetAll") == 0) {
         fprintf(stderr, "upower: GetAll DisplayDevice (%d%% %s)\n",
@@ -173,6 +253,8 @@ static DBusHandlerResult on_message(DBusConnection *c, DBusMessage *m,
 
 int main(void)
 {
+    if (getenv("MOCK_LOGIN1_REQUIRE_INTERACTIVE"))
+        s_strict = true;
     DBusError error;
     dbus_error_init(&error);
     bus = dbus_bus_get(DBUS_BUS_SYSTEM, &error);
@@ -223,7 +305,12 @@ int main(void)
                 if (chunk[i] == '\n' || line_len >= (int)sizeof line - 1) {
                     line[line_len] = '\0';
                     line_len = 0;
-                    if (strncmp(line, "sleep", 5) == 0) {
+                    if (strncmp(line, "strict", 6) == 0) {
+                        s_strict = !s_strict;
+                        fprintf(stderr,
+                                "mock: strict mode %s\n",
+                                s_strict ? "on" : "off");
+                    } else if (strncmp(line, "sleep", 5) == 0) {
                         dbus_bool_t start = TRUE;
                         emit_signal("/org/freedesktop/login1",
                                     "org.freedesktop.login1.Manager",

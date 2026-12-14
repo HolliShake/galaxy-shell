@@ -275,6 +275,17 @@ extern GalaxyBackend *backend;
  * install the vtable.  Returns false if the display is unreachable. */
 bool backend_x11_init(void);
 
+/* Theme plumbing that needs the CONFIG: the session environment
+ * (GTK_THEME, XDG_DATA_DIRS, the ~/.config gtk symlinks) and the
+ * XSETTINGS manager claim (Net/ThemeName & friends from [gtk]/[icons]).
+ * main() calls this once, right AFTER config_load(). */
+void backend_x11_theme_init(void);
+
+/* Live theme switch: re-publish XSETTINGS (fresh serial) when the
+ * config generation moved; no-op when nothing changed or when another
+ * manager owns the selection.  Called once per second from the loop. */
+void backend_x11_xsettings_refresh(void);
+
 /* Convenience initializer of a GalaxySurfaceDesc (all-flags form). */
 static inline GalaxySurfaceDesc surface_desc(int x, int y, int wd, int ht,
                                              unsigned events, bool glass,

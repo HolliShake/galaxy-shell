@@ -30,6 +30,7 @@ DBUS_SYSTEM_BUS_ADDRESS="unix:path=$MOCKSOCK" \
 GALAXY_LOCK_HELPER="$ART/lock-check" \
 GALAXY_SNI_GTK_HELPER="$ART/fake-gtk-menu" \
 GALAXY_TEST_GTK_MENU_ARGS="$ART/.gtk-menu-args" \
+XDG_SESSION_ID="c1" \
     "$GALAXY" >"$ART/galaxy-session.log" 2>&1 &
 GALAXY_PID=$!
 sleep 4
@@ -179,14 +180,39 @@ wait "$SNI_GTK_PID" 2>/dev/null
 rm -f "$ART/.gtk-before.ppm"
 sleep 0.5                                 # the item's slot closes
 
-# the suspend action goes through logind over D-Bus
+# the suspend action goes through logind over D-Bus — with the
+# interactive flag TRUE (the fix: with FALSE a real logind answers
+# "Interactive authentication required" and never even consults the
+# shell's polkit agent)
 "$CTL" suspend >/dev/null 2>&1
 sleep 0.8
-if grep -q "login1: Suspend called" "$ART/mockbus.log"; then
-    ok "logind suspend" "the D-Bus Suspend call reached login1"
+if grep -q "login1: Suspend called interactive=1" "$ART/mockbus.log"; then
+    ok "logind suspend" "the D-Bus Suspend call reached login1, interactive=1"
 else
-    bad "logind suspend" "no Suspend in the mock log"
+    bad "logind suspend" "no Suspend(interactive=1) in the mock log"
 fi
+
+# --- dispatch through libdbus (the old pop_message bug) -------------
+# strict mode: the mock answers every power call with the error a real
+# logind+polkit give an unauthorized caller.  The shell's reply
+# callback must ACTUALLY FIRE now (the old pop_message() drain
+# discarded every reply, so the error never surfaced) — the failure
+# text must reach the shell's log and the OSD error path.
+printf 'strict\n' >&3
+sleep 0.2
+"$CTL" suspend >/dev/null 2>&1
+sleep 0.8
+if grep -q "login1: Suspend called interactive=1" "$ART/mockbus.log" && \
+        grep -q "session action failed: Interactive authentication required" \
+                "$ART/galaxy-session.log" && \
+        grep -q "login1: Suspend called" "$ART/mockbus.log" && \
+        grep -c "login1: Suspend called" "$ART/mockbus.log" | grep -q '^2$'; then
+    ok "logind error surfaced" "the reply callback fired, failure text logged"
+else
+    bad "logind error surfaced" "no failure line in the galaxy log"
+fi
+printf 'strict\n' >&3                       # strict off for the rest
+sleep 0.2
 
 # event subscription: WorkspaceChanged + LockChanged signals
 "$CTL" ws 2 >/dev/null 2>&1
@@ -202,6 +228,26 @@ else
     bad "ipc lock event" "no LockChanged in the monitor"
 fi
 
-kill "$GALAXY_PID" "$MONITOR_PID" 2>/dev/null
-wait "$GALAXY_PID" 2>/dev/null
+# --- Logout: the orderly exit, plus a string TerminateSession -------
+# The shell is the session leader, so Log out must END THE SHELL (an
+# orderly main-loop exit, the same path Super+Shift+Escape uses) and,
+# when an XDG_SESSION_ID is known, fire Manager.TerminateSession with
+# the id AS A STRING (the old object-path call a real logind rejects
+# with InvalidArgs).
+"$CTL" logout >/dev/null 2>&1
+sleep 1.2
+if grep -q "login1: TerminateSession called with 'c1'" \
+        "$ART/mockbus.log" 2>/dev/null; then
+    ok "logind logout" "TerminateSession sent with the string session id"
+else
+    bad "logind logout" "no string TerminateSession in the mock log"
+fi
+if kill -0 "$GALAXY_PID" 2>/dev/null; then
+    bad "logind logout exit" "the shell is still running after logout"
+else
+    ok "logind logout exit" "the shell left its main loop and exited"
+fi
+
+kill "$MONITOR_PID" 2>/dev/null
+wait "$MONITOR_PID" 2>/dev/null
 exit 0

@@ -175,9 +175,16 @@ static void close_fds(void)
  * was launched (or was launched a moment ago — the guard window);
  * false when there is no helper to run and the caller should fall back
  * to its own drawn menu.
+ *
+ * The [tray] menu config gates it: "native" (the default) prefers
+ * the GTK helper — a nm-applet/pasystray menu only looks right in the
+ * GTK theme those applets themselves use — while "shell" forces the
+ * shell's own DBusMenu canvas for every item.
  */
 bool sni_gtk_menu_spawn(int slot, int px, int py)
 {
+    if (strcmp(cfg_str("tray.menu", DEFAULT_CONFIG_TRAY_MENU), "native") != 0)
+        return false;                  /* [tray] menu = shell: own canvas */
     char service[256], path[256];
     char helper[8192];
     if (!sni_item_menu(slot, service, sizeof service, path, sizeof path) ||

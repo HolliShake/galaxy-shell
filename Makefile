@@ -21,7 +21,7 @@ PKG_MODULES := x11 xrender xft xext xrandr gl dbus-1 cairo-xlib pangocairo fontc
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
-             -DGALAXY_DATA_DIR='"$(DATADIR)"'
+	     -DGALAXY_DATA_DIR='"$(DATADIR)"'
 
 # One source file per shell module; Applets/ holds the individual panel
 # applets that Applets/applets.c registers for Panel/panel.c to lay out.
@@ -33,70 +33,71 @@ CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
 # anim.c/easing + syspoll.c/async queries + Settings/ (the GUI) round
 # out the shell itself.
 GALAXY_SRC  := main.c \
-             Common/state.c \
-             Common/util.c \
-             Common/config.c \
-             Common/theme.c \
-             Common/draw.c \
-             Common/cairo_draw.c \
-             Common/icontheme.c \
-             Common/anim.c \
-             Common/syspoll.c \
-             Common/notifications.c \
-             Common/ipc.c \
-             Common/systembus.c \
-             Common/logind.c \
-             Common/upower.c \
-             Common/polkit.c \
-             Common/dirty.c \
-             Common/display.c \
-             Backend/backend_x11.c \
-             Icons/internal/vector.icon.c \
-             Icons/internal/grid.icon.c \
-             Icons/internal/session.icon.c \
-             Icons/internal/speaker.icon.c \
-             Icons/internal/battery.icon.c \
-             Icons/internal/fallback.icon.c \
-             Icons/internal/sleep.icon.c \
-             Icons/internal/logout.icon.c \
-             Icons/internal/shutdown.icon.c \
-             Icons/internal/restart.icon.c \
-             Compositor/compositor.c \
-             Compositor/tech_wallpaper.c \
-             Compositor/wallpaper.c \
-             Window/wm.c \
-             Window/frames.c \
-             Window/tiling.c \
-             Window/ewmh.c \
-             Panel/panel.c \
-             Panel/popover.c \
-             Panel/session_menu.c \
-             Taskbar/taskbar.c \
-             Applets/applets.c \
-             Applets/logo.c \
-             Applets/pills.c \
-             Applets/title.c \
-             Applets/tray.c \
-             Applets/sni.c \
-             Applets/sni_menu.c \
-             Applets/sni_gtk.c \
-             Applets/clock.c \
-             Applets/sysmon.c \
-             Applets/fps.c \
-             Applets/audio.c \
-             Applets/battery.c \
-             Applets/session.c \
-             Launcher/launcher.c \
-             Settings/settings.c \
-             Components/common.c \
-             Components/button.c \
-             Components/toggle.c \
-             Components/stepper.c \
-             Components/choice_group.c \
-             Components/select.c \
-             Components/combobox.c \
-             OSD/osd.c \
-             OSD/lock.c
+	     Common/state.c \
+	     Common/util.c \
+	     Common/config.c \
+	     Common/theme.c \
+	     Common/gtktheme.c \
+	     Common/draw.c \
+	     Common/cairo_draw.c \
+	     Common/icontheme.c \
+	     Common/anim.c \
+	     Common/syspoll.c \
+	     Common/notifications.c \
+	     Common/ipc.c \
+	     Common/systembus.c \
+	     Common/logind.c \
+	     Common/upower.c \
+	     Common/polkit.c \
+	     Common/dirty.c \
+	     Common/display.c \
+	     Backend/backend_x11.c \
+	     Icons/internal/vector.icon.c \
+	     Icons/internal/grid.icon.c \
+	     Icons/internal/session.icon.c \
+	     Icons/internal/speaker.icon.c \
+	     Icons/internal/battery.icon.c \
+	     Icons/internal/fallback.icon.c \
+	     Icons/internal/sleep.icon.c \
+	     Icons/internal/logout.icon.c \
+	     Icons/internal/shutdown.icon.c \
+	     Icons/internal/restart.icon.c \
+	     Compositor/compositor.c \
+	     Compositor/tech_wallpaper.c \
+	     Compositor/wallpaper.c \
+	     Window/wm.c \
+	     Window/frames.c \
+	     Window/tiling.c \
+	     Window/ewmh.c \
+	     Panel/panel.c \
+	     Panel/popover.c \
+	     Panel/session_menu.c \
+	     Taskbar/taskbar.c \
+	     Applets/applets.c \
+	     Applets/logo.c \
+	     Applets/pills.c \
+	     Applets/title.c \
+	     Applets/tray.c \
+	     Applets/sni.c \
+	     Applets/sni_menu.c \
+	     Applets/sni_gtk.c \
+	     Applets/clock.c \
+	     Applets/sysmon.c \
+	     Applets/fps.c \
+	     Applets/audio.c \
+	     Applets/battery.c \
+	     Applets/session.c \
+	     Launcher/launcher.c \
+	     Settings/settings.c \
+	     Components/common.c \
+	     Components/button.c \
+	     Components/toggle.c \
+	     Components/stepper.c \
+	     Components/choice_group.c \
+	     Components/select.c \
+	     Components/combobox.c \
+	     OSD/osd.c \
+	     OSD/lock.c
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
@@ -106,15 +107,15 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # StatusNotifierItem client for the tray smoke test), sni-menu-test
 # (the same with a DBusMenu, as pasystray publishes one).
 TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
-               Tools/galaxy-screenshot \
-               Tools/sni-test Tools/sni-menu-test Tools/galaxyctl \
-               Tools/mock-systembus Tools/mock-polkit \
-               Tools/selbox-test
+	       Tools/galaxy-screenshot \
+	       Tools/sni-test Tools/sni-menu-test Tools/galaxyctl \
+	       Tools/mock-systembus Tools/mock-polkit \
+	       Tools/selbox-test
 TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
-               Tools/galaxy-screenshot.c Tools/galaxyctl.c \
-               Tests/galaxy-test.c Tests/sni-test.c \
-               Tests/sni-menu-test.c Tests/mock-systembus.c \
-               Tests/mock-polkit.c Tests/selbox-test.c
+	       Tools/galaxy-screenshot.c Tools/galaxyctl.c \
+	       Tests/galaxy-test.c Tests/sni-test.c \
+	       Tests/sni-menu-test.c Tests/mock-systembus.c \
+	       Tests/mock-polkit.c Tests/selbox-test.c
 
 all: fetch-assets check-deps galaxy tools
 
@@ -259,9 +260,9 @@ Tools/galaxy-sni-menu: Tools/galaxy-sni-menu.c | check-deps
 Settings/settings.o: Include/galaxy/components.h Include/galaxy/cairo_draw.h
 
 Components/%.o: Components/%.c Components/components_internal.h \
-                 Include/galaxy/components.h Include/galaxy/galaxy.h \
-                 Include/galaxy/cairo_draw.h \
-                 Include/galaxy/default_config_value.h | check-deps
+		 Include/galaxy/components.h Include/galaxy/galaxy.h \
+		 Include/galaxy/cairo_draw.h \
+		 Include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # --- AddressSanitizer build --------------------------------------------
@@ -378,6 +379,17 @@ check-dirty: Tests/dirty-test.c Common/dirty.c Include/galaxy/galaxy.h | check-d
 	Tests/dirty-test
 	rm -f Tests/dirty-test
 
+# --- GTK theme parser check ---------------------------------------------
+# The @define-color scanner behind the theme-aware palette: a fixture
+# theme with known colors (split across an @import) must load back
+# exactly.  Needs no display.  Use: make check-gtktheme
+check-gtktheme: Tests/gtktheme-test.c Common/gtktheme.c \
+	       Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/gtktheme-test \
+	    Tests/gtktheme-test.c Common/gtktheme.c $(LIBS)
+	Tests/gtktheme-test
+	rm -f Tests/gtktheme-test
+
 Tools/mock-systembus: Tests/mock-systembus.c Include/galaxy/galaxy.h | check-deps
 	$(CC) $(CFLAGS) -o $@ Tests/mock-systembus.c $(LIBS)
 
@@ -393,10 +405,10 @@ Tools/selbox-test: Tests/selbox-test.c | check-deps
 # canvas (Common/draw.c).  This gate fails the build on any relapse.
 check-cairo:
 	@if grep -rn --include='*.c' --include='*.h' \
-	        -e 'Xft' -e 'XRender' Panel/ Applets/ Icons/; then \
+		-e 'Xft' -e 'XRender' Panel/ Applets/ Icons/; then \
 	    echo "check-cairo: FAIL (panel-surface code references Xft/XRender)" >&2; \
 	    exit 1; \
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-anim check-deps fetch-assets
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps check-gtktheme fetch-assets

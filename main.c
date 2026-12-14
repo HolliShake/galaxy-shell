@@ -431,6 +431,8 @@ int main(void)
     }
 
     config_load();                 /* galaxy.conf from the XDG paths   */
+    backend_x11_theme_init();       /* GTK_THEME env + XSETTINGS, from   */
+                                    /* the config, after it is loaded    */
     state_apply_workspaces();       /* [workspaces] names / tiling      */
     util_install_error_handler();   /* X errors + SIGCHLD policy */
     theme_init();                   /* Gruvbox palette + fonts (config) */
@@ -541,6 +543,8 @@ int main(void)
             tray_tick();                 /* also collects applet exits */
             displays_enumerate();        /* RandR hotplug watch        */
             session_idle_tick(backend->idle_seconds());
+            backend_x11_xsettings_refresh();  /* live GTK theme switch  */
+            theme_palette_refresh();           /* [gtk] follow_theme    */
             panel_update();
             next_second = now + 1000;
         }

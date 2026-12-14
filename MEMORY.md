@@ -1,3 +1,67 @@
+## Session actions actually work now + XSETTINGS/theme follow the config (this round)
+
+- The "Sleep / Log out / Restart / Shut down do nothing" reports had
+  three root causes, all fixed and asserted in session-run.sh against
+  a stricter mock (mock-systembus.c now type-checks TerminateSession's
+  argument and has a "strict" stdin command that answers power calls
+  with the polkit-style error):
+  1. sbus_dispatch() used dbus_connection_pop_message(), which never
+     completes pending calls: every logind reply AND error was
+     discarded (the failure OSD never fired, the PowerCall leaked).
+     Now one filter + dbus_connection_dispatch() — the reply callback
+     actually fires ("session action failed: Interactive
+     authentication required" reaches the log and the OSD).
+  2. Suspend/PowerOff/Reboot/Hibernate sent interactive = FALSE, so
+     polkit never consulted the shell's agent. All four send TRUE now.
+  3. Log out sent TerminateSession an OBJECT PATH (logind takes the
+     session id as a string) and its empty-id loginctl fallback could
+     never work. Logout is now wm_quit_graceful() — the shell is the
+     session leader, no logind or XDG_SESSION_ID needed — plus a
+     string-id TerminateSession when an id is known. galaxyctl logout
+     ends the shell; the mock logs the string id.
+- XSETTINGS now follows the config: Net/ThemeName / Net/IconThemeName
+  are published from [gtk] theme / [icons] theme (xsettings_publish()),
+  claimed AFTER config_load() (backend_x11_theme_init()), re-published
+  with a fresh serial when the config generation moves
+  (backend_x11_xsettings_refresh(), once per second → live theme
+  switch for running GTK clients). tray.c exports GTK_THEME with
+  overwrite from the same key — one source of truth.
+- Theme-aware palette: Common/gtktheme.c parses the active GTK theme's
+  gtk-3.0/gtk.css @define-color block (follows @import; searched in
+  $GTK_THEME_PATH, ~/.themes, XDG_DATA_DIRS, /usr/share/themes) and
+  palette_apply_gtk() maps it onto the PalId roles, Gruvbox as base
+  and fallback; [gtk] follow_theme (default true) gates it, refreshed
+  once per second. make check-gtktheme asserts the parser with a
+  fixture theme.
+- NEW REAL-BUG FIX: clicks on XEmbed tray icons were swallowed by the
+  tray host. GtkStatusIcon clients (nm-applet!) dock their plug
+  without ButtonPressMask, so the server delivers the press to the
+  PARENT (the shell's tray host), which dropped it — the applet's own
+  menu could never open. tray_forward_to_plug() now forwards presses
+  in the XEmbed zone to the plug under them.
+- [tray] menu = native | shell (default native) gates the GTK helper;
+  GALAXY_SNI_DEBUG=1 logs SNI registrations (slot, bus name, menu
+  path) and click routing.
+- Real-applet verification this round (not stand-ins): the REAL
+  pasystray 0.8.2 supervised by the shell paints its full native GTK
+  menu through the REAL helper (download/tray-demo/menu-pasystray.png,
+  vision-verified: Default Sink/Source, Playback/Recording Streams,
+  Volume Control, Manager, About, Quit); the REAL nm-applet 1.36 runs
+  against a mock NetworkManager on a private system bus
+  (scripts/mock-networkmanager.c + scripts/real-tray-final.sh under
+  Xvfb). nm-applet's menu screenshot uses a stand-in SNI client with
+  nm-applet's exact DBusMenu shape because 1.36's GtkStatusIcon
+  ignores synthetic input in the sandbox; appindicator-based builds
+  ride the pasystray path.
+- Build sandbox notes: the GTK3 dev files live in
+  /home/z/my-project/deps (debs extracted to deps/root; fixed .pc
+  files in deps/pc — set PKG_CONFIG_PATH=/home/z/my-project/deps/pc
+  LIBRARY_PATH=/home/z/my-project/deps/root/usr/lib/x86_64-linux-gnu
+  for make, and LD_LIBRARY_PATH for running the real applets; the
+  dangling dev .so symlinks were retargeted to the system runtime).
+  The Makefile in the previous archive had SPACES instead of TABs
+  (recipe lines) — fixed in place this round.
+
 # GalaxyShell — landed features memory
 
 What is DONE and verified (`make test` + `make asan` green when each

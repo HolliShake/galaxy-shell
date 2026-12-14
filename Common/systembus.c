@@ -14,6 +14,19 @@
  * back to its legacy path (systemctl/sysfs).  Tests point
  * DBUS_SYSTEM_BUS_ADDRESS at a private dbus-daemon that mocks
  * org.freedesktop.login1 and org.freedesktop.UPower.
+ *
+ * Delivery note: incoming traffic MUST be drained with
+ * dbus_connection_dispatch(), never with dbus_connection_pop_message().
+ * libdbus only completes pending calls (the
+ * dbus_pending_call_set_notify() replies the logind power actions
+ * wait on, the inhibitor handshake, ...) inside dispatch(); a
+ * pop_message() loop steals queued messages out of the internal
+ * queue without ever completing the pending calls, so every reply
+ * and every error of a Manager.Suspend/PowerOff/TerminateSession used
+ * to be silently discarded — "the session action did nothing", no OSD
+ * error, and the PowerCall context leaked on every click.  The filter
+ * below (registered once in sbus_init) is what hands messages to the
+ * consumers; sbus_dispatch() only pumps the connection.
  */
 #include "galaxy/galaxy.h"
 #include <dbus/dbus.h>
@@ -31,18 +44,25 @@ static struct {
 static int s_users_n = 0;
 
 /*
- * dispatch_message() — hand every incoming message to all registered
- * handlers; the first that claims it (returns true) consumes it.
+ * sbus_filter() — the one libdbus filter that fans every incoming
+ * message out to the registered handlers; the first that claims it
+ * (returns true) consumes it.  The filter does NOT own the message
+ * (libdbus keeps ownership), so nothing is unreffed here — that is
+ * exactly why the old dispatch_message() path was replaced: it took
+ * ownership of messages pop_message() had pulled out of the queue,
+ * which skipped the pending-call completion dispatch() would have
+ * done for them.
  */
-static void dispatch_message(DBusMessage *message)
+static DBusHandlerResult sbus_filter(DBusConnection *connection,
+                                      DBusMessage *message, void *user)
 {
+    (void)connection;
+    (void)user;
     for (int i = 0; i < s_users_n; i++)
         if (s_users[i].handler &&
-                s_users[i].handler(message, s_users[i].user)) {
-            dbus_message_unref(message);
-            return;
-        }
-    dbus_message_unref(message);
+                s_users[i].handler(message, s_users[i].user))
+            return DBUS_HANDLER_RESULT_HANDLED;
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 }
 
 bool sbus_connected(void)
@@ -83,6 +103,14 @@ void sbus_init(void)
         return;                     /* no system bus: callers fall back */
     }
     dbus_connection_set_exit_on_disconnect(bus, FALSE);
+    /* Registered before anything else is sent: replies, errors and
+     * signals all arrive through the filter from now on. */
+    if (!dbus_connection_add_filter(bus, sbus_filter, nullptr, nullptr)) {
+        dbus_connection_close(bus);
+        dbus_connection_unref(bus);
+        bus = nullptr;
+        return;
+    }
     if (!dbus_connection_get_unix_fd(bus, &bus_fd) ||
             bus_fd < 0 || bus_fd >= FD_SETSIZE) {
         dbus_connection_close(bus);
@@ -111,9 +139,11 @@ void sbus_dispatch(fd_set *readable)
         sbus_shutdown();
         return;
     }
-    DBusMessage *message;
-    while ((message = dbus_connection_pop_message(bus)) != nullptr)
-        dispatch_message(message);
+    /* dispatch() (not pop_message(): see the delivery note at the top
+     * of this file) — it pumps the connection until its queue is
+     * empty, completing pending calls so the
+     * dbus_pending_call_set_notify() callbacks actually fire. */
+    while (dbus_connection_dispatch(bus) == DBUS_DISPATCH_DATA_REMAINS) {}
 }
 
 void sbus_shutdown(void)

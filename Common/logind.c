@@ -321,7 +321,13 @@ void logind_shutdown(void)
 void logind_suspend(LogindDone done, void *user)
 {
     if (logind_available()) {
-        dbus_bool_t interactive = FALSE;
+        /* interactive = TRUE: with FALSE polkit never consults its
+         * authentication agent, so a suspend that is not implicitly
+         * allowed (a second user logged in, an inhibitor, anything)
+         * fails with "Interactive authentication required" and the
+         * shell's own polkit agent (Common/polkit.c) is never reached.
+         * TRUE lets that agent pop up exactly as the desktops do. */
+        dbus_bool_t interactive = TRUE;
         manager_call("Suspend", DBUS_TYPE_BOOLEAN, &interactive,
                      done, user);
         return;
@@ -333,7 +339,7 @@ void logind_suspend(LogindDone done, void *user)
 void logind_poweroff(LogindDone done, void *user)
 {
     if (logind_available()) {
-        dbus_bool_t interactive = FALSE;
+        dbus_bool_t interactive = TRUE;
         manager_call("PowerOff", DBUS_TYPE_BOOLEAN, &interactive,
                      done, user);
         return;
@@ -345,7 +351,7 @@ void logind_poweroff(LogindDone done, void *user)
 void logind_reboot(LogindDone done, void *user)
 {
     if (logind_available()) {
-        dbus_bool_t interactive = FALSE;
+        dbus_bool_t interactive = TRUE;
         manager_call("Reboot", DBUS_TYPE_BOOLEAN, &interactive,
                      done, user);
         return;
@@ -361,7 +367,7 @@ void logind_reboot(LogindDone done, void *user)
 void logind_hibernate(LogindDone done, void *user)
 {
     if (logind_available()) {
-        dbus_bool_t interactive = FALSE;
+        dbus_bool_t interactive = TRUE;
         manager_call("Hibernate", DBUS_TYPE_BOOLEAN, &interactive,
                      done, user);
         return;
@@ -370,39 +376,28 @@ void logind_hibernate(LogindDone done, void *user)
         done(user, false, "Could not start the hibernate request");
 }
 
+/*
+ * logind_logout() — end THIS session, which is the shell's own
+ * lifetime: Tools/galaxy-session execs galaxy, so leaving the main
+ * loop (wm_quit_graceful(), the same orderly exit Super+Shift+Escape
+ * uses) ends the session by itself — no logind call and no
+ * XDG_SESSION_ID needed.  A Manager.TerminateSession is fired as belt
+ * and braces for setups where the session outlives the process
+ * (another leader, a desktop launched under a display manager): the
+ * session id is sent AS A STRING (logind's Manager.TerminateSession
+ * takes an 's'; the old code sent an object path and a real logind
+ * rejected it with InvalidArgs), and only when one is actually
+ * known — the empty-string loginctl fallback could never work.
+ */
 void logind_logout(LogindDone done, void *user)
 {
     const char *session_id = getenv("XDG_SESSION_ID");
     if (logind_available() && session_id && *session_id) {
-        char path[128];
-        snprintf(path, sizeof path,
-                 "/org/freedesktop/login1/session/%s", session_id);
-        const char *object_path = path;  /* append_args wants char ** */
-        DBusMessage *call = dbus_message_new_method_call(
-            LOGIN1_DEST, LOGIN1_PATH, LOGIN1_IFACE, "TerminateSession");
-        if (call) {
-            /* TerminateSession takes the session's object path */
-            dbus_message_append_args(call, DBUS_TYPE_OBJECT_PATH,
-                                     &object_path, DBUS_TYPE_INVALID);
-            PowerCall *ctx = xmalloc(sizeof *ctx);
-            ctx->done = done;
-            ctx->user = user;
-            DBusPendingCall *pending = nullptr;
-            if (dbus_connection_send_with_reply(sbus_connection(), call,
-                                                &pending, 8000) &&
-                    pending) {
-                if (dbus_pending_call_set_notify(pending, power_reply,
-                                                 ctx, nullptr)) {
-                    dbus_message_unref(call);
-                    return;
-                }
-                dbus_pending_call_unref(pending);
-            }
-            free(ctx);
-            dbus_message_unref(call);
-        }
+        char *id = (char *)(uintptr_t)session_id;   /* append_args wants */
+        manager_call("TerminateSession",          /* a char ** argument */
+                     DBUS_TYPE_STRING, &id, nullptr, nullptr);
     }
-    if (!fallback_run("loginctl terminate-session \"$XDG_SESSION_ID\"",
-                      done, user) && done)
-        done(user, false, "Could not start the logout request");
+    wm_quit_graceful();          /* the shell is the session leader    */
+    if (done)
+        done(user, true, nullptr);
 }

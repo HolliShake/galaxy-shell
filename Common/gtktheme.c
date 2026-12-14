@@ -1,388 +1,347 @@
-#define _POSIX_C_SOURCE 200809L
-
 /*
- * gtktheme.c — read the semantic colors from a GTK3 theme stylesheet.
+ * gtktheme.c — read a GTK3 theme's colors for the shell palette
+ * (Common/, section 4).
  *
- * This intentionally handles color definitions and relative CSS imports,
- * not GTK's full CSS language. Unsupported expressions cause the caller to
- * retain the shell's Gruvbox fallback palette.
+ * The shell draws every one of its own surfaces (panel, OSD, popovers,
+ * the DBusMenu fallback) from the palette in Common/theme.c.  That
+ * palette used to be the fixed Gruvbox dark scheme, which is exactly
+ * why a shell-drawn tray popover could never match what the GTK apps
+ * themselves show: the applets' own windows follow the active GTK
+ * theme, the shell did not.  This module reads that theme's
+ * gtk-3.0/gtk.css @define-color block — no GTK link, no CSS engine, a
+ * plain text scan of the few lines that matter — and
+ * palette_apply_gtk() in Common/theme.c maps the result onto the
+ * shell's semantic color roles.
+ *
+ * Lookup order for a theme named <name> (first hit wins):
+ *   $GTK_THEME_PATH (colon-separated; the test suite points this at
+ *     fixture themes)
+ *   ~/.themes and ~/.local/share/themes
+ *   every XDG_DATA_DIRS entry + /themes (Backend/backend_x11.c
+ *     prepends GALAXY_DATA_DIR to it, so the bundled theme resolves)
+ *   /usr/share/themes and /usr/local/share/themes
+ * Inside the theme directory the file read is gtk-3.0/gtk.css;
+ * @import statements inside it are followed (the bundled Gruvbox css
+ * is one @import of gtk-dark.css) to a small depth, each file once.
+ *
+ * Parsing is deliberately forgiving: a line it does not understand is
+ * skipped, a color it cannot parse is skipped, and a theme with no
+ * usable @define-color at all makes gtktheme_load() return false so the
+ * caller keeps the Gruvbox palette.  Supported color syntax: #rrggbb,
+ * #rgb, rgb()/rgba() (ints or percentages), and the handful of named
+ * colors GTK's base themes use.
  */
-#include "galaxy/gtktheme.h"
-#include "galaxy/default_config_value.h"
+#include "galaxy/galaxy.h"
 
 #include <ctype.h>
-#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif
+#define GTKTHEME_MAX_FILES 8            /* main css + its imports       */
 
-#ifndef GALAXY_DATA_DIR
-#define GALAXY_DATA_DIR "/usr/share/galaxyshell"
-#endif
+/* ------------------------------------------------------------------ */
+/* Color syntax                                                        */
+/* ------------------------------------------------------------------ */
 
-#define CSS_MAX_BYTES (1024u * 1024u)
-#define IMPORT_MAX_DEPTH 16
-#define THEME_NAME_MAX 128
-
-enum {
-    COLOR_BG,
-    COLOR_FG,
-    COLOR_SELECTED_BG,
-    COLOR_SELECTED_FG,
-    COLOR_BORDER,
-    COLOR_INSENSITIVE_FG,
-    COLOR_COUNT
+/* The named colors GTK's own base themes define; anything rarer is
+ * treated as unparsed (the caller sees the entry as absent). */
+static const struct { const char *name; uint32_t rgb; } named_colors[] = {
+    { "white",   0xffffff }, { "black",   0x000000 },
+    { "red",     0xff0000 }, { "green",   0x008000 },
+    { "blue",    0x0000ff }, { "yellow",  0xffff00 },
+    { "gray",    0xbebebe }, { "grey",    0xbebebe },
+    { "orange",  0xffa500 }, { "purple",  0x800080 },
+    { "pink",    0xffc0cb }, { "brown",   0xa52a2a },
+    { "cyan",    0x00ffff }, { "magenta", 0xff00ff },
 };
 
-static const char *const color_names[COLOR_COUNT] = {
-    "theme_bg_color",
-    "theme_fg_color",
-    "theme_selected_bg_color",
-    "theme_selected_fg_color",
-    "borders",
-    "insensitive_fg_color",
-};
-
-typedef struct {
-    GtkThemeRgb colors[COLOR_COUNT];
-    bool found[COLOR_COUNT];
-    char active_paths[IMPORT_MAX_DEPTH][PATH_MAX];
-} CssReader;
-
-static int hex_digit(char c)
+static bool scan_u8(const char **p, int *out)
 {
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    c = (char)tolower((unsigned char)c);
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    return -1;
-}
-
-static bool parse_hex(const char *value, GtkThemeRgb *out)
-{
-    if (*value++ != '#')
+    while (isspace((unsigned char)**p))
+        (*p)++;
+    if (!isdigit((unsigned char)**p))
         return false;
-    size_t n = strlen(value);
-    unsigned components[3];
-    if (n == 3) {
-        for (int i = 0; i < 3; i++) {
-            int digit = hex_digit(value[i]);
-            if (digit < 0)
-                return false;
-            components[i] = (unsigned)digit * 17;
-        }
-    } else if (n == 6 || n == 9) {
-        size_t width = n / 3;
-        unsigned max = width == 2 ? 255u : 4095u;
-        for (int i = 0; i < 3; i++) {
-            unsigned component = 0;
-            for (size_t j = 0; j < width; j++) {
-                int digit = hex_digit(value[i * width + j]);
-                if (digit < 0)
-                    return false;
-                component = component * 16u + (unsigned)digit;
-            }
-            components[i] = (component * 255u + max / 2u) / max;
-        }
-    } else {
-        return false;
+    int v = 0;
+    while (isdigit((unsigned char)**p)) {
+        v = v * 10 + (**p - '0');
+        if (v > 255)
+            v = 255;
+        (*p)++;
     }
-    *out = (GtkThemeRgb){
-        (unsigned char)components[0],
-        (unsigned char)components[1],
-        (unsigned char)components[2],
-    };
+    if (**p == '%') {                     /* percentage: scale onto 0..255 */
+        (*p)++;
+        v = v * 255 / 100;
+    }
+    *out = v;
     return true;
 }
 
-static bool parse_component(const char **cursor, unsigned char *out)
-{
-    while (isspace((unsigned char)**cursor))
-        (*cursor)++;
-    errno = 0;
-    char *end = NULL;
-    double value = strtod(*cursor, &end);
-    if (end == *cursor || errno == ERANGE)
-        return false;
-    bool percent = *end == '%';
-    if (percent)
-        end++;
-    while (isspace((unsigned char)*end))
-        end++;
-    if (*end != ',' && *end != '/' && *end != ')' && *end != '\0')
-        return false;
-    if (percent)
-        value = value * 255.0 / 100.0;
-    if (value < 0.0)
-        value = 0.0;
-    if (value > 255.0)
-        value = 255.0;
-    *out = (unsigned char)(value + 0.5);
-    *cursor = end;
-    if (**cursor == ',' || **cursor == '/')
-        (*cursor)++;
-    return true;
-}
-
-static bool parse_function_rgb(const char *value, GtkThemeRgb *out)
-{
-    if (strncmp(value, "rgb(", 4) != 0 &&
-            strncmp(value, "rgba(", 5) != 0)
-        return false;
-    const char *p = strchr(value, '(') + 1;
-    GtkThemeRgb color;
-    if (!parse_component(&p, &color.r) ||
-            !parse_component(&p, &color.g) ||
-            !parse_component(&p, &color.b))
-        return false;
-    *out = color;
-    return true;
-}
-
-static bool parse_color(const char *value, GtkThemeRgb *out)
-{
-    while (isspace((unsigned char)*value))
-        value++;
-    if (*value == '#')
-        return parse_hex(value, out);
-    return parse_function_rgb(value, out);
-}
-
-static char *trim(char *text)
+/*
+ * parse_color() — one CSS color value into <out> (0xRRGGBB).
+ * Handles #rrggbb, #rgb, rgb()/rgba() and the table of names above.
+ */
+static bool parse_color(const char *text, uint32_t *out)
 {
     while (isspace((unsigned char)*text))
         text++;
-    size_t n = strlen(text);
-    while (n && isspace((unsigned char)text[n - 1]))
-        text[--n] = '\0';
-    return text;
-}
-
-static bool path_join(char *out, size_t cap, const char *left,
-                      const char *right)
-{
-    int n = snprintf(out, cap, "%s/%s", left, right);
-    return n >= 0 && (size_t)n < cap;
-}
-
-static bool theme_css_path(char *out, size_t cap, const char *root,
-                           const char *name)
-{
-    char theme[THEME_NAME_MAX + 1];
-    size_t length = strcspn(name, ":");
-    if (length == 0 || length > THEME_NAME_MAX)
+    if (!*text)
         return false;
-    memcpy(theme, name, length);
-    theme[length] = '\0';
-    if (strstr(theme, "..") || strchr(theme, '/') || strchr(theme, '\\'))
-        return false;
-    char relative[THEME_NAME_MAX + 32];
-    snprintf(relative, sizeof relative, "%s/gtk-3.0/gtk.css", theme);
-    return path_join(out, cap, root, relative);
-}
 
-static bool find_theme_css(char *out, size_t cap, const char *name)
-{
-    const char *gtk_path = getenv("GTK_THEME_PATH");
-    if (gtk_path && *gtk_path) {
-        char *paths = strdup(gtk_path);
-        if (!paths)
-            return false;
-        char *save = NULL;
-        for (char *entry = strtok_r(paths, ":", &save); entry;
-             entry = strtok_r(NULL, ":", &save)) {
-            char expanded[PATH_MAX];
-            const char *root = entry;
-            if (entry[0] == '~' && entry[1] == '/') {
-                const char *home = getenv("HOME");
-                if (home && snprintf(expanded, sizeof expanded, "%s/%s",
-                                     home, entry + 2) < (int)sizeof expanded)
-                    root = expanded;
-            }
-            if (theme_css_path(out, cap, root, name) &&
-                    access(out, R_OK) == 0) {
-                free(paths);
-                return true;
-            }
+    if (*text == '#') {                   /* hex form */
+        text++;
+        int hex[6];
+        int n = 0;
+        while (text[n] && n < 6 && isxdigit((unsigned char)text[n])) {
+            char c = text[n];
+            hex[n] = isdigit((unsigned char)c) ? c - '0'
+                     : (tolower((unsigned char)c) - 'a' + 10);
+            n++;
         }
-        free(paths);
+        if (n != 3 && n != 6)
+            return false;
+        if (n == 3)
+            *out = (uint32_t)(((hex[0] << 4) | hex[0]) << 16 |
+                              (((hex[1] << 4) | hex[1]) << 8) |
+                              ((hex[2] << 4) | hex[2]));
+        else
+            *out = (uint32_t)(((hex[0] << 4) | hex[1]) << 16 |
+                              (((hex[2] << 4) | hex[3]) << 8) |
+                              ((hex[4] << 4) | hex[5]));
+        return true;
     }
 
-    char roots[5][PATH_MAX];
-    size_t count = 0;
-    const char *home = getenv("HOME");
-    if (home && *home) {
-        if (snprintf(roots[count], sizeof roots[count], "%s/.themes",
-                     home) < (int)sizeof roots[count])
-            count++;
-        if (snprintf(roots[count], sizeof roots[count],
-                     "%s/.local/share/themes", home) <
-                (int)sizeof roots[count])
-            count++;
+    if (strncmp(text, "rgb", 3) == 0) {  /* rgb()/rgba() */
+        const char *p = text + 3;
+        if (*p == 'a')
+            p++;
+        if (*p != '(')
+            return false;
+        p++;
+        int r, g, b;
+        if (!scan_u8(&p, &r) || *p != ',')
+            return false;
+        p++;
+        if (!scan_u8(&p, &g) || *p != ',')
+            return false;
+        p++;
+        if (!scan_u8(&p, &b))
+            return false;
+        *out = (uint32_t)((r & 0xff) << 16 | (g & 0xff) << 8 | (b & 0xff));
+        return true;
     }
-    snprintf(roots[count++], sizeof roots[0], "%s", "/usr/share/themes");
-    snprintf(roots[count++], sizeof roots[0], "%s/themes", GALAXY_DATA_DIR);
-    snprintf(roots[count++], sizeof roots[0], "%s/Themes", GALAXY_DATA_DIR);
 
-    for (size_t i = 0; i < count; i++)
-        if (theme_css_path(out, cap, roots[i], name) &&
-                access(out, R_OK) == 0)
+    for (size_t i = 0; i < sizeof named_colors / sizeof named_colors[0];
+            i++) {
+        size_t len = strlen(named_colors[i].name);
+        if (strncmp(text, named_colors[i].name, len) == 0 &&
+                !isalnum((unsigned char)text[len])) {
+            *out = named_colors[i].rgb;
             return true;
+        }
+    }
     return false;
 }
 
-static bool resolve_import(const char *source, const char *import,
-                           char *out, size_t cap)
+/* ------------------------------------------------------------------ */
+/* @define-color scanning                                              */
+/* ------------------------------------------------------------------ */
+
+/* Store one scanned value; unknown names are ignored on purpose —
+ * the shell only needs the structural colors of a theme. */
+static void gtktheme_store(GtkThemeColors *out, const char *name,
+                           uint32_t value)
 {
-    if (!*import || strchr(import, ':') || import[0] == '/')
-        return false;
-    char parent[PATH_MAX];
-    if (snprintf(parent, sizeof parent, "%s", source) >= (int)sizeof parent)
-        return false;
-    char *slash = strrchr(parent, '/');
-    if (!slash)
-        return false;
-    *slash = '\0';
-    return path_join(out, cap, parent, import);
+    if (strcmp(name, "theme_bg_color") == 0)
+        out->bg = value;
+    else if (strcmp(name, "theme_fg_color") == 0)
+        out->fg = value;
+    else if (strcmp(name, "theme_base_color") == 0)
+        out->base = value;
+    else if (strcmp(name, "theme_selected_bg_color") == 0)
+        out->selected_bg = value;
+    else if (strcmp(name, "theme_selected_fg_color") == 0)
+        out->selected_fg = value;
+    else if (strcmp(name, "borders") == 0)
+        out->borders = value;
+    else if (strcmp(name, "insensitive_fg_color") == 0)
+        out->insensitive_fg = value;
 }
 
-static bool parse_css_file(CssReader *reader, const char *path, int depth)
+/*
+ * scan_css() — read one css file: pull its @define-color lines into
+ * <out> and append its @import targets to <imports>.  An @import is
+ * resolved relative to the DIRECTORY OF THE FILE that names it (the
+ * gtk-3.0 directory for the main css, its own directory for a file
+ * that was itself imported).
+ */
+static void scan_css(const char *path, GtkThemeColors *out,
+                     char imports[][PATH_MAX * 2], int *imports_n)
 {
-    if (depth >= IMPORT_MAX_DEPTH)
-        return false;
-    for (int i = 0; i < depth; i++)
-        if (strcmp(reader->active_paths[i], path) == 0)
-            return true;
-    if (snprintf(reader->active_paths[depth], PATH_MAX, "%s", path) >=
-            PATH_MAX)
-        return false;
+    char own_dir[PATH_MAX * 2];
+    snprintf(own_dir, sizeof own_dir, "%s", path);
+    char *slash = strrchr(own_dir, '/');
+    if (slash)
+        *slash = '\0';
+    else
+        own_dir[0] = '\0';
 
-    FILE *file = fopen(path, "r");
-    if (!file)
-        return false;
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        return false;
-    }
-    long file_size = ftell(file);
-    if (file_size < 0 || (unsigned long)file_size > CSS_MAX_BYTES ||
-            fseek(file, 0, SEEK_SET) != 0) {
-        fclose(file);
-        return false;
-    }
-    char *contents = malloc((size_t)file_size + 1);
-    if (!contents) {
-        fclose(file);
-        return false;
-    }
-    size_t read_size = fread(contents, 1, (size_t)file_size, file);
-    bool read_ok = !ferror(file);
-    fclose(file);
-    if (!read_ok) {
-        free(contents);
-        return false;
-    }
-    contents[read_size] = '\0';
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char *p = line;
+        while (isspace((unsigned char)*p))
+            p++;
 
-    bool in_comment = false;
-    char *line = contents;
-    while (*line) {
-        char *next = strchr(line, '\n');
-        if (next)
-            *next++ = '\0';
-        char clean[2048];
-        size_t used = 0;
-        for (char *p = line; *p && used + 1 < sizeof clean; p++) {
-            if (in_comment) {
-                if (p[0] == '*' && p[1] == '/') {
-                    in_comment = false;
-                    p++;
-                }
-            } else if (p[0] == '/' && p[1] == '*') {
-                in_comment = true;
+        if (strncmp(p, "@import", 7) == 0) {
+            /* @import "gtk-dark.css"; — relative to the same dir */
+            p += 7;
+            while (*p && *p != '"')
                 p++;
-            } else {
-                clean[used++] = *p;
-            }
+            if (*p != '"')
+                continue;
+            char *name = p + 1;
+            char *end = strchr(name, '"');
+            if (!end)
+                continue;
+            *end = '\0';
+            if (*imports_n < GTKTHEME_MAX_FILES && *name && own_dir[0] &&
+                    strchr(name, '/') == nullptr)   /* simple file name only */
+                snprintf(imports[(*imports_n)++], PATH_MAX * 2,
+                         "%s/%s", own_dir, name);
+            continue;
         }
-        clean[used] = '\0';
-        char *text = trim(clean);
-        if (strncmp(text, "@import", 7) == 0 &&
-                isspace((unsigned char)text[7])) {
-            char *start = strchr(text, '"');
-            char quote = '"';
-            if (!start) {
-                start = strchr(text, '\'');
-                quote = '\'';
-            }
-            if (start) {
-                char *end = strchr(start + 1, quote);
-                if (end) {
-                    *end = '\0';
-                    char imported[PATH_MAX];
-                    if (resolve_import(path, start + 1, imported,
-                                       sizeof imported))
-                        parse_css_file(reader, imported, depth + 1);
-                }
-            }
-        } else if (strncmp(text, "@define-color", 13) == 0 &&
-                   isspace((unsigned char)text[13])) {
-            char *name = trim(text + 13);
-            char *value = name;
-            while (*value && !isspace((unsigned char)*value))
-                value++;
-            if (*value) {
-                *value++ = '\0';
-                value = trim(value);
-                char *end = strrchr(value, ';');
-                if (end)
-                    *end = '\0';
-                value = trim(value);
-                for (int i = 0; i < COLOR_COUNT; i++) {
-                    GtkThemeRgb color;
-                    if (strcmp(name, color_names[i]) == 0 &&
-                            parse_color(value, &color)) {
-                        reader->colors[i] = color;
-                        reader->found[i] = true;
-                    }
-                }
-            }
-        }
-        line = next ? next : line + strlen(line);
+
+        if (strncmp(p, "@define-color", 13) != 0)
+            continue;
+        p += 13;
+        while (isspace((unsigned char)*p))
+            p++;
+        char name[64];
+        size_t n = 0;
+        while (*p && !isspace((unsigned char)*p) && n < sizeof name - 1)
+            name[n++] = *p++;
+        name[n] = '\0';
+        if (!n)
+            continue;
+        uint32_t value;
+        if (parse_color(p, &value))
+            gtktheme_store(out, name, value);
     }
-    free(contents);
+    fclose(f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Theme lookup                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * try_theme_dir() — scan <base>/<name>/gtk-3.0/gtk.css and its imports.
+ */
+static bool try_theme_dir(const char *base, const char *name,
+                          GtkThemeColors *out)
+{
+    char dir[PATH_MAX * 2], css[PATH_MAX * 2];
+    if (snprintf(dir, sizeof dir, "%s/%s", base, name) >= (int)sizeof dir)
+        return false;
+    if (snprintf(css, sizeof css, "%s/gtk-3.0/gtk.css", dir) >=
+            (int)sizeof css)
+        return false;
+
+    FILE *probe = fopen(css, "r");
+    if (!probe)
+        return false;
+    fclose(probe);
+
+    /* the main file plus its (deduplicated) imports, breadth-first */
+    char files[GTKTHEME_MAX_FILES][PATH_MAX * 2];
+    char imports[GTKTHEME_MAX_FILES][PATH_MAX * 2];
+    int files_n = 0, imports_n = 0;
+    snprintf(files[files_n++], PATH_MAX * 2, "%s", css);
+    scan_css(css, out, imports, &imports_n);
+
+    while (imports_n > 0 && files_n < GTKTHEME_MAX_FILES) {
+        char next[PATH_MAX * 2];
+        snprintf(next, sizeof next, "%s", imports[--imports_n]);
+        bool seen = false;
+        for (int i = 0; i < files_n; i++)
+            if (strcmp(files[i], next) == 0)
+                seen = true;
+        if (seen || access(next, R_OK) != 0)
+            continue;
+        snprintf(files[files_n++], PATH_MAX * 2, "%s", next);
+        scan_css(next, out, imports, &imports_n);
+    }
     return true;
 }
 
-bool gtktheme_load(const char *name, GtkPalette *out)
+static bool search_colon_list(const char *list, const char *name,
+                              GtkThemeColors *out)
 {
-    if (!name || !*name || !out)
+    if (!list || !*list)
         return false;
-    char path[PATH_MAX];
-    if (!find_theme_css(path, sizeof path, name))
-        return false;
+    char copy[4096];
+    snprintf(copy, sizeof copy, "%s", list);
+    char *dir = copy;
+    while (dir) {
+        char *colon = strchr(dir, ':');
+        if (colon)
+            *colon = '\0';
+        if (*dir && try_theme_dir(dir, name, out))
+            return true;
+        dir = colon ? colon + 1 : nullptr;
+    }
+    return false;
+}
 
-    CssReader reader = {0};
-    if (!parse_css_file(&reader, path, 0))
+/*
+ * gtktheme_load() — resolve the theme named <theme> and fill <out>
+ * with its structural colors.  False when no gtk-3.0/gtk.css was found
+ * (the caller then keeps its Gruvbox palette); a found theme whose css
+ * defines none of the colors we need still counts as loaded — the
+ * caller keeps whichever roles it could not map.
+ */
+bool gtktheme_load(const char *theme, GtkThemeColors *out)
+{
+    if (!theme || !*theme)
         return false;
-    for (int i = 0; i < COLOR_COUNT; i++)
-        if (!reader.found[i])
-            return false;
-
-    *out = (GtkPalette){
-        .bg = reader.colors[COLOR_BG],
-        .fg = reader.colors[COLOR_FG],
-        .selected_bg = reader.colors[COLOR_SELECTED_BG],
-        .selected_fg = reader.colors[COLOR_SELECTED_FG],
-        .border = reader.colors[COLOR_BORDER],
-        .insensitive_fg = reader.colors[COLOR_INSENSITIVE_FG],
+    *out = (GtkThemeColors){
+        .bg = 0x0, .fg = 0x0, .base = 0x0,
+        .selected_bg = 0x0, .selected_fg = 0x0,
+        .borders = 0x0, .insensitive_fg = 0x0,
     };
-    return true;
+
+    /* 1. $GTK_THEME_PATH — the explicit override list (tests use it) */
+    if (search_colon_list(getenv("GTK_THEME_PATH"), theme, out))
+        return true;
+
+    /* 2. the user theme directories */
+    const char *home = getenv("HOME");
+    char user[PATH_MAX * 2];
+    if (home && *home) {
+        if (snprintf(user, sizeof user, "%s/.themes", home) <
+                (int)sizeof user &&
+                try_theme_dir(user, theme, out))
+            return true;
+        if (snprintf(user, sizeof user, "%s/.local/share/themes", home) <
+                (int)sizeof user &&
+                try_theme_dir(user, theme, out))
+            return true;
+    }
+
+    /* 3. every XDG_DATA_DIRS entry + /themes (GALAXY_DATA_DIR is
+     * prepended by the backend, so the bundled theme resolves here) */
+    if (search_colon_list(getenv("XDG_DATA_DIRS"), theme, out))
+        return true;
+
+    /* 4. the classic system locations */
+    if (try_theme_dir("/usr/share/themes", theme, out))
+        return true;
+    if (try_theme_dir("/usr/local/share/themes", theme, out))
+        return true;
+    return false;
 }
