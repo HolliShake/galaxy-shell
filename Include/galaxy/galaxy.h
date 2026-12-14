@@ -326,6 +326,7 @@ bool lock_screen_active(void);
 bool lock_screen_is_window(GWindow w);
 void lock_screen_expose(GWindow w);
 bool lock_screen_key(const GalaxyKeyEvent *e);
+void lock_screen_resume(void);          /* wake: re-raise + re-grab */
 void lock_screen_shutdown(void);
 /* Once a second with the user's idle time (main.c feeds
  * backend->idle_seconds()): [session] lock/blank minute timers. */

@@ -14,6 +14,7 @@
  * Stdin commands drive its signal side (one line per command, so the
  * shell script can pipe a plan through it):
  *   sleep           emit PrepareForSleep(true)
+ *   wake            emit PrepareForSleep(false) — the wake-up side
  *   batt P C        emit PropertiesChanged on DisplayDevice
  *                   (P = percent, C = 1 charging / 0 discharging)
  *
@@ -230,6 +231,14 @@ int main(void)
                                     &start);
                         fprintf(stderr,
                                 "mock: PrepareForSleep(true) emitted\n");
+                    } else if (strncmp(line, "wake", 4) == 0) {
+                        dbus_bool_t start = FALSE;
+                        emit_signal("/org/freedesktop/login1",
+                                    "org.freedesktop.login1.Manager",
+                                    "PrepareForSleep", DBUS_TYPE_BOOLEAN,
+                                    &start);
+                        fprintf(stderr,
+                                "mock: PrepareForSleep(false) emitted\n");
                     } else if (strncmp(line, "batt ", 5) == 0) {
                         int pct = 0, charging = 0;
                         if (sscanf(line + 5, "%d %d", &pct, &charging) == 2) {

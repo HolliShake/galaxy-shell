@@ -6,12 +6,14 @@
  * keyboard and pointer grabs held until authentication succeeds.
  *
  * Authentication runs through PAM's setgid password checker:
- * /usr/sbin/unix_chkpwd (the same helper pam_unix uses), fed the
- * user's name and the typed password on stdin.  GALAXY_LOCK_HELPER
- * overrides the checker command — used by the tests to avoid locking
- * a test session behind a real password — with the same stdin
- * protocol: first line the user name, second line the password, exit
- * status 0 on success.
+ * /usr/sbin/unix_chkpwd (the same helper pam_unix uses), invoked as
+ * "unix_chkpwd <user> nullok" with the typed password as the ONE stdin
+ * line — exactly the contract pam_unix speaks to the helper, so no root
+ * rights are needed to verify the local user's password.
+ * GALAXY_LOCK_HELPER overrides the checker command — used by the tests
+ * to avoid locking a test session behind a real password — with the
+ * same contract: the user name arrives through the shell command, the
+ * one stdin line is the password, exit status 0 on success.
  *
  * Shown by the idle timer ([session] lock_minutes), the lock
  * keybinding ([keys] lock), the D-Bus Control.Lock method, and
@@ -109,9 +111,10 @@ static void draw_lock(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * run_checker() — run the password checker with the credentials on
- * stdin.  Default: PAM's unix_chkpwd; GALAXY_LOCK_HELPER overrides.
- * Returns true (accepted) / false (rejected or failed to run).
+ * run_checker() — run the password checker with the password as the
+ * ONE stdin line.  Default: PAM's unix_chkpwd (user name in argv);
+ * GALAXY_LOCK_HELPER overrides the whole command.  Returns true
+ * (accepted) / false (rejected or failed to run).
  */
 static bool run_checker(const char *password)
 {
@@ -153,8 +156,11 @@ static bool run_checker(const char *password)
         _exit(127);
     }
     close(pipefd[0]);
-    /* stdin protocol: user name line, then the password line */
-    dprintf(pipefd[1], "%s\n%s\n", user, password);
+    /* the helper reads ONE line: the password.  unix_chkpwd takes the
+     * user name in argv (the contract pam_unix speaks), so the user
+     * line that used to be sent here was read back AS the password and
+     * authentication could never succeed — the wake-up lock-in. */
+    dprintf(pipefd[1], "%s\n", password);
     close(pipefd[1]);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -222,7 +228,28 @@ void lock_screen_hide(void)
     backend->ungrab_pointer();
     backend->ungrab_keyboard();
     backend_surface_unmap(s_window);
+    XResetScreenSaver(dpy);        /* un-blank if the idle blanker ran */
     ipc_emit_lock(false);
+}
+
+/*
+ * lock_screen_resume() — the system woke up while locked (logind's
+ * PrepareForSleep(false)): the X server may have dropped the grabs
+ * across the VT switch and something may have raised above the lock
+ * surface meanwhile, so re-assert both grabs, re-raise the card and
+ * repaint it — the session stays locked until authentication.
+ */
+void lock_screen_resume(void)
+{
+    if (!s_active)
+        return;
+    backend_surface_raise(s_window);
+    if (!backend->grab_keyboard())
+        fprintf(stderr, GALAXY_NAME
+                ": lock could not re-grab the keyboard after wake\n");
+    backend->grab_pointer(s_window, 0);
+    XResetScreenSaver(dpy);
+    draw_lock();
 }
 
 bool lock_screen_active(void)

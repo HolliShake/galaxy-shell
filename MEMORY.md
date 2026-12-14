@@ -4,6 +4,32 @@ What is DONE and verified (`make test` + `make asan` green when each
 feature landed). Companion to `TODO.md`: items are moved here once
 their boxes are ticked and the suites pass. Newest first.
 
+## Lock-on-sleep wake-up fix (follow-up round)
+
+User report: "i cant login back after waking up from sleep."  Three
+defects in the section-4 lock path, all verified fixed through the
+session harness (`Tests/session-test.sh` now drives the wake half too):
+
+- **The password never reached unix_chkpwd** (`OSD/lock.c`):
+  run_checker() wrote "user\npassword\n" to the checker's stdin, but
+  /usr/sbin/unix_chkpwd reads exactly ONE line — the password — with
+  the user name in argv (the contract pam_unix speaks).  unix_chkpwd
+  therefore read the USER NAME as the password and every attempt
+  failed, so the lock PrepareForSleep engaged could never be unlocked.
+  The helper now gets the one password line; GALAXY_LOCK_HELPER keeps
+  the same contract, and the harness's lock-check stub was aligned.
+- **The delay sleep inhibitor never released** (`Common/logind.c`):
+  the fd was held until shutdown, so logind waited out
+  InhibitDelayMaxSec on every suspend.  It is now closed as soon as the
+  lock card painted (lock_screen_show() draws synchronously), and
+  re-taken on the wake side for the next suspend.
+- **The wake side had no lock handling** (`Common/logind.c`): the
+  PrepareForSleep(false) signal was ignored.  The new
+  lock_screen_resume() re-raises the lock surface, re-asserts both
+  grabs and repaints (X resets grabs across the VT switch, so without
+  this a wake could leave the session ungrabbed/unlocked), and
+  XResetScreenSaver un-blanks on both wake and unlock.
+
 ## Native-GTK popover made actually work + Settings modal Esc (follow-up round)
 
 The GTK popover delegate existed but never engaged on a real machine, and

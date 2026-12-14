@@ -208,17 +208,42 @@ static void take_inhibitor(void)
     dbus_message_unref(call);
 }
 
+/*
+ * release_inhibitor() — let the pending suspend proceed: the "delay"
+ * lock only needs to hold logind back for the moment the lock card
+ * needs to paint, and lock_screen_show() paints synchronously; once
+ * it has, the fd is closed and logind moves on without waiting out
+ * InhibitDelayMaxSec.  Re-taken on the wake side.
+ */
+static void release_inhibitor(void)
+{
+    if (s_inhibitor_fd < 0)
+        return;
+    close(s_inhibitor_fd);
+    s_inhibitor_fd = -1;
+}
+
 static bool logind_handler(DBusMessage *message, void *user)
 {
     (void)user;
     if (dbus_message_is_signal(message, LOGIN1_IFACE, "PrepareForSleep")) {
         dbus_bool_t start = FALSE;
-        if (dbus_message_get_args(message, nullptr,
-                                  DBUS_TYPE_BOOLEAN, &start,
-                                  DBUS_TYPE_INVALID) && start) {
-            /* about to sleep: lock the screen now; once it painted,
-             * release the delay inhibitor so suspend may proceed */
+        if (!dbus_message_get_args(message, nullptr,
+                                   DBUS_TYPE_BOOLEAN, &start,
+                                   DBUS_TYPE_INVALID))
+            return true;
+        if (start) {
+            /* about to sleep: lock the screen now — the card painted
+             * synchronously in lock_screen_show(), so the delay
+             * inhibitor can go and suspend proceeds at once */
             lock_screen_show();
+            release_inhibitor();
+        } else {
+            /* woke up: the lock may have lost its grabs across the VT
+             * switch — re-assert it, and arm the inhibitor again for
+             * the next suspend */
+            lock_screen_resume();
+            take_inhibitor();
         }
         return true;
     }

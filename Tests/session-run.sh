@@ -102,6 +102,26 @@ if printf '%s' "$STATE" | grep -q "locked yes"; then
 else
     bad "lock on suspend" "$STATE"
 fi
+
+# waking up must keep the session locked (PrepareForSleep(false)
+# re-asserts the surface instead of unlocking it)
+printf 'wake\n' >&3
+sleep 0.8
+STATE=$("$CTL" state 2>/dev/null)
+if printf '%s' "$STATE" | grep -q "locked yes"; then
+    ok "lock through wake" "still locked after PrepareForSleep(false)"
+else
+    bad "lock through wake" "the wake unlocked the session ($STATE)"
+fi
+
+# ... and the delay inhibitor is armed again for the next suspend:
+# one Inhibit at startup plus one after the wake
+INHIBITS=$(grep -c "login1: Inhibit" "$ART/mockbus.log")
+if [ "$INHIBITS" -ge 2 ]; then
+    ok "inhibitor re-armed" "Inhibit re-taken on the wake side"
+else
+    bad "inhibitor re-armed" "only $INHIBITS Inhibit call(s) in the log"
+fi
 "$TEST" --type sesame >/dev/null 2>&1
 "$TEST" --enter >/dev/null 2>&1
 sleep 0.5
