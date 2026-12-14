@@ -46,15 +46,15 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 - [x] Measure applet widths through the Pango-based canvas
 - [x] Bridge the fixed Gruvbox-dark palette into `GalaxyColor`/Cairo
 - [x] Share rounded rectangle and chip drawing through the canvas helpers
-- [ ] Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect
+- [ ] (PRIORITY) Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect
 - [x] Port `Icons/internal/*.icon.c` to reusable Cairo path renderers
-- [ ] Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
+- [ ] (PRIORITY) Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
 - [x] Repaint panel glides/popover slides through the cached Cairo canvas
 - [x] Register and route per-applet hit regions for press, wheel and motion
 - [x] Store normal/hover/pressed state and paint live feedback
 - [x] Track hover and clear it on `LeaveNotify`
 - [x] Reuse hit routing in overflow popover surfaces
-- [ ] Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar
+- [ ] (PRIORITY) Redraw only dirty regions (`cairo_rectangle` + `cairo_clip`) instead of repainting the full bar
 - [x] Apply a Cairo canvas scale hook for HiDPI
 - [x] Add `make check-cairo` and smoke checks for panel Xft/Xrender regressions
 - [x] Verify Cairo/Pango shell rendering in the smoke suite
@@ -76,6 +76,7 @@ Modern apps (Electron, Qt6, many GNOME apps) no longer use XEmbed, so they never
 - [x] Left click -> `Activate`, middle click -> `SecondaryActivate`, scroll -> `Scroll`
 - [x] Right click -> `ContextMenu`, and render the `com.canonical.dbusmenu` menu natively (`Applets/sni_menu.c`: pages, sub-pages, separators, toggle rows).  Items built on libdbusmenu (pasystray, nm-applet) have no `Activate` / `ContextMenu` method; they get the native menu on left and right click instead of a call to a method they do not have
 - [x] Merge SNI icons with the existing XEmbed tray in `Applets/tray.c` (one layout, one overflow rule)
+- [ ] (PRIORITY) Fix `pasystray` and `nm-applet` GTK theme/icon-theme handling (currently only the fallback icon or a diamond appears)
 - [x] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
 - [x] Smoke test: spawn a test SNI client and assert the icon paints; with a menu-bearing item assert that one click paints the native menu and that a double click sends no session command
 - [x] Keep the tray applets alive and in the panel: `nm-applet` and `pasystray` are started under a supervisor, restarted after a growing delay (1 s, doubling to 30 s) when they die or fail to start, left alone when they exit cleanly after a stable run, and started with a clean descriptor table so they do not keep the shell's X and D-Bus sockets open
@@ -107,14 +108,14 @@ Currently single monitor with a fixed screen size at startup.
 
 ## 4. Session services: logind, UPower, lock screen (P1)
 
-- [ ] logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal
-- [ ] Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting)
-- [ ] UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback)
-- [ ] Screen lock: fullscreen lock surface with PAM authentication, grabs held until success
-- [ ] Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts
-- [ ] Lock on suspend (`PrepareForSleep` inhibitor delay)
-- [ ] Polkit authentication agent (`org.freedesktop.PolicyKit1.AuthenticationAgent`) with a themed dialog in `Components/`
-- [ ] Settings GUI: idle, lock and power options
+- [ ] (PRIORITY) logind via D-Bus: suspend, hibernate, reboot, poweroff, `PrepareForSleep` signal
+- [ ] (PRIORITY) Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting)
+- [ ] (PRIORITY) UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback)
+- [ ] (PRIORITY) Screen lock: fullscreen lock surface with PAM authentication, grabs held until success
+- [ ] (PRIORITY) Idle detection (XScreenSaver/XSync) with configurable lock and blank timeouts
+- [ ] (PRIORITY) Lock on suspend (`PrepareForSleep` inhibitor delay)
+- [ ] (PRIORITY) Polkit authentication agent (`org.freedesktop.PolicyKit1.AuthenticationAgent`) with a themed dialog in `Components/`
+- [ ] (PRIORITY) Settings GUI: idle, lock and power options
 
 ## 5. Notifications (P1)
 
@@ -129,6 +130,8 @@ Currently single monitor with a fixed screen size at startup.
 - [x] Capabilities: report `actions`, `body-markup`, `icon-static`, `persistence` accurately
 - [x] Markup subset support (`<b>`, `<i>`, `<u>`, `<a>`)
 - [x] Add the D-Bus fd to the main `select()` loop through the watch functions if not already done
+- [ ] (PRIORITY) Fix notification bubbles/toasts that sometimes do not disappear
+- [ ] (PRIORITY) Fix delayed disappearance of the frosted blur after a notification bubble/toast closes
 
 ## 6. Applets and controls (P2)
 
@@ -157,6 +160,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Configurable workspace count
 - [x] Configurable titlebar position (`top` or `left`) with live geometry and saved Settings state
 - [x] Stable client anchoring inside frame decorations
+- [ ] (PRIORITY) Make the window decoration title-bar icon use the correct default application icon or follow the configured icon theme
 - [x] Flicker-resistant drag/move snapshots and immediate compositor repaint
 - [x] Honor `_NET_WM_STATE_FULLSCREEN` on a window that maps with it set: it covers the screen at once, with no decoration and no corner radius (the EWMH state used to be read only from a ClientMessage and the Super+F key)
 - [x] Timed animation curves: a back-out pop-in on map, a close fade-out (a snapshot of the window's last painted pixels shrinks to 96% and eases out over `fade_ms`; before, a closing window vanished between two frames), an out-cubic genie that starts at once, and a critically damped spring for dock magnification, the dock slide and OSD motion (`Common/anim.c`: `anim_spring`)
@@ -183,6 +187,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [ ] File search row and recent files
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
 - [ ] Settings GUI: scrolling for very small screens
+- [ ] (PRIORITY) Fix labels in `galaxy-settings` that are covered by buttons
 - [ ] Input method support (XIM or IBus/Fcitx) in launcher and settings text fields
 - [ ] Clipboard history manager (selection ownership handling)
 
@@ -190,7 +195,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 - [x] D-Bus interface `org.galaxyshell.Control` (open launcher/settings, switch workspace, get state, reload config)
 - [x] CLI tool `galaxyctl` built on that interface (replace ad-hoc `_GALAXY_COMMAND` where possible, keep it for compatibility)
-- [ ] Event subscription for external bars and scripts
+- [ ] (PRIORITY) Event subscription for external bars and scripts
 - [x] Config reload on SIGHUP and D-Bus reload
 
 ## 10. Wayland backend (P3, after sections 2 and 3)
