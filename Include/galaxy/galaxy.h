@@ -904,6 +904,17 @@ void sni_menu_dispatch(DBusMessage *msg);  /* a DBusMenu signal arrived */
 void sni_menu_tick(void);                  /* answer timeouts          */
 void sni_menu_shutdown(void);
 
+/* Native-GTK popover delegate (Applets/sni_gtk.c): hand the menu of the
+ * item in <slot> to the standalone galaxy-sni-menu helper — a real
+ * GtkMenu drawn by the active GTK theme, which is what GTK tray apps
+ * (pasystray, nm-applet) expect their menus to look like.  <px, py> are
+ * the press coordinates on the tray host; the helper pops up there.
+ * True when the helper was launched (the shell draws nothing itself);
+ * false when no helper exists and the caller opens sni_menu_open's own
+ * drawn menu instead.  The helper is resolved through the
+ * GALAXY_SNI_GTK_HELPER override or as "galaxy-sni-menu" on PATH. */
+bool sni_gtk_menu_spawn(int slot, int px, int py);
+
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/
 /* ------------------------------------------------------------------ */

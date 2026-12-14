@@ -1426,8 +1426,13 @@ void sni_button(int px, int py, int xembed_end, unsigned button)
 
     /* Items that publish a menu have no Activate / ContextMenu method
      * to call (asking is answered with an error): they get the menu,
-     * on left and right click alike. */
+     * on left and right click alike.  When the native-GTK popover
+     * helper is available it gets the menu instead — a pasystray /
+     * nm-applet menu only looks right in the GTK theme GTK itself
+     * draws; otherwise the shell's own DBusMenu window opens. */
     if (item->menu[0]) {
+        if (sni_gtk_menu_spawn((int)(item - items), px, py))
+            return;
         sni_menu_open((int)(item - items),
                       tray_sni_zone_x() + (slot_x - xembed_end), SNI_ICON_SIZE);
         return;

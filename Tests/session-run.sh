@@ -13,9 +13,23 @@ dbus-monitor --session \
     >"$ART/.control-monitor.log" 2>&1 &
 MONITOR_PID=$!
 
+# The native-GTK popover helper stand-in: records the argv the shell
+# hands it (bus name, DBusMenu path, popup x/y) and exits — the stub
+# for Tools/galaxy-sni-menu, which a pasystray/nm-applet menu is
+# delegated to when it is installed (see Applets/sni_gtk.c).
+cat >"$ART/fake-gtk-menu" <<'FAKE_GTK_MENU'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$GALAXY_TEST_GTK_MENU_ARGS"
+exit 0
+FAKE_GTK_MENU
+chmod +x "$ART/fake-gtk-menu"
+rm -f "$ART/.gtk-menu-args"
+
 GALAXY_ALLOW_SOFTWARE_GL=1 \
 DBUS_SYSTEM_BUS_ADDRESS="unix:path=$MOCKSOCK" \
 GALAXY_LOCK_HELPER="$ART/lock-check" \
+GALAXY_SNI_GTK_HELPER="$ART/fake-gtk-menu" \
+GALAXY_TEST_GTK_MENU_ARGS="$ART/.gtk-menu-args" \
     "$GALAXY" >"$ART/galaxy-session.log" 2>&1 &
 GALAXY_PID=$!
 sleep 4
@@ -91,6 +105,59 @@ fi
 "$TEST" --type sesame >/dev/null 2>&1
 "$TEST" --enter >/dev/null 2>&1
 sleep 0.5
+
+# --- the native-GTK popover delegate ---------------------------------
+# A menu-bearing SNI item (the same kind pasystray/nm-applet are)
+# publishes a DBusMenu and has no Activate method.  With the GTK helper
+# resolved (the stub above), one click on its tray icon must SPAWN the
+# helper with the item's bus name and menu object path — and fetch no
+# layout itself (that is the helper's job now, so the menu carries the
+# GTK theme instead of the shell's own drawing).
+"$HERE/../Tools/sni-menu-test" 12 >"$ART/sni-menu-gtk.log" 2>&1 &
+SNI_GTK_PID=$!
+sleep 1.5                                 # register + property round trip
+MENU_X=""
+if DISPLAY="$DISPLAY" "$HERE/../Tools/xshot" "$ART/.gtk-before.ppm"; then
+    MENU_X=$(python3 - "$ART/.gtk-before.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+hits = []
+for y in range(min(H, 40)):
+    for x in range(W // 2, W):
+        r, g, b = px[x, y]
+        if abs(r - 30) < 25 and abs(g - 60) < 25 and abs(b - 255) < 25:
+            hits.append(x)
+if hits:
+    print((min(hits) + max(hits)) // 2)
+PY
+)
+fi
+if [ -n "${MENU_X:-}" ]; then
+    DISPLAY="$DISPLAY" "$TEST" --click-at "$MENU_X" 18
+    sleep 0.5
+    GTK_ARGS="$(cat "$ART/.gtk-menu-args" 2>/dev/null || true)"
+    if printf '%s' "$GTK_ARGS" | grep -q 'StatusNotifierItem-' && 
+            printf '%s' "$GTK_ARGS" | grep -q '/MenuBar' && 
+            printf '%s' "$GTK_ARGS" | grep -Eq '[0-9]+ [0-9]+$'; then
+        ok "gtk popover" "helper spawned with the item's bus name and menu path"
+    else
+        bad "gtk popover" "the helper got: '$GTK_ARGS'"
+    fi
+    if grep -q '^LAYOUT\|^ABOUT' "$ART/sni-menu-gtk.log" 2>/dev/null; then
+        bad "gtk popover route" "the shell fetched the layout itself"
+    else
+        ok "gtk popover route" "native menu not drawn while the helper owns it"
+    fi
+else
+    bad "gtk popover" "no blue tray icon found for the menu-bearing item"
+fi
+kill "$SNI_GTK_PID" 2>/dev/null
+wait "$SNI_GTK_PID" 2>/dev/null
+rm -f "$ART/.gtk-before.ppm"
+sleep 0.5                                 # the item's slot closes
 
 # the suspend action goes through logind over D-Bus
 "$CTL" suspend >/dev/null 2>&1

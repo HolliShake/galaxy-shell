@@ -361,7 +361,10 @@ skips, damage events and per-section timings.
 - **Static galaxy wallpaper**: the default Gruvbox technical line-art
   wallpaper, or a procedural nebula / plain gradient / solid color.
   The galaxy mode adds two static aurora curtains and a static starfield of up
-  to 400 stars. All wallpaper settings are live-configurable.
+  to 400 stars. All wallpaper settings are live-configurable, and the
+  Settings "Backdrop" row switches between the built-in backdrops with
+  one click (its four chips stack onto a second line, so they always
+  render even in the half-width Settings column).
 - **macOS-inspired floating dock**: centered icons, launcher button, running
   indicators, spring-driven subpixel hover magnification, intellihide, click to
   focus / minimize / restore, automatic height, and grouped app buttons.
@@ -398,7 +401,18 @@ skips, damage events and per-section timings.
   opens that menu natively, drawn by the shell with its pages and
   sub-pages, instead of calling methods the item does not have, which used
   to crash the shell and end the session; a double click is two clicks on
-  that item and never reaches the session menu. Status applets:
+  that item and never reaches the session menu. When the optional GTK3
+  helper is available (`galaxy-sni-menu`, built whenever pkg-config finds
+  gtk+-3.0 — the shell itself never links GTK; looked up next to the
+  shell's own executable — installed or in the build tree — through the
+  `GALAXY_SNI_GTK_HELPER` override, or on PATH), such a menu is delegated
+  to it instead and shown as a real GtkMenu, so its fonts, checkmarks,
+  radio groups and icon sizes come from the active GTK theme — exactly
+  what nm-applet and pasystray would show themselves. The helper picks
+  the menu's visual explicitly (RGBA only under a running compositing
+  manager, the opaque system visual otherwise), so a popover can never
+  show up with a black background. Without the helper
+  the shell's own drawn menu opens as before. Status applets:
   **sysmon** (CPU/RAM from /proc, click for details),
   **audio** (volume across PulseAudio, PipeWire and plain ALSA — auto-detected
   between `pactl` and `amixer`; the speaker toggles mute, `pasystray` provides

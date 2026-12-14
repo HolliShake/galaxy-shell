@@ -54,6 +54,70 @@ bool galaxy_choice_group_init(GalaxyChoiceGroup *group, int right, int y, int h,
     return true;
 }
 
+/*
+ * galaxy_choice_group_measure() — the total width the chips for
+ * <options> would occupy (pads and gaps included), or -1 when it
+ * cannot be computed.  Lets a caller decide BEFORE laying a group out
+ * whether the chips fit beside their label or need a line of their own
+ * (the Settings "Backdrop" row is the case that needs the second
+ * line: four chips do not fit next to any label).
+ */
+int galaxy_choice_group_measure(const char *const *options,
+                                size_t option_count)
+{
+    if (!options || option_count == 0)
+        return -1;
+    XftFont *font = font_get(FONT_PANEL_BOLD);
+    int width = 0;
+    for (size_t i = 0; i < option_count; i++) {
+        int option_w = choice_width(font, options[i]);
+        if (option_w < 0)
+            return -1;
+        if (width > INT_MAX - option_w)
+            return -1;
+        width += option_w;
+        if (i + 1 < option_count) {
+            if (width > INT_MAX - CHOICE_GAP)
+                return -1;
+            width += CHOICE_GAP;
+        }
+    }
+    return width;
+}
+
+/*
+ * galaxy_choice_group_init_left() — the left-anchored variant of
+ * galaxy_choice_group_init: the group starts at <x> instead of ending
+ * at <right>.  Used for chips that got a whole line of their own.
+ */
+bool galaxy_choice_group_init_left(GalaxyChoiceGroup *group, int x, int y,
+                                    int h, const char *const *options,
+                                    size_t option_count, size_t selected)
+{
+    if (!group)
+        return false;
+    *group = (GalaxyChoiceGroup){0};
+    if (!options || option_count == 0 || h < 2 || x < 0 ||
+            selected >= option_count ||
+            !component_options_valid(options, option_count, h))
+        return false;
+
+    int width = galaxy_choice_group_measure(options, option_count);
+    if (width < 0)
+        return false;
+
+    *group = (GalaxyChoiceGroup){
+        .x = x,
+        .y = y,
+        .w = width,
+        .h = h,
+        .options = options,
+        .option_count = option_count,
+        .selected = selected,
+    };
+    return true;
+}
+
 void galaxy_choice_group_draw(Window window, const GalaxyChoiceGroup *group)
 {
     if (!group || group->w < 1 || group->h < 2 ||

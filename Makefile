@@ -79,6 +79,7 @@ GALAXY_SRC  := main.c \
              Applets/tray.c \
              Applets/sni.c \
              Applets/sni_menu.c \
+             Applets/sni_gtk.c \
              Applets/clock.c \
              Applets/sysmon.c \
              Applets/fps.c \
@@ -197,7 +198,7 @@ check-deps:
 galaxy: $(GALAXY_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(GALAXY_OBJ) $(LIBS)
 
-tools: $(TOOLS)
+tools: $(TOOLS) $(GTK_TOOLS)
 
 Tools/xshot: Tools/xshot.o
 	$(CC) $(CFLAGS) -o $@ Tools/xshot.o $(LIBS)
@@ -219,6 +220,22 @@ Tools/sni-menu-test: Tests/sni-menu-test.o
 
 Tools/galaxyctl: Tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxyctl.o $(LIBS)
+
+# The native-GTK SNI menu helper (Tools/galaxy-sni-menu.c) is optional:
+# built and installed only when GTK3 development files are available.
+# Nothing in the shell itself links GTK; the shell looks the helper up
+# as "galaxy-sni-menu" on PATH (or through the GALAXY_SNI_GTK_HELPER
+# override) and falls back to its own drawn DBusMenu when it is absent.
+HAVE_GTK3 ?= $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
+ifeq ($(HAVE_GTK3),1)
+GTK_TOOLS := Tools/galaxy-sni-menu
+GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0)
+else
+GTK_TOOLS :=
+endif
+
+Tools/galaxy-sni-menu: Tools/galaxy-sni-menu.c | check-deps
+	$(CC) $(CSTD) $(WARN) -o $@ $< $(GTK_FLAGS)
 
 # Every object rebuilds when the shared header changes.
 %.o: %.c Include/galaxy/galaxy.h Include/galaxy/default_config_value.h | check-deps
@@ -275,6 +292,11 @@ install: all
 	install -m 755 Tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
 	install -m 755 Tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
 	install -m 755 Tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
+	# optional, present only when GTK3 was available at build time:
+	if [ -x Tools/galaxy-sni-menu ]; then \
+		install -m 755 Tools/galaxy-sni-menu \
+			$(DESTDIR)$(PREFIX)/bin/galaxy-sni-menu; \
+	fi
 	install -d $(DESTDIR)$(DATADIR)/galaxyshell
 	install -m 644 Include/galaxy/default_config_value.h \
 		$(DESTDIR)$(DATADIR)/galaxyshell/default_config_value.h
@@ -318,7 +340,7 @@ install: all
 # Remove build outputs and test artifacts.
 clean:
 	rm -f $(GALAXY_OBJ) Tools/*.o Tests/*.o galaxy $(TOOLS) \
-	    Tests/xsettings-test
+	    Tools/galaxy-sni-menu Tests/xsettings-test
 	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------

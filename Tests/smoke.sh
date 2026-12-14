@@ -486,10 +486,15 @@ fi
 
 # --- tray item that publishes a DBusMenu (pasystray, nm-applet) --------
 # Such items have no Activate method, so clicking them used to end in a
-# D-Bus error.  Asserted: the shell never calls Activate on it, one click
-# paints the menu the shell renders from the item's com.canonical.dbusmenu
-# object, and a double click on the item activates no row and issues no
-# session command (the fake systemctl must stay untouched).
+# D-Bus error.  The popover is now delegated to the native-GTK helper
+# (Tools/galaxy-sni-menu, built whenever gtk+-3.0 is available, resolved
+# next to the shell's own executable): the menu renders as a real
+# GtkMenu under the session's GTK theme — what those applets would show
+# themselves.  Without the helper the shell falls back to drawing the
+# DBusMenu itself.  Asserted either way: the shell never calls Activate,
+# one click paints a menu below the item (helper or fallback), and a
+# double click on the item activates no row and issues no session
+# command (the fake systemctl must stay untouched).
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     : >"$FAKE_SYSTEMCTL_STATE"
     "$HERE/../Tools/sni-menu-test" 14 >"$ART/sni-menu-test.log" 2>&1 &
@@ -516,7 +521,13 @@ PY
         echo "SNI menu icon:    OK (blue tray icon painted at x=$MENU_X)"
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
-        sleep 0.7                             # AboutToShow + GetLayout + paint
+        sleep 1.0                             # helper start + GetLayout + popup
+        if [ -x "$HERE/../Tools/galaxy-sni-menu" ] && \
+                pgrep -f galaxy-sni-menu >/dev/null 2>&1; then
+            echo "tray menu GTK:   OK (popover handed to the native-GTK helper)"
+        elif [ -x "$HERE/../Tools/galaxy-sni-menu" ]; then
+            fail "tray menu GTK:   FAILED (helper built but never spawned)"
+        fi
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/15-tray-menu.ppm"
         if python3 - "$ART/.menu-before.ppm" "$ART/15-tray-menu.ppm" \
                 "$MENU_X" <<'PY'
@@ -543,7 +554,12 @@ PY
             fail "tray menu route: FAILED (the shell fetched no layout)"
         fi
         # dismiss, then the double click: no row may fire, nothing may
-        # reach the session manager, and the shell must still stand
+        # reach the session manager, and the shell must still stand.
+        # The shell's drawn menu dismisses on an outside click; the GTK
+        # helper's menu is a client window with its own grabs, so the
+        # helper is torn down instead (it exits on selection-done).
+        pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+        sleep 0.4
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 640 700
         sleep 0.6
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
@@ -551,6 +567,8 @@ PY
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
         sleep 0.8
+        pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+        sleep 0.4                             # its window unmaps, the scene repaints
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 640 700
         sleep 0.3
         if ! kill -0 "$GALAXY_PID" 2>/dev/null; then
@@ -869,8 +887,99 @@ else
     fail "settings GUI:     FAILED (galaxy-settings rc=$rc, dialog not visible)"
 fi
 rm -f "$ART/.set-before.ppm"
+
+# --- Settings: Save, then Esc must still close the dialog --------------
+# (regression: after clicking Save the dialog ignored Esc — its key
+# routing depended on the input focus, which anything could reset; the
+# dialog is modal now and holds the keyboard grab for its whole lifetime.)
+# The Save button is the orange (primary) fill in the dialog's footer
+# band of the open dialog frame (the only solid-primary chip down there).
+SAVE_XY=$(python3 - "$ART/10-settings.ppm" <<'PY' || true
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+hits = []
+for y in range(H - 110, H - 25):        # the dialog's footer band
+    for x in range(300, 1100):
+        r, g, b = px[x, y]
+        if abs(r - 0xfe) < 20 and abs(g - 0x80) < 20 and abs(b - 0x19) < 20:
+            hits.append((x, y))
+if hits:
+    xs = [p[0] for p in hits]; ys = [p[1] for p in hits]
+    print(f"{(min(xs) + max(xs)) // 2} {(min(ys) + max(ys)) // 2}")
+PY
+)
+if [ -n "${SAVE_XY:-}" ]; then
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        ${SAVE_XY% *} ${SAVE_XY#* }
+    sleep 0.5                                # the "saved to galaxy.conf" OSD
+    echo "settings save:  OK (Save clicked at ${SAVE_XY% *},${SAVE_XY#* })"
+else
+    fail "settings save:  FAILED (Save button not found on the frame)"
+fi
+
+# --- Settings wallpaper choice (the Backdrop row) ----------------------
+# REGRESSION (the wallpaper was stuck on Tech): the four Backdrop chips
+# are wider than the label gutter, so the gutter guard DROPPED the whole
+# choice group — the row painted a label and nothing clickable.  The row
+# now stacks (label line, chips line below, left-anchored), and one click
+# on "Nebula" must switch the backdrop live.  Switch to the empty
+# workspace first so the backdrop is actually visible (tiled clients
+# cover it on workspace 1), then compare the margin beside the dialog.
+# The chip coordinates are fixed by the dialog geometry on this
+# 1280x800 screen: chips line y 519..545, "Tech" x 304..353, "Nebula"
+# x 360..428 (dialog x 280 + column margin 24; a stacked row renders
+# its chips at the column's left edge).  Click "Tech" again afterwards
+# so the rest of the run keeps the default backdrop.
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 1
+sleep 0.4
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.wp-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 394 532
+sleep 0.9                                 # regenerate + repaint the base
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/11-wallpaper-choice.ppm"
+if python3 - "$ART/.wp-before.ppm" "$ART/11-wallpaper-choice.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+before = Image.open(sys.argv[1]).convert("RGB")
+after = Image.open(sys.argv[2]).convert("RGB")
+box = (0, 100, 240, 700)       # left margin, clear of dialog and bars
+diff = ImageChops.difference(before.crop(box), after.crop(box)).convert("L")
+changed = sum(1 for v in diff.getdata() if v > 24)
+sys.exit(0 if changed > 5000 else 1)
+PY
+then
+    echo "wallpaper choice: OK (the Nebula chip switched the backdrop live)"
+else
+    fail "wallpaper choice: FAILED (the backdrop did not change)"
+fi
+rm -f "$ART/.wp-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 328 532
+sleep 0.9                                 # back to Tech for the rest of the run
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
+sleep 0.4                                 # back to the tiled clients
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --esc
 sleep 0.3
+# the dialog must be GONE after that Esc (the Save click happened before
+# the wallpaper round trip — see the "Settings: Save" block above)
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/10b-settings-closed.ppm"
+if python3 - "$ART/10-settings.ppm" "$ART/10b-settings-closed.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+w, h = a.size
+box = (w // 4, h // 4, 3 * w // 4, 3 * h // 4)   # the dialog region
+diff = ImageChops.difference(a.crop(box), b.crop(box)).convert("L")
+changed = sum(1 for v in diff.getdata() if v > 24)
+sys.exit(0 if changed > 4000 else 1)      # the dialog left the screen
+PY
+then
+    echo "settings close:  OK (Esc closed the dialog after Save)"
+else
+    fail "settings close:  FAILED (Esc left the dialog open after Save)"
+fi
 
 # --- taskbar + the Compiz-style minimize genie ------------------------
 # 08: the dock at the bottom — one icon button per window of the

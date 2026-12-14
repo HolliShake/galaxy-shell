@@ -4,6 +4,90 @@ What is DONE and verified (`make test` + `make asan` green when each
 feature landed). Companion to `TODO.md`: items are moved here once
 their boxes are ticked and the suites pass. Newest first.
 
+## Native-GTK popover made actually work + Settings modal Esc (follow-up round)
+
+The GTK popover delegate existed but never engaged on a real machine, and
+Settings could ignore Esc after a Save click. Both round-tripped through
+live Xvfb reproductions (real XTEST key/button routing, not synthetic
+XSendEvent) before fixing.
+
+- **Helper actually found and working** (`Applets/sni_gtk.c`,
+  `Tools/galaxy-sni-menu.c`): the PATH-only lookup missed the dev tree
+  (shell at `./galaxy`, helper at `Tools/galaxy-sni-menu`, nothing on
+  PATH) — the shell silently fell back to its own drawn menu, which is
+  exactly what "the popover is still rendered by the shell" was.  The
+  helper is now resolved next to the shell's own executable first
+  (`<exe dir>/galaxy-sni-menu`, `<exe dir>/Tools/galaxy-sni-menu`;
+  /proc/self/exe), then PATH; the `GALAXY_SNI_GTK_HELPER` override stays
+  authoritative.  The helper itself did not even compile against GTK3
+  (`gtk_menu_item_set_image` does not exist — icon rows are now an
+  image+label `GtkBox` in the menu item), crashed on the test client's
+  non-variant layout reply, read no properties at all (`a{sv}` values
+  arrive variant-wrapped from libdbusmenu, bare from hand-rolled clients
+  — `prop_value()` accepts both), and never showed its items (GTK3 does
+  not realize menu items implicitly — `gtk_widget_show_all()` per row;
+  without it the menu collapsed to a few pixels of padding).  Verified
+  live: the spawned helper pops a real 149x95 GtkMenu below the tray
+  icon under the shell's compositor.
+- **No black GTK popover**: the menu's visual is chosen explicitly — the
+  RGBA visual only while a compositing manager owns the CM selection
+  (`gdk_screen_is_composited`), the opaque system visual otherwise.  An
+  RGBA menu window nobody composites shows its transparent pixels as
+  black; verified 0% black pixels in the menu region with the shell's
+  compositor running (RGBA path) and a solid opaque-white menu without
+  it (software/no-composite path).
+- **Settings closes on Esc after Save** (`Settings/settings.c`): the
+  dialog is modal for its whole lifetime now — `backend->grab_keyboard()`
+  on open, `ungrab_keyboard()` on close, the same contract as the
+  launcher, polkit dialog and lock screen.  Before, Esc reached the
+  shell only while the input focus sat on the settings window
+  (`XSetInputFocus` ... `CurrentTime`), so any focus reset (revert,
+  client re-assert, a server rejecting CurrentTime, PointerRoot with
+  the pointer off-dialog) silently ate the key.  Verified with real
+  XTEST keys: Esc after a Save click with the pointer parked on the
+  root background closes the dialog.
+- **Smoke suite** (`Tests/smoke.sh`): the tray-menu section now drives
+  the REAL helper — one click must spawn `galaxy-sni-menu`, paint the
+  GtkMenu below the item, `GetLayout` asked, `Activate` never called;
+  the helper is torn down between steps (its menu is a client window
+  with its own grabs, so the shell-window dismiss click cannot close
+  it).  The settings section locates the Save button on the dialog
+  frame (orange primary fill in the footer band), clicks it, and
+  asserts a following Esc leaves the dialog closed.
+
+## Native-GTK SNI popovers (section 6) + Settings wallpaper choice (section 8)
+
+- **Native-GTK popover delegate** (`Applets/sni_gtk.c` + `Tools/galaxy-sni-menu.c`):
+  a click on a menu-bearing SNI item (pasystray, nm-applet, Chromium) is
+  handed to a standalone GTK3 helper — it connects to the session bus,
+  asks `AboutToShow(0)`, fetches `GetLayout(0, 4, [])` and shows the
+  tree as a real GtkMenu (labels, separators, check/radio rows with
+  proper GTK radio groups, themed icons, submenus with opened/closed
+  events, Event "clicked" on activation, exits on selection-done).  The
+  helper is optional — built only when pkg-config finds gtk+-3.0
+  (nothing in the shell links GTK); the shell resolves it through the
+  `GALAXY_SNI_GTK_HELPER` override or as `galaxy-sni-menu`
+  on PATH, forks it detached with a clean descriptor table (same
+  discipline as the tray applets), passes <bus name> <object path> <x> <y>
+  from the translated click, and falls back to its own drawn menu when
+  absent.  A 400 ms spawn guard keeps one popover per click burst.
+  Asserted in `Tests/session-run.sh` with a stub helper (args + "no
+  GetLayout by the shell"); the drawn-menu fallback stays covered by the
+  smoke tray-menu section.
+- **Settings "Backdrop" row fixed** (`Settings/settings.c` +
+  `Components/choice_group.c`): the four Tech/Nebula/Gradient/Solid
+  chips are wider than the label gutter, so the gutter guard (added for
+  the label-covered-by-control fix) silently DROPPED the choice group —
+  the row painted a label and nothing clickable and the wallpaper was
+  stuck on Tech.  A choice row that cannot fit its chips beside any
+  label now stacks them onto a second line, left-anchored
+  (`galaxy_choice_group_measure` + `galaxy_choice_group_init_left`);
+  the row grows to two lines, the split/height math counts the extra
+  line, and the click range covers both lines.  Asserted in the smoke
+  suite: click "Nebula" → `11-wallpaper-choice.ppm` — the margin beside
+  the dialog changes (measured on the empty workspace so tiled clients
+  do not cover the backdrop), "Tech" clicked back afterwards.
+
 ## Session services (section 4) — logind, UPower, lock, idle, polkit
 
 - **logind over D-Bus** (`Common/logind.c` + `Common/systembus.c`): the

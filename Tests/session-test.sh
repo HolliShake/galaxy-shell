@@ -127,5 +127,5 @@ if [ "$FAILURES" -ne 0 ]; then
     echo "session-test: FAILED ($FAILURES failure(s))"
     exit 1
 fi
-echo "session-test: OK (logind, UPower, lock, idle, events asserted)"
+echo "session-test: OK (logind, UPower, lock, idle, events, GTK popover asserted)"
 exit 0

@@ -197,6 +197,31 @@ static const SectionHead s_heads[] = {
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
 
+/*
+ * row_stacks() — whether this row's choice chips get a second line.
+ *
+ * REGRESSION FIX (the Backdrop row could never be changed): a choice
+ * group wider than the label gutter is simply DROPPED by the paint
+ * guard — the four "Tech/Nebula/Gradient/Solid" chips do not fit
+ * beside any label in a half-width column, so the row rendered its
+ * label and nothing else: no chips on screen, nothing clickable, the
+ * wallpaper stuck on Tech forever.  Such rows now stack: the label
+ * keeps its line, the chips get the line below (left-anchored), and
+ * the row grows to two lines.  Measured by the component itself so
+ * the paint-time decision and the layout math cannot drift apart.
+ */
+static bool row_stacks(const SettingRow *r)
+{
+    if (r->kind != SET_CHOICE)
+        return false;
+    int width = galaxy_choice_group_measure(r->labels,
+                                           (size_t)r->n_choices);
+    if (width < 0)
+        return true;             /* unmeasurable: assume the worst case */
+    int beside = SET_WIDTH / 2 - 44 - LABEL_GUTTER;   /* control zone */
+    return width > beside;
+}
+
 /* ------------------------------------------------------------------ */
 /* State                                                                */
 /* ------------------------------------------------------------------ */
@@ -207,6 +232,7 @@ static bool   set_open = false;
 static int    set_w, set_h;             /* current dialog size        */
 static int    s_row_y[N_ROWS];          /* y of each row top          */
 static int    s_row_h_used;             /* row height in use          */
+static int    s_row_lines[N_ROWS];      /* 1 normally; 2 when stacked */
 static int    s_head_h_used;            /* section header height       */
 static int    s_head_y[N_HEADS];
 
@@ -224,8 +250,17 @@ static int settings_split(void)
     int best_height = INT_MAX;
     for (int h = 1; h < N_HEADS; h++) {
         int split = s_heads[h].first_row;
-        int left_height = split * ROW_H + h * HEAD_H;
+        int left_stacked = 0, right_stacked = 0;
+        for (int i = 0; i < N_ROWS; i++)
+            if (row_stacks(&s_rows[i])) {
+                if (i < split)
+                    left_stacked++;
+                else
+                    right_stacked++;
+            }
+        int left_height = split * ROW_H + left_stacked * ROW_H + h * HEAD_H;
         int right_height = (N_ROWS - split) * ROW_H +
+                           right_stacked * ROW_H +
                            (N_HEADS - h) * HEAD_H;
         int height = left_height > right_height ? left_height : right_height;
         if (height < best_height) {
@@ -334,8 +369,18 @@ static void compute_layout(void)
             s_heads[left_heads].first_row < split)
         left_heads++;
     int right_heads = N_HEADS - left_heads;
-    int natural_left = split * ROW_H + left_heads * HEAD_H;
-    int natural_right = (N_ROWS - split) * ROW_H + right_heads * HEAD_H;
+    int left_extra = 0, right_extra = 0;   /* stacked rows' extra lines */
+    for (int i = 0; i < N_ROWS; i++)
+        if (row_stacks(&s_rows[i])) {
+            if (i < split)
+                left_extra++;
+            else
+                right_extra++;
+        }
+    int natural_left = split * ROW_H + left_extra * ROW_H +
+                        left_heads * HEAD_H;
+    int natural_right = (N_ROWS - split) * ROW_H + right_extra * ROW_H +
+                         right_heads * HEAD_H;
     int natural_content = natural_left > natural_right
                         ? natural_left : natural_right;
 
@@ -351,8 +396,10 @@ static void compute_layout(void)
         if (s_row_h_used < 18) s_row_h_used = 18;
         if (s_head_h_used < 14) s_head_h_used = 14;
     }
-    int content_left = split * s_row_h_used + left_heads * s_head_h_used;
+    int content_left = split * s_row_h_used + left_extra * s_row_h_used +
+                        left_heads * s_head_h_used;
     int content_right = (N_ROWS - split) * s_row_h_used +
+                        right_extra * s_row_h_used +
                         right_heads * s_head_h_used;
     int content_h = content_left > content_right
                   ? content_left : content_right;
@@ -644,6 +691,8 @@ void settings_paint(void)
     int split = settings_split();
 
     int row_i = 0, head_i = 0;
+    for (int i = 0; i < N_ROWS; i++)
+        s_row_lines[i] = 1;             /* reset; stacked rows set 2 */
     for (int pass = 0; pass < 2; pass++) {
         int x = 24 + pass * col_w;
         int limit = pass == 0 ? split : N_ROWS;
@@ -672,6 +721,13 @@ void settings_paint(void)
                 break;
             const SettingRow *r = &s_rows[row_i];
             s_row_y[row_i] = y;
+            /* a row whose chips cannot share the label's line takes two
+             * lines: label first, chips below (row_stacks) */
+            bool stacked = row_stacks(r);
+            int row_span = s_row_h_used * (stacked ? 2 : 1);
+            if (stacked && y + row_span > set_h - BOTTOM_H)
+                break;                   /* a half row beats a clipped one */
+            s_row_lines[row_i] = stacked ? 2 : 1;
             int control_h = s_row_h_used - 4;
             if (control_h < 8)
                 control_h = 8;
@@ -718,10 +774,29 @@ void settings_paint(void)
                     control_left = s_steppers[row_i].x;
                 }
             } else {
-                if (!galaxy_choice_group_init(&s_choices[row_i], right, cy,
-                                              control_h, r->labels,
-                                              (size_t)r->n_choices,
-                                              (size_t)row_get_choice(r))) {
+                if (stacked) {
+                    /* chips get the row's second line, left-anchored: the
+                     * group cannot share a line with any label, so give it
+                     * one of its own instead of dropping it (which left
+                     * Backdrop with no way to change the wallpaper) */
+                    int chip_y = y + s_row_h_used +
+                                 (s_row_h_used - control_h) / 2;
+                    if (!galaxy_choice_group_init_left(
+                            &s_choices[row_i], x, chip_y, control_h,
+                            r->labels, (size_t)r->n_choices,
+                            (size_t)row_get_choice(r))) {
+                        fprintf(stderr, GALAXY_NAME
+                                ": could not lay out settings choices for %s\n",
+                                r->key);
+                        s_choices[row_i] = (GalaxyChoiceGroup){0};
+                    } else {
+                        galaxy_choice_group_draw(w, &s_choices[row_i]);
+                    }
+                    control_left = right;     /* label keeps the full line */
+                } else if (!galaxy_choice_group_init(&s_choices[row_i], right,
+                                                   cy, control_h, r->labels,
+                                                   (size_t)r->n_choices,
+                                                   (size_t)row_get_choice(r))) {
                     fprintf(stderr, GALAXY_NAME
                             ": could not lay out settings choices for %s\n",
                             r->key);
@@ -740,7 +815,7 @@ void settings_paint(void)
             draw_row_label(w, font_get(FONT_PANEL), x,
                            y + s_row_h_used / 2 + 4, r->label,
                            control_left - x - 12);
-            y += s_row_h_used;
+            y += row_span;
             row_i++;
         }
         if (pass == 0) {
@@ -752,8 +827,10 @@ void settings_paint(void)
     }
     /* rows the footer clip above skipped: park them past the dialog so
      * the click handler can never match an unpainted (stale) row */
-    for (; row_i < N_ROWS; row_i++)
+    for (; row_i < N_ROWS; row_i++) {
         s_row_y[row_i] = 1 << 30;
+        s_row_lines[row_i] = 1;
+    }
 
     /* footer: Save + Reset to defaults + hint */
     int button_y = set_h - BOTTOM_H + 20;
@@ -787,6 +864,8 @@ void settings_toggle(void)
 {
     if (set_open) {
         set_open = false;
+        backend->ungrab_keyboard();         /* modal no more: keys are the
+                                              * WM's and the clients' again */
         backend_surface_unmap(set_win);
         Window focus = s_previous_focus;
         s_previous_focus = None;
@@ -816,6 +895,22 @@ void settings_toggle(void)
     backend_surface_map(set_win);
     backend_surface_raise(set_win);
     XSetInputFocus(dpy, set_win, RevertToPointerRoot, CurrentTime);
+    /*
+     * The dialog is MODAL, so the keyboard is grabbed for its whole
+     * lifetime — the same contract as the launcher, the polkit dialog
+     * and the lock screen.  The old route relied on XSetInputFocus
+     * alone: Esc reached the shell only while the input focus was still
+     * on the settings window, and anything that reset the focus (a
+     * focus revert, a client map/unmap re-asserting itself, a server
+     * that rejects CurrentTime in SetInputFocus, the pointer sitting on
+     * the root after a PointerRoot reset) silently took the keys away —
+     * the dialog then ignored Esc ("does not close after clicking
+     * Save").  The grab routes every key to the shell no matter what
+     * holds the focus.
+     */
+    if (!backend->grab_keyboard())
+        fprintf(stderr, GALAXY_NAME
+                ": settings keyboard grab failed\n");
 }
 
 bool settings_is_open(void)          { return set_open; }
@@ -848,7 +943,9 @@ void settings_button(const GalaxyPointerEvent *ev)
     }
 
     for (int i = 0; i < N_ROWS; i++) {             /* the rows */
-        if (y < s_row_y[i] || y >= s_row_y[i] + s_row_h_used)
+        /* a stacked row is clickable across both of its lines */
+        if (y < s_row_y[i] ||
+                y >= s_row_y[i] + s_row_h_used * s_row_lines[i])
             continue;
         const SettingRow *r = &s_rows[i];
         if (r->kind == SET_TOGGLE) {
