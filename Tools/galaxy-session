@@ -81,44 +81,6 @@ fi
 [[ "${XDG_DATA_HOME:-}" == /* ]] || export XDG_DATA_HOME="$HOME/.local/share"
 [[ "${XDG_CACHE_HOME:-}" == /* ]] || export XDG_CACHE_HOME="$HOME/.cache"
 
-read_icon_theme() {
-    local file="$1"
-    [[ -r "$file" ]] || {
-        printf '%s\n' "$icon_theme"
-        return
-    }
-    awk -v fallback="$icon_theme" '
-        function trim(value) {
-            sub(/^[[:space:]]+/, "", value)
-            sub(/[[:space:]]+$/, "", value)
-            return value
-        }
-        /^[[:space:]]*\[/ {
-            section = $0
-            sub(/^[[:space:]]*\[/, "", section)
-            sub(/\].*$/, "", section)
-            section = trim(section)
-            next
-        }
-        section == "icons" && /^[[:space:]]*theme[[:space:]]*=/ {
-            value = $0
-            sub(/^[^=]*=/, "", value)
-            sub(/[[:space:]]+[;#].*$/, "", value)
-            value = trim(value)
-            if (value != "")
-                fallback = value
-        }
-        END { print fallback }
-    ' "$file"
-}
-
-IFS=: read -r -a xdg_config_dirs <<<"${XDG_CONFIG_DIRS:-/etc/xdg}"
-for config_dir in "${xdg_config_dirs[@]}"; do
-    [[ -n "$config_dir" ]] || continue
-    icon_theme=$(read_icon_theme "$config_dir/galaxyshell/galaxy.conf")
-done
-icon_theme=$(read_icon_theme "$XDG_CONFIG_HOME/galaxyshell/galaxy.conf")
-
 session_desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-${XDG_SESSION_DESKTOP:-}}}"
 export GALAXY_SESSION=1
 # Unified desktop: the shell owns every window's decoration (forced
@@ -193,19 +155,6 @@ set_gsettings_theme() {
         gsettings set org.gnome.desktop.interface cursor-theme "$cursor_theme"
 }
 
-set_kde_icon_theme() {
-    mkdir -p "$XDG_CONFIG_HOME" || return 1
-    if command -v kwriteconfig6 >/dev/null 2>&1; then
-        kwriteconfig6 --file "$XDG_CONFIG_HOME/kdeglobals" \
-            --group Icons --key Theme "$icon_theme"
-    elif command -v kwriteconfig5 >/dev/null 2>&1; then
-        kwriteconfig5 --file "$XDG_CONFIG_HOME/kdeglobals" \
-            --group Icons --key Theme "$icon_theme"
-    else
-        return 127
-    fi
-}
-
 desktop=${session_desktop,,}
 configured=false
 case "$desktop" in
@@ -228,12 +177,6 @@ case "$desktop" in
         fi
         ;;
 esac
-
-if set_kde_icon_theme; then
-    configured=true
-elif [[ "$desktop" == *kde* || "$desktop" == *plasma* ]]; then
-    warn "could not set KDE icon theme in $XDG_CONFIG_HOME/kdeglobals"
-fi
 
 config_home="$XDG_CONFIG_HOME"
 

@@ -91,11 +91,6 @@ void gdraw_flush(Window w);
  * (and nothing else) to the given rectangle until popped. */
 void gdraw_clip_push(Window w, int x, int y, int wd, int ht);
 void gdraw_clip_pop(Window w);
-/* The same, for a whole dirty-rectangle set at once: one save + one
- * cairo_clip over every rectangle (cairo unions the subpaths), so a
- * partial repaint can cover several changed regions in one pass.
- * A full/empty set pushes an all/nothing clip (full = no clip). */
-void gdraw_clip_dirty(Window w, const GalaxyDirty *dirty);
 
 /* ------------------------------------------------------------------ */
 /* Primitives (all window-relative, drawing into the off-screen buffer)*/

@@ -65,7 +65,6 @@ typedef struct Osd {
     unsigned long t_die;               /* expiry time               */
     bool   has_deadline;
     bool   dying;                      /* fade-out in progress      */
-    unsigned long t_dead;              /* when fading began (fixed)   */
     struct Osd *next;
 } Osd;
 
@@ -383,7 +382,6 @@ static void push_msg(const char *title, const char *body, bool clock_popup,
             existing->t_die = now_ms() + OSD_LIFE_MS;
             existing->has_deadline = true;
             existing->dying = false;
-            existing->t_dead = 0;              /* revived: no fade anchor */
             int old_w = existing->wd, old_h = existing->ht;
             measure_osd(existing);
             if (old_w != existing->wd || old_h != existing->ht) {
@@ -482,14 +480,7 @@ void osd_notification_close(uint32_t id)
         if (!o || o->notification_id != id)
             continue;
         o->dying = true;
-        /* The fade-out anchor is set ONCE, when dying begins.  Resetting
-         * it on every close (as this used to) postponed the 700 ms
-         * fade-and-destroy deadline of osd_tick() each time a close
-         * arrived for an already-dying bubble, so a repeated
-         * osd_notification_close() kept the bubble on screen forever —
-         * the "bubbles remain visible after their timeout" report. */
-        if (!o->t_dead)
-            o->t_dead = now_ms();
+        o->t_die = now_ms();
         o->has_deadline = true;
         compositor_set_alpha(o->w, 0.0, true);
         return;
@@ -664,10 +655,9 @@ void osd_tick(void)
         }
         if (!o->dying && o->has_deadline && now > o->t_die) {
             o->dying = true;
-            o->t_dead = now;                   /* the fade starts here */
             compositor_set_alpha(o->w, 0.0, true);
         }
-        if (o->dying && (now > o->t_dead + 700 || !g_composite)) {
+        if (o->dying && (now > o->t_die + 700 || !g_composite)) {
             osd_destroy(&msgs[i]);             /* faded: remove */
             restack = true;
         }

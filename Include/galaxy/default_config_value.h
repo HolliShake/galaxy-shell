@@ -12,7 +12,7 @@
 #define DEFAULT_CONFIG_FONTS_MONO_FAMILY "DejaVu Sans Mono"
 #define DEFAULT_CONFIG_FONTS_SIZE 10
 
-#define DEFAULT_CONFIG_ICONS_THEME "MacTahoe-gruvbox"
+#define DEFAULT_CONFIG_ICONS_THEME "Gruvbox-Dark"
 #define DEFAULT_CONFIG_ICONS_SIZE 24
 #define DEFAULT_CONFIG_GTK_THEME "Gruvbox-Orange-Dark"
 #define DEFAULT_CONFIG_CURSOR_THEME "Gruvbox-Charcoal"
@@ -44,10 +44,6 @@
 
 /* [panel] */
 #define DEFAULT_CONFIG_PANEL_FULLSCREEN_SHOW true
-
-/* [session] */
-#define DEFAULT_CONFIG_SESSION_LOCK_MINUTES 0
-#define DEFAULT_CONFIG_SESSION_BLANK_MINUTES 0
 
 /* [clock] */
 #define DEFAULT_CONFIG_CLOCK_DATE_FORMAT "%a %d"

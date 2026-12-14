@@ -33,8 +33,6 @@ Atom a_net_wm_window_type_utility, a_net_wm_window_type_splash;
 Atom a_net_wm_window_type_toolbar, a_net_wm_window_type_menu;
 Atom a_net_wm_window_type_tooltip;
 Atom a_net_wm_moveresize;
-Atom a_net_wm_strut, a_net_wm_strut_partial;
-Atom a_net_wm_fullscreen_monitors;
 Atom a_net_wm_allowed_actions, a_net_wm_action_move, a_net_wm_action_resize;
 Atom a_net_wm_action_close, a_net_wm_action_fullscreen, a_net_wm_action_maximize;
 Atom a_net_wm_icon;
@@ -92,8 +90,6 @@ static void set_atoms(void)
         "_NET_WM_ACTION_FULLSCREEN", "_NET_WM_ACTION_MAXIMIZE",
         "_NET_WORKAREA", "_NET_WM_ICON", "_NET_WM_WINDOW_OPACITY",
         "_NET_SUPPORTING_WM_CHECK", "_NET_WM_MOVERESIZE",
-        "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
-        "_NET_WM_FULLSCREEN_MONITORS",
         "_NET_FRAME_EXTENTS",
         "_GTK_FRAME_EXTENTS",
         /* keep a_net_wm_name last-ish; XA_WM_NAME is a standard atom */
@@ -146,9 +142,6 @@ static void set_atoms(void)
     a_net_wm_window_opacity = atoms[i++];
     a_net_supporting_wm_check = atoms[i++];
     a_net_wm_moveresize = atoms[i++];
-    a_net_wm_strut = atoms[i++];
-    a_net_wm_strut_partial = atoms[i++];
-    a_net_wm_fullscreen_monitors = atoms[i++];
     a_net_frame_extents = atoms[i++];
     a_gtk_frame_extents = atoms[i++];
 
@@ -189,9 +182,6 @@ void ewmh_init(void)
     supported[n++] = a_net_workarea;
     supported[n++] = a_net_wm_icon;          /* we read taskbar icons */
     supported[n++] = a_net_wm_moveresize;
-    supported[n++] = a_net_wm_strut;
-    supported[n++] = a_net_wm_strut_partial;
-    supported[n++] = a_net_wm_fullscreen_monitors;
     supported[n++] = a_net_supporting_wm_check;
     supported[n++] = a_net_frame_extents;
     /* GTK looks this up before it allows RGBA client-side decorations:
@@ -219,7 +209,11 @@ void ewmh_init(void)
                     XInternAtom(dpy, "UTF8_STRING", False), 8, PropModeReplace,
                     (unsigned char *)buf, len);
 
-    ewmh_update_workarea();
+    /* The panel and any reserved dock area are excluded from the work area. */
+    long workarea[4] = { 0, panel_height(), sw,
+                         sh - panel_height() - taskbar_workarea_height() };
+    XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)workarea, 4);
 
     /*
      * _NET_SUPPORTING_WM_CHECK (EWMH 1.3): a shell-owned window that
@@ -548,8 +542,6 @@ void ewmh_client_message(XClientMessageEvent *e)
     } else if (e->message_type == a_net_wm_moveresize) {
         frame_begin_external_drag(c, (int)e->data.l[2],
                                   (int)e->data.l[0], (int)e->data.l[1]);
-    } else if (e->message_type == a_net_wm_fullscreen_monitors) {
-        ewmh_set_fullscreen_monitors(c, e->data.l);
     } else if (e->message_type == a_net_wm_state) {
         /* data.l[0]: _NET_WM_STATE_REMOVE 0 / ADD 1 / TOGGLE 2 */
         long action = e->data.l[0];
@@ -565,154 +557,4 @@ void ewmh_client_message(XClientMessageEvent *e)
             }
         }
     }
-}
-
-/* ------------------------------------------------------------------ */
-/* Client struts (_NET_WM_STRUT_PARTIAL / _NET_WM_STRUT)               */
-/* ------------------------------------------------------------------ */
-
-/*
- * The reserved edges: the maximum strut per edge across every client
- * that declares one.  Panels and docks reserve screen space this way;
- * the tiling work area, maximize and _NET_WORKAREA all honor them.
- */
-typedef struct { int left, right, top, bottom; } Struts;
-static Struts s_struts;
-
-/*
- * ewmh_read_struts() — read one client's strut properties and refresh
- * the global view.  Returns true when something changed.
- */
-bool ewmh_read_struts(Client *c)
-{
-    if (!c)
-        return false;
-    Struts was = s_struts;
-
-    unsigned char *data = nullptr;
-    unsigned long left = 0, right = 0, top = 0, bottom = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        /* STRUT_PARTIAL carries 12 cardinals (the first 4 are the
-         * struts); the legacy STRUT carries exactly 4 */
-        Atom which = pass == 0 ? a_net_wm_strut_partial : a_net_wm_strut;
-        Atom type;
-        int fmt;
-        unsigned long nitems, bytes;
-        data = nullptr;
-        if (XGetWindowProperty(dpy, c->win, which, 0, 12, False,
-                               XA_CARDINAL, &type, &fmt, &nitems, &bytes,
-                               &data) == Success && data && type == XA_CARDINAL &&
-                fmt == 32 && nitems >= 4) {
-            unsigned long *v = (unsigned long *)data;
-            left = v[0]; right = v[1]; top = v[2]; bottom = v[3];
-            XFree(data);
-            break;                      /* partial wins over legacy */
-        }
-        if (data)
-            XFree(data);
-    }
-    c->strut_left = (int)left;   c->strut_right = (int)right;
-    c->strut_top = (int)top;     c->strut_bottom = (int)bottom;
-
-    /* recompute the maxima over every client */
-    s_struts.left = s_struts.right = s_struts.top = s_struts.bottom = 0;
-    for (Client *k = g_clients; k; k = k->next) {
-        if (k->strut_left > s_struts.left)     s_struts.left = k->strut_left;
-        if (k->strut_right > s_struts.right)   s_struts.right = k->strut_right;
-        if (k->strut_top > s_struts.top)       s_struts.top = k->strut_top;
-        if (k->strut_bottom > s_struts.bottom)
-            s_struts.bottom = k->strut_bottom;
-    }
-    return was.left != s_struts.left || was.right != s_struts.right ||
-           was.top != s_struts.top || was.bottom != s_struts.bottom;
-}
-
-/*
- * ewmh_workarea() — the usable screen: the panel and any reserved dock
- * area (the shell's own reserves) combined with client struts, each
- * edge taking whichever reservation is larger.
- */
-void ewmh_workarea(int *x, int *y, int *w, int *h)
-{
-    int top = panel_height() > s_struts.top ? panel_height() : s_struts.top;
-    int bottom = taskbar_workarea_height() > s_struts.bottom
-        ? taskbar_workarea_height() : s_struts.bottom;
-    if (x) *x = s_struts.left;
-    if (y) *y = top;
-    if (w) *w = sw - s_struts.left - s_struts.right;
-    if (h) *h = sh - top - bottom;
-}
-
-/*
- * ewmh_fullscreen_geometry() — the union of the outputs named by a
- * _NET_WM_FULLSCREEN_MONITORS message (monitor indices into the RandR
- * list).  Out-of-range indices fall back to the whole screen, per the
- * spec's "the WM may ignore the message" escape hatch.
- */
-void ewmh_fullscreen_geometry(const int *monitors, int *x, int *y,
-                              int *w, int *h)
-{
-    if (x) *x = 0;
-    if (y) *y = 0;
-    if (w) *w = sw;
-    if (h) *h = sh;
-    int n = displays_count();
-    if (n < 1)
-        return;                          /* one screen-wide fallback */
-    int x0 = 0, y0 = 0, x1 = sw, y1 = sh;
-    for (int i = 0; i < 4; i++) {
-        int m = monitors[i];
-        if (m < 0 || m >= n)
-            return;                      /* ignore: whole screen */
-    }
-    x0 = sw; y0 = sh; x1 = 0; y1 = 0;
-    for (int i = 0; i < 4; i++) {
-        const GalaxyOutput *o = displays_output(monitors[i]);
-        if (!o)
-            return;
-        if (o->x < x0) x0 = o->x;
-        if (o->y < y0) y0 = o->y;
-        if (o->x + o->width > x1) x1 = o->x + o->width;
-        if (o->y + o->height > y1) y1 = o->y + o->height;
-    }
-    if (x1 <= x0 || y1 <= y0)
-        return;
-    if (x) *x = x0;
-    if (y) *y = y0;
-    if (w) *w = x1 - x0;
-    if (h) *h = y1 - y0;
-}
-
-/*
- * ewmh_set_fullscreen_monitors() — store a _NET_WM_FULLSCREEN_MONITORS
- * message's monitor list; a fullscreen client spans their union.  A
- * change re-fits a fullscreen window immediately.
- */
-void ewmh_set_fullscreen_monitors(Client *c, const long *data)
-{
-    if (!c || !data)
-        return;
-    for (int i = 0; i < 4; i++)
-        c->fullscreen_monitors[i] = (int)data[i];
-    if (c->fullscreen) {
-        int x, y, w, h;
-        ewmh_fullscreen_geometry(c->fullscreen_monitors, &x, &y, &w, &h);
-        frame_set_geometry(c, x, y, w, h);
-        frame_draw(c);
-    }
-}
-
-/*
- * ewmh_update_workarea() — publish _NET_WORKAREA: the usable screen
- * with the panel, reserved dock area and client struts excluded.  A
- * strut change (manage, unmanage, PropertyNotify) calls this and then
- * re-arranges.
- */
-void ewmh_update_workarea(void)
-{
-    int x, y, w, h;
-    ewmh_workarea(&x, &y, &w, &h);
-    long workarea[4] = { x, y, w, h };
-    XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32,
-                    PropModeReplace, (unsigned char *)workarea, 4);
 }

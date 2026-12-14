@@ -225,13 +225,6 @@ void config_load(void)
         snprintf(path, sizeof path, "%s/.config/galaxyshell/galaxy.conf", h);
     }
     ini_parse(path, cfg_put, nullptr);
-
-    /* cfg_put writes the store directly, so a file reload (SIGHUP,
-     * D-Bus reload, startup) must bump the generation itself: every
-     * reader that caches a config-derived value once (icon theme,
-     * panel scale, radii) re-reads after this.  A spurious bump on an
-     * unchanged file is harmless — caches just rebuild once. */
-    cfg_touch();
 }
 
 /* ------------------------------------------------------------------ */

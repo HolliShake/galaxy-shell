@@ -53,7 +53,6 @@ typedef struct App {
     int  n_actions;
     cairo_surface_t *icon_image;
     bool icon_checked;
-    unsigned icon_gen;      /* icon_theme_generation() it resolved with  */
 } App;
 
 static App  apps[MAX_APPS];  /* the scanned catalog, sorted by name */
@@ -1004,16 +1003,10 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
     }
 
     /* The tile content: use Cairo's high-quality image filter for
-     * themed icons, and the glyph fallback when no image is available.
-     * A theme flip bumps icon_theme_generation(), so a row decoded under
-     * the previous theme re-resolves instead of keeping its stale tile. */
-    if (a && a->icon[0] && (!a->icon_checked ||
-            a->icon_gen != icon_theme_generation())) {
-        if (a->icon_image)
-            cairo_surface_destroy(a->icon_image);
+     * themed icons, and the glyph fallback when no image is available. */
+    if (a && a->icon[0] && !a->icon_checked) {
         a->icon_image = icon_surface(a->icon, icon_size());
         a->icon_checked = true;
-        a->icon_gen = icon_theme_generation();
     }
     if (a && a->icon_image) {
         int isz = icon_size();
@@ -1288,47 +1281,6 @@ cairo_surface_t *launcher_app_icon_surface(const char *id, int size)
     return icon_surface(a->icon, size);
 }
 
-/*
- * launcher_client_icon_surface() — the ONE app-icon resolution shared
- * by the launcher rows, the dock buttons and window titlebars:
- * the client's own icon when it set _NETWM_ICON, otherwise the
- * matching desktop entry's themed icon (matched through the window
- * class / StartupWMClass, the same way the dock pins apps).
- *
- * Returns a REFERENCED surface the caller must destroy (it may be
- * null when the window has neither an icon nor a desktop entry — the
- * caller then shows its generic fallback tile).  The desktop-entry
- * image is cached per app entry and keyed on the icon-theme
- * generation, so a theme change re-resolves it and the titlebar
- * updates with the launcher.
- */
-cairo_surface_t *launcher_client_icon_surface(Client *c, int size)
-{
-    if (!c || size < 1)
-        return nullptr;
-    cairo_surface_t *win = taskbar_client_icon(c, size);
-    if (win)
-        return win;                     /* the window's own _NET_WM_ICON */
-    char id[96];
-    if (!launcher_app_id_for_client(c, id, sizeof id)) {
-            return nullptr;
-    }
-    App *a = app_find_id(id);
-    if (!a || !a->icon[0])
-        return nullptr;
-    if (a->icon_image && a->icon_checked &&
-            a->icon_gen == icon_theme_generation())
-        return cairo_surface_reference(a->icon_image);
-    if (a->icon_image)
-        cairo_surface_destroy(a->icon_image);
-    a->icon_image = icon_surface(a->icon, size);
-    a->icon_checked = true;
-    a->icon_gen = icon_theme_generation();
-    /* the cache owns the decoded surface; hand out a reference */
-    return a->icon_image
-        ? cairo_surface_reference(a->icon_image) : nullptr;
-}
-
 bool launcher_app_id_for_client(Client *c, char *id, int id_size)
 {
     if (!c || !id || id_size < 1)
@@ -1383,34 +1335,12 @@ bool launcher_launch_id(const char *id)
 bool launcher_draw_app_icon(Window w, const char *id, int x, int y, int size)
 {
     App *a = app_find_id(id);
-    if (!a || !a->icon[0] || size < 1)
+    if (!a || !a->icon[0])
         return false;
-    /* resolve through the generation-aware App cache (a theme flip
-     * re-resolves), paint through the Cairo canvas like the rows do */
-    if (a->icon_image && a->icon_checked &&
-            a->icon_gen != icon_theme_generation()) {
-        cairo_surface_destroy(a->icon_image);
-        a->icon_image = nullptr;
-        a->icon_checked = false;
-    }
-    if (!a->icon_checked) {
-        a->icon_image = icon_surface(a->icon, size);
-        a->icon_checked = true;
-        a->icon_gen = icon_theme_generation();
-    }
-    if (!a->icon_image)
+    Picture icon = icon_get(a->icon, size);
+    if (!icon)
         return false;
-    GalaxyCairo canvas;
-    if (!galaxy_cairo_begin(&canvas, w))
-        return false;
-    cairo_save(canvas.context);
-    cairo_translate(canvas.context, x, y);
-    cairo_scale(canvas.context, (double)size, (double)size);
-    cairo_set_source_surface(canvas.context, a->icon_image, 0, 0);
-    cairo_pattern_set_filter(cairo_get_source(canvas.context),
-                             CAIRO_FILTER_BEST);
-    cairo_paint(canvas.context);
-    cairo_restore(canvas.context);
-    galaxy_cairo_end(&canvas);
+    XRenderComposite(dpy, PictOpOver, icon, None, win_pic(w),
+                     0, 0, 0, 0, x, y, (unsigned)size, (unsigned)size);
     return true;
 }

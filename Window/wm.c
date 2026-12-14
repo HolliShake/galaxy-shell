@@ -211,7 +211,7 @@ typedef enum {
     KA_SNAP_TL, KA_SNAP_TR, KA_SNAP_BL, KA_SNAP_BR,
     KA_NUDGE_LEFT, KA_NUDGE_RIGHT, KA_NUDGE_UP, KA_NUDGE_DOWN,
     KA_WS, KA_SEND_WS,                       /* arg = workspace index   */
-    KA_LOCK, KA_QUIT,
+    KA_QUIT,
 } KeyAction;
 
 typedef struct {
@@ -273,7 +273,6 @@ static const struct {
     { "send_7", KA_SEND_WS, 6, "super+shift+7" },
     { "send_8", KA_SEND_WS, 7, "super+shift+8" },
     { "send_9", KA_SEND_WS, 8, "super+shift+9" },
-    { "lock",            KA_LOCK,        0, "super+escape" },
     { "quit",           KA_QUIT,        0, "super+shift+escape" },
 };
 
@@ -580,9 +579,6 @@ void wm_manage(Window w)
     if (XGetTransientForHint(dpy, w, &trans) && trans != None && trans != w)
         c->transient = true;                  /* a dialog: always floats */
     c->floating = c->transient || c->dock || !ws_tiling[ws_current];
-    wm_apply_rules(c);      /* [rules] may move/float/resize it */
-    if (ewmh_read_struts(c))
-        ewmh_update_workarea();
 
     /* ICCCM size hints */
     client_read_size_hints(c);
@@ -621,12 +617,6 @@ void wm_manage(Window w)
     taskbar_update();                        /* a new button joins the bar */
     if (wants_fullscreen)                    /* honor the state it mapped with */
         wm_set_fullscreen(c, true);
-    {                                    /* event for external bars */
-        int n = 0;
-        for (Client *c = g_clients; c; c = c->next)
-            n++;
-        ipc_emit_clients(n);
-    }
 }
 
 /*
@@ -680,7 +670,6 @@ void wm_unmanage(Client *c, bool destroyed)
         compositor_fade_out(c->frame);
     compositor_warp_cancel(c->frame);          /* a dying genie lands now */
     taskbar_icon_free(c);                     /* its cached icon too */
-    ewmh_read_struts(c);            /* its reservation no longer counts */
 
     if (!destroyed) {
         /* hand the still-alive client back to the root: undo the WM's
@@ -725,12 +714,6 @@ void wm_unmanage(Client *c, bool destroyed)
     panel_update();                           /* the title applet changed */
     taskbar_update();                         /* a button left the bar */
     wm_arrange();                             /* fill the gap in the tile */
-    {                                    /* event for external bars */
-        int n = 0;
-        for (Client *c = g_clients; c; c = c->next)
-            n++;
-        ipc_emit_clients(n);
-    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -888,15 +871,8 @@ void wm_focus(Client *c)
     frame_draw(c);                            /* repaint in active colors */
     ewmh_update_active();
     ewmh_set_client_states(c);
-    panel_applet_touch("title");           /* title applet shows the name */
-    panel_update();
+    panel_update();                           /* title applet shows the name */
     taskbar_update();                         /* the active button moved */
-    {                                        /* event for external bars */
-        char app_id[96];
-        if (!launcher_app_id_for_client(c, app_id, sizeof app_id))
-            app_id[0] = '\0';
-        ipc_emit_focus(c->name, app_id);
-    }
 }
 
 /*
@@ -1075,8 +1051,6 @@ void wm_switch_ws(int target, bool show_osd)
                     frame_hide(c);            /* old desktop leaves sight */
             }
         ws_current = target;
-        panel_applet_touch("pills");   /* the bright pill moved */
-        ipc_emit_workspace(target);    /* event for external bars */
         for (Client *c = g_clients; c; c = c->next)
             if (c->ws == ws_current && c->hidden) {
                 if (c->minimized)
@@ -1243,8 +1217,6 @@ void wm_update_title(Client *c)
         return;
     client_name(c);
     frame_draw(c);
-    if (c == g_focused)
-        panel_applet_touch("title");      /* same-width text changed */
     panel_update();
     taskbar_update();                    /* the button label follows */
 }
@@ -1387,12 +1359,11 @@ void wm_snap(Client *c, int zone)
 
     int outer_gap = cfg_int("tiling.outer_gap",
                             DEFAULT_CONFIG_TILING_OUTER_GAP, 0, 40);
-    int wx0, wy0, ww0, wh0;
-    ewmh_workarea(&wx0, &wy0, &ww0, &wh0);
-    const int ax = wx0 + outer_gap;
-    const int ay = wy0 + outer_gap;
-    const int aw = ww0 - 2 * outer_gap;
-    const int ah = wh0 - 2 * outer_gap;
+    const int ax = outer_gap;
+    const int ay = panel_height() + outer_gap;
+    const int aw = sw - 2 * outer_gap;
+    const int ah = sh - panel_height() - taskbar_workarea_height() -
+                   2 * outer_gap;
     if (aw < 60 || ah < 60)
         return;
 
@@ -1516,9 +1487,6 @@ static void wm_key(XKeyEvent *e)
     case KA_SEND_WS:
         if (b->arg < ws_count && g_focused)
             wm_send_to_ws(g_focused, b->arg);
-        break;
-    case KA_LOCK:
-        lock_screen_show();
         break;
     case KA_QUIT:
         wm_quit_graceful();
@@ -1746,15 +1714,6 @@ void wm_dispatch(XEvent *e)
             taskbar_icon_free(c);            /* drop the cached one */
             frame_draw(c);
             taskbar_update();
-        }
-        else if (ev->atom == a_net_wm_strut ||
-                 ev->atom == a_net_wm_strut_partial) {
-            /* a panel or dock changed its reserved edges */
-            if (ewmh_read_struts(c)) {
-                ewmh_update_workarea();
-                wm_arrange();
-                panel_update();
-            }
         }
         else if (ev->atom == a_net_wm_window_opacity)
             apply_opacity(c);              /* transset-style tools changed it */

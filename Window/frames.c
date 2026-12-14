@@ -13,7 +13,6 @@
  * otherwise they render opaque and square.
  */
 #include "galaxy/galaxy.h"
-#include "galaxy/draw.h"
 #include "galaxy/cairo_draw.h"
 #include <X11/extensions/shape.h>
 
@@ -691,72 +690,6 @@ static void draw_text_clipped(Window w, XftFont *f, int x, int y,
 }
 
 /*
- * draw_titlebar_icon() — the titlebar's app icon.  Resolution order:
- * the window's OWN icon (_NET_WM_ICON), else its matching desktop
- * entry's themed icon through the SAME lookup the launcher rows and
- * dock buttons use (WM_CLASS / StartupWMClass matching, generation-
- * aware cache), else the generic letter tile.  Both sources refresh
- * on their own triggers: a new _NET_WM_ICON drops the cached window
- * surface, an icon-theme change bumps icon_theme_generation() and the
- * entry re-resolves.
- */
-static void draw_titlebar_icon(Window f, Client *c, int x, int y, int size)
-{
-    cairo_surface_t *icon = launcher_client_icon_surface(c, size);
-    GalaxyCairo icon_canvas;
-    if (icon && galaxy_cairo_begin(&icon_canvas, f)) {
-        int iw = cairo_image_surface_get_width(icon);
-        int ih = cairo_image_surface_get_height(icon);
-        if (iw > 0 && ih > 0) {
-            double fit = fmin((double)size / iw, (double)size / ih);
-            double dw = iw * fit, dh = ih * fit;
-            cairo_save(icon_canvas.context);
-            galaxy_cairo_rounded_path(icon_canvas.context, x, y,
-                                      size, size, size / 7.0);
-            cairo_clip(icon_canvas.context);
-            cairo_translate(icon_canvas.context,
-                            x + (size - dw) / 2.0,
-                            y + (size - dh) / 2.0);
-            cairo_scale(icon_canvas.context, fit, fit);
-            cairo_set_source_surface(icon_canvas.context, icon, 0, 0);
-            cairo_pattern_set_filter(
-                cairo_get_source(icon_canvas.context), CAIRO_FILTER_BEST);
-            cairo_paint(icon_canvas.context);
-            cairo_restore(icon_canvas.context);
-        }
-        galaxy_cairo_end(&icon_canvas);
-        cairo_surface_destroy(icon);
-        return;
-    }
-    if (icon)
-        cairo_surface_destroy(icon);
-
-    /* generic fallback: the initial-letter tile */
-    if (galaxy_cairo_begin(&icon_canvas, f)) {
-        galaxy_cairo_fill_rounded(
-            icon_canvas.context, pal_icon_fallback((unsigned)c->win),
-            x, y, size, size, size / 4);
-        galaxy_cairo_stroke_rounded(
-            icon_canvas.context, rc8(0, 0, 0, 0x30),
-            x, y, size, size, size / 4, 1);
-        galaxy_cairo_end(&icon_canvas);
-    }
-    const char *p = c->name;
-    while (*p == ' ')
-        p++;
-    unsigned char initial = (unsigned char)(*p ? *p : '?');
-    if (initial >= 'a' && initial <= 'z')
-        initial = (unsigned char)(initial - 'a' + 'A');
-    char label[] = { initial < 0x80 ? (char)initial : '?', '\0' };
-    XftFont *title_font = font_get(FONT_TITLE);
-    if (title_font) {
-        int ix = x + (size - text_width(title_font, label)) / 2;
-        int iy = y + (size - title_font->height) / 2 + title_font->ascent;
-        draw_text(f, title_font, ix, iy, label, pal(PAL_BG));
-    }
-}
-
-/*
  * frame_draw() — repaint the frame's solid-surface chrome.
  *
  * The decorated frame is one rounded "card" (corner radius from
@@ -847,7 +780,7 @@ void frame_draw(Client *c)
         int icon_size = 16;
         int icon_x = (T - icon_size) / 2;
         int icon_y = H - icon_size - 12;
-        draw_titlebar_icon(f, c, icon_x, icon_y, icon_size);
+        taskbar_icon_draw(f, c, icon_x, icon_y, icon_size);
         if (galaxy_cairo_begin(&canvas, f)) {
             const char *family = cfg_str("fonts.family",
                                          DEFAULT_CONFIG_FONTS_FAMILY);
@@ -886,7 +819,29 @@ void frame_draw(Client *c)
         title_x = controls_end;
     int icon_x = W - icon_size - 12;
     int icon_y = (T - icon_size) / 2;
-    draw_titlebar_icon(f, c, icon_x, icon_y, icon_size);
+    if (!taskbar_icon_draw(f, c, icon_x, icon_y, icon_size)) {
+        GalaxyCairo icon_canvas;
+        if (galaxy_cairo_begin(&icon_canvas, f)) {
+            galaxy_cairo_fill_rounded(
+                icon_canvas.context, pal_icon_fallback((unsigned)c->win),
+                icon_x, icon_y, icon_size, icon_size, icon_size / 4);
+            galaxy_cairo_stroke_rounded(
+                icon_canvas.context, rc8(0, 0, 0, 0x30),
+                icon_x, icon_y, icon_size, icon_size, icon_size / 4, 1);
+            galaxy_cairo_end(&icon_canvas);
+        }
+        const char *p = c->name;
+        while (*p == ' ')
+            p++;
+        unsigned char initial = (unsigned char)(*p ? *p : '?');
+        if (initial >= 'a' && initial <= 'z')
+            initial = (unsigned char)(initial - 'a' + 'A');
+        char label[] = { initial < 0x80 ? (char)initial : '?', '\0' };
+        int ix = icon_x + (icon_size - text_width(title_font, label)) / 2;
+        int iy = icon_y + (icon_size - title_font->height) / 2 +
+                 title_font->ascent;
+        draw_text(f, title_font, ix, iy, label, pal(PAL_BG));
+    }
     int title_max_w = icon_x - 8 - title_x;
     if (title_max_w < 1)
         title_max_w = 1;

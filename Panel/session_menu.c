@@ -7,6 +7,7 @@
 
 #define SESSION_MENU_W 228
 #define SESSION_MENU_H 192
+#define SESSION_STATUS_MARKER "\n__GALAXY_SESSION_STATUS="
 
 typedef enum {
     SESSION_ACTION_NONE,
@@ -136,36 +137,78 @@ static void session_menu_close(void)
     s_confirm = SESSION_ACTION_NONE;
 }
 
-/*
- * session_done() — the logind (or fallback command) result, reported
- * through the OSD exactly like the old shelling-out did.
- */
-static void session_done(void *user, bool ok, const char *message)
+static void session_action_done(void *user, const char *output)
 {
     (void)user;
-    if (ok || !message)
+    const char *marker = strstr(output, SESSION_STATUS_MARKER);
+    if (!marker) {
+        if (*output) {
+            fprintf(stderr, GALAXY_NAME ": session action output: %s\n", output);
+            osd_message("Session action failed", output);
+        } else {
+            fprintf(stderr, GALAXY_NAME
+                    ": session action ended without a status result\n");
+            osd_message("Session action failed", "No result was returned");
+        }
         return;
-    fprintf(stderr, GALAXY_NAME ": session action failed: %s\n", message);
-    osd_message("Session action failed", message);
+    }
+
+    char *end = nullptr;
+    long status = strtol(marker + strlen(SESSION_STATUS_MARKER), &end, 10);
+    if (end == marker + strlen(SESSION_STATUS_MARKER)) {
+        fprintf(stderr, GALAXY_NAME ": could not parse session action status\n");
+        osd_message("Session action failed", "Could not read the command result");
+        return;
+    }
+    if (status == 0)
+        return;
+
+    char details[144];
+    size_t length = (size_t)(marker - output);
+    if (length >= sizeof details)
+        length = sizeof details - 1;
+    memcpy(details, output, length);
+    while (length && (details[length - 1] == '\n' ||
+                      details[length - 1] == '\r'))
+        length--;
+    details[length] = '\0';
+    if (!details[0])
+        snprintf(details, sizeof details, "Command exited with status %ld", status);
+    fprintf(stderr, GALAXY_NAME ": session action failed: %s\n", details);
+    osd_message("Session action failed", details);
 }
 
-/*
- * run_action() — fire a session power action through logind over
- * D-Bus (falling back to the legacy async systemctl commands when
- * login1 is not reachable; the completion callback keeps the OSD
- * error reporting).
- */
 static void run_action(SessionAction action)
 {
+    const char *command = nullptr;
     if (action == SESSION_ACTION_SLEEP) {
-        logind_suspend(session_done, nullptr);
+        command = "systemctl suspend";
     } else if (action == SESSION_ACTION_SHUTDOWN) {
-        logind_poweroff(session_done, nullptr);
+        command = "systemctl poweroff";
     } else if (action == SESSION_ACTION_RESTART) {
-        logind_reboot(session_done, nullptr);
+        command = "systemctl reboot";
     } else if (action == SESSION_ACTION_LOGOUT) {
-        logind_logout(session_done, nullptr);
+        const char *session_id = getenv("XDG_SESSION_ID");
+        if (!session_id || !*session_id) {
+            osd_message("Logout unavailable",
+                        "No login session ID is available");
+            return;
+        }
+        command = "loginctl terminate-session \"$XDG_SESSION_ID\"";
+    } else {
+        return;
     }
+
+    char wrapped[320];
+    int written = snprintf(wrapped, sizeof wrapped,
+            "%s 2>&1; result=$?; printf '%s%%d\\n' \"$result\"",
+            command, SESSION_STATUS_MARKER);
+    if (written < 0 || (size_t)written >= sizeof wrapped) {
+        osd_message("Session action failed", "Could not prepare the command");
+        return;
+    }
+    if (!syspoll_start(wrapped, session_action_done, nullptr))
+        osd_message("Session action failed", "Could not start the request");
 }
 
 void session_menu_toggle(int anchor_x, int anchor_w)

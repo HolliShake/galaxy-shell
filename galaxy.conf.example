@@ -37,8 +37,8 @@ fullscreen_show = true
 
 [icons]
 # Icon theme name per the Icon Theme Specification. The bundled
-# MacTahoe Gruvbox theme is selected for the GalaxyShell session.
-theme = MacTahoe-gruvbox
+# Gruvbox-Dark theme is selected for the GalaxyShell session.
+theme = Gruvbox-Dark
 # Icon size for launcher rows in pixels, 16..48.
 size = 24
 
@@ -57,12 +57,7 @@ outer_gap = 8
 [wallpaper]
 # Static backdrop: tech (the Gruvbox technical line-art wallpaper),
 # nebula (the full galaxy), gradient (deep-space gradient only), or
-# solid (a flat # User image backdrop: mode = image with path and fit
-# (cover | contain | tile); a missing file falls back to the gradient.
-# mode = image
-# path = /home/user/Pictures/galaxy.png
-# fit = cover
-[wallpaper] color).
+# solid (a flat [wallpaper] color).
 mode = tech
 # Flat color for mode = solid, as #rrggbb.
 color = #28323f
@@ -184,18 +179,3 @@ ms = 2000
 #ws_1 = super+1
 #send_1 = super+shift+1
 #quit = super+shift+escape
-
-[session]
-# Idle lock and blank (section 4): after lock_minutes of inactivity the
-# screen locks (PAM password), after blank_minutes it blanks. 0 disables.
-# Super+Escape locks immediately; galaxyctl lock|suspend|poweroff|reboot|logout.
-# lock_minutes = 0
-# blank_minutes = 0
-
-[rules]
-# Per-window rules (section 7): applied when a window is managed, matched
-# by WM_CLASS (case-insensitive). Properties, comma-separated:
-#   workspace N   place the window on workspace N (1-based)
-#   floating      never tile it: it keeps its own geometry
-#   size WxH      resize it to W x H
-# firefox = workspace 2, floating

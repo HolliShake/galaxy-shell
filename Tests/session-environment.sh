@@ -23,12 +23,6 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/bin"
-mkdir -p "$TMP/config/galaxyshell"
-icon_theme="Galaxy-Test-Icons"
-cat >"$TMP/config/galaxyshell/galaxy.conf" <<'CONFIG'
-[icons]
-theme = Galaxy-Test-Icons
-CONFIG
 cat >"$TMP/bin/dbus-update-activation-environment" <<'MOCK_DBUS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$GALAXY_TEST_ACTIVATION_ARGS"
@@ -51,10 +45,6 @@ cat >"$TMP/bin/gsettings" <<'MOCK_GSETTINGS'
 printf '%s\n' "$*" >>"$GALAXY_TEST_GSETTINGS_ARGS"
 exit 0
 MOCK_GSETTINGS
-cat >"$TMP/bin/kwriteconfig6" <<'MOCK_KWRITE'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$GALAXY_TEST_KDE_ARGS"
-MOCK_KWRITE
 cat >"$TMP/bin/galaxy" <<'MOCK_GALAXY'
 #!/usr/bin/env bash
 printf '%s\n' \
@@ -83,7 +73,6 @@ env -i \
     GALAXY_TEST_XFCONF_ARGS="$TMP/xfconf-args" \
     GALAXY_TEST_XFCONF_STATUS=0 \
     GALAXY_TEST_GSETTINGS_ARGS="$TMP/gsettings-args" \
-    GALAXY_TEST_KDE_ARGS="$TMP/kde-args" \
     GALAXY_TEST_ACTIVATION_ARGS="$TMP/activation-args" \
     GALAXY_TEST_ACTIVATION_ENV="$TMP/activation-env" \
     GALAXY_TEST_SHELL_ENV="$TMP/shell-env" \
@@ -122,8 +111,6 @@ grep -qx -- "-c xsettings -p /Net/IconThemeName --create -t string -s $icon_them
     "$TMP/xfconf-args"
 grep -qx -- "-c xsettings -p /Gtk/CursorThemeName --create -t string -s $cursor_theme" \
     "$TMP/xfconf-args"
-grep -qx -- "--file $TMP/config/kdeglobals --group Icons --key Theme $icon_theme" \
-    "$TMP/kde-args"
 test ! -s "$TMP/gsettings-args"
 
 for gtk_version in gtk-3.0 gtk-4.0; do

@@ -64,17 +64,12 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr,
                 "usage: galaxyctl launcher|settings|ws N|dnd on|off|"
-                "state|lock|suspend|poweroff|reboot|logout|reload\n");
+                "state|reload\n");
         return 1;
     }
     if (strcmp(argv[1], "launcher") == 0)        call("OpenLauncher", 0, nullptr);
     else if (strcmp(argv[1], "settings") == 0)   call("OpenSettings", 0, nullptr);
     else if (strcmp(argv[1], "reload") == 0)     call("ReloadConfig", 0, nullptr);
-    else if (strcmp(argv[1], "lock") == 0)       call("Lock", 0, nullptr);
-    else if (strcmp(argv[1], "suspend") == 0)    call("Suspend", 0, nullptr);
-    else if (strcmp(argv[1], "poweroff") == 0)   call("PowerOff", 0, nullptr);
-    else if (strcmp(argv[1], "reboot") == 0)     call("Reboot", 0, nullptr);
-    else if (strcmp(argv[1], "logout") == 0)     call("Logout", 0, nullptr);
     else if (strcmp(argv[1], "state") == 0)      call("GetState", 0, nullptr);
     else if (strcmp(argv[1], "ws") == 0 && argc > 2)
         call("SwitchWorkspace", atoi(argv[2]), nullptr);

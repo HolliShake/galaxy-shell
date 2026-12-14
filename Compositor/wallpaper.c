@@ -17,7 +17,6 @@
  * uploaded as a pixmap; no wallpaper layer advances over time.
  */
 #include "galaxy/galaxy.h"
-#include "galaxy/draw.h"
 #include <ctype.h>
 #include <cairo/cairo.h>
 
@@ -75,7 +74,6 @@ static int wallpaper_mode(void)
     if (mode < 0 || gen != config_generation()) {
         const char *m = cfg_str("wallpaper.mode", DEFAULT_CONFIG_WALLPAPER_MODE);
         mode = strcmp(m, "tech") == 0 ? 3 :
-               strcmp(m, "image") == 0 ? 4 :
                strcmp(m, "gradient") == 0 ? 1 :
                strcmp(m, "solid") == 0 ? 2 : 0;
         gen = config_generation();
@@ -198,73 +196,6 @@ static void base_pixel(double tx, double ty, int mode,
  */
 static void gen_base(int w, int h, int mode, double animation_time)
 {
-    if (mode == 4) {
-        /*
-         * A user image as the base ([wallpaper] mode = image):
-         *   path = /path/to/picture.png   (PNG or XPM)
-         *   fit  = cover | contain | tile (default cover)
-         * Decoded through the shared icon loader (it already owns
-         * runtime-zlib PNG decoding); a missing or unreadable file
-         * falls back to the gradient base, so a typo never leaves a
-         * black screen.
-         */
-        const char *path = cfg_str("wallpaper.path", "");
-        cairo_surface_t *img = path && *path ? icon_surface(path, w)
-                                             : nullptr;
-        if (img) {
-            cairo_surface_t *target =
-                cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-            cairo_t *cr = cairo_create(target);
-            /* letterbox background: the theme's dark base color */
-            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-            double r, g, b;
-            {
-                GalaxyColor base = theme_color(PAL_BG);
-                r = base.r; g = base.g; b = base.b;
-            }
-            cairo_set_source_rgb(cr, r, g, b);
-            cairo_paint(cr);
-
-            int iw = cairo_image_surface_get_width(img);
-            int ih = cairo_image_surface_get_height(img);
-            const char *fit = cfg_str("wallpaper.fit", "cover");
-            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-            if (strcmp(fit, "tile") == 0) {
-                cairo_pattern_t *p = cairo_pattern_create_for_surface(img);
-                cairo_pattern_set_extend(p, CAIRO_EXTEND_REPEAT);
-                cairo_set_source(cr, p);
-                cairo_paint(cr);
-                cairo_pattern_destroy(p);
-            } else {
-                double sx = (double)w / iw, sy = (double)h / ih;
-                double scale = strcmp(fit, "contain") == 0
-                    ? fmin(sx, sy) : fmax(sx, sy);
-                cairo_translate(cr, (w - iw * scale) / 2.0,
-                                (h - ih * scale) / 2.0);
-                cairo_scale(cr, scale, scale);
-                cairo_set_source_surface(cr, img, 0, 0);
-                cairo_pattern_set_filter(cairo_get_source(cr),
-                                         CAIRO_FILTER_BEST);
-                cairo_paint(cr);
-            }
-            cairo_destroy(cr);
-            cairo_surface_flush(target);
-            neb = xmalloc((size_t)w * h * 4);
-            unsigned char *pixels = cairo_image_surface_get_data(target);
-            int stride = cairo_image_surface_get_stride(target);
-            for (int y = 0; y < h; y++)
-                memcpy(neb + (size_t)y * w * 4,
-                       pixels + (size_t)y * stride, (size_t)w * 4);
-            cairo_surface_destroy(target);
-            cairo_surface_destroy(img);
-        } else {
-            fprintf(stderr, GALAXY_NAME
-                    ": wallpaper image '%s' could not be loaded; "
-                    "using the gradient base\n", path ? path : "");
-            gen_base(w, h, 1, animation_time);
-        }
-        return;
-    }
     if (mode == 3) {
         cairo_surface_t *source = tech_wallpaper_render(animation_time);
         cairo_surface_t *target =

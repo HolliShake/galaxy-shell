@@ -39,14 +39,10 @@ GALAXY_SRC  := main.c \
              Common/theme.c \
              Common/draw.c \
              Common/cairo_draw.c \
-             Common/dirty.c \
              Common/icontheme.c \
              Common/anim.c \
              Common/syspoll.c \
              Common/notifications.c \
-             Common/systembus.c \
-             Common/logind.c \
-             Common/upower.c \
              Common/ipc.c \
              Common/display.c \
              Backend/backend_x11.c \
@@ -67,7 +63,6 @@ GALAXY_SRC  := main.c \
              Window/frames.c \
              Window/tiling.c \
              Window/ewmh.c \
-             Window/rules.c \
              Panel/panel.c \
              Panel/popover.c \
              Panel/session_menu.c \
@@ -94,8 +89,7 @@ GALAXY_SRC  := main.c \
              Components/choice_group.c \
              Components/select.c \
              Components/combobox.c \
-             OSD/osd.c \
-             OSD/lock.c
+             OSD/osd.c
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
@@ -105,7 +99,6 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # StatusNotifierItem client for the tray smoke test), sni-menu-test
 # (the same with a DBusMenu, as pasystray publishes one).
 TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
-               Tests/mock-systembus \
                Tools/galaxy-screenshot \
                Tools/sni-test Tools/sni-menu-test Tools/galaxyctl
 TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
@@ -172,8 +165,6 @@ Tools/xshot: Tools/xshot.o
 
 Tools/galaxy-test: Tests/galaxy-test.o
 	$(CC) $(CFLAGS) -o $@ Tests/galaxy-test.o $(LIBS)
-Tests/mock-systembus: Tests/mock-systembus.o
-	$(CC) $(CFLAGS) -o $@ Tests/mock-systembus.o $(LIBS)
 
 Tools/galaxy-settings: Tools/galaxy-settings.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxy-settings.o $(LIBS)
@@ -223,9 +214,8 @@ test: galaxy tools Tests/xsettings-test
 	bash ./Tests/session-environment.sh
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
 
-Tests/xsettings-test: Tests/xsettings-test.c Common/config.c \
-		Include/galaxy/galaxy.h Include/galaxy/default_config_value.h
-	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< Common/config.c $(LIBS)
+Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< $(LIBS)
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
@@ -264,19 +254,6 @@ install: all
 	find $(DESTDIR)$(DATADIR)/icons/Gruvbox-Charcoal \
 		$(DESTDIR)$(DATADIR)/icons/Gruvbox-Cream -type f \
 		-exec chmod 644 {} +
-	@test -f Icons/gruvbox-macos-tahoe-icons/src/index.theme && \
-		test -d Icons/gruvbox-macos-tahoe-icons/colors/color-gruvbox || \
-		{ echo "icon theme submodule missing or incomplete; run: git submodule update --init" >&2; exit 1; }
-	bash Icons/gruvbox-macos-tahoe-icons/gruvbox.sh \
-		install -d $(DESTDIR)$(DATADIR)/icons
-	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
-		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
-		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type d \
-		-exec chmod 755 {} +
-	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
-		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
-		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type f \
-		-exec chmod 644 {} +
 	@test -f Themes/gruvbox-theme-lite/index.theme || \
 		{ echo "GTK theme submodule missing; run: git submodule update --init" >&2; exit 1; }
 	install -d $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark
@@ -293,7 +270,7 @@ install: all
 # Remove build outputs and test artifacts.
 clean:
 	rm -f $(GALAXY_OBJ) Tools/*.o Tests/*.o galaxy $(TOOLS) \
-	    Tests/xsettings-test Tests/icon-test Tests/dirty-test
+	    Tests/xsettings-test
 	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------
@@ -305,32 +282,6 @@ check-anim: Tests/anim-test.c Common/anim.c Include/galaxy/galaxy.h | check-deps
 	    Tests/anim-test.c Common/anim.c $(LIBS)
 	Tests/anim-test
 	rm -f Tests/anim-test
-
-# --- Icon theme lookup check -------------------------------------------
-# Fixture-theme checks of Common/icontheme.c — the freedesktop.org
-# lookup order (selected theme, its Inherits chain, hicolor, pixmaps),
-# absolute Icon= paths, and the no-stale-cache rule across a theme
-# flip.  Runs under its own throwaway Xvfb.  Use: make check-icon
-check-icon: Tests/icon-test.c Common/icontheme.c Common/config.c \
-            Common/state.c \
-            Include/galaxy/galaxy.h Include/galaxy/default_config_value.h | check-deps
-	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/icon-test \
-	    Tests/icon-test.c Common/icontheme.c Common/config.c \
-	    Common/state.c $(LIBS)
-	Xvfb :98 -screen 0 320x200x24 -nolisten tcp >/dev/null 2>&1 & \
-	    XPID=$$!; sleep 0.5; DISPLAY=:98 ICON_TEST_TMP=$$(mktemp -d) \
-	    Tests/icon-test; RC=$$?; kill $$XPID 2>/dev/null; \
-	    rm -f Tests/icon-test; exit $$RC
-
-# --- Dirty-rectangle bookkeeping check ---------------------------------
-# Numerical checks of Common/dirty.c — the merge/capacity/fallback
-# rules behind the panel's partial repaints.  Needs no display; a
-# failed check prints FAIL and fails the target.  Use: make check-dirty
-check-dirty: Tests/dirty-test.c Common/dirty.c Include/galaxy/galaxy.h | check-deps
-	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/dirty-test \
-	    Tests/dirty-test.c Common/dirty.c $(LIBS)
-	Tests/dirty-test
-	rm -f Tests/dirty-test
 
 # --- Cairo-only lint for panel surfaces -------------------------------
 # Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code
@@ -344,4 +295,4 @@ check-cairo:
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-anim check-icon check-dirty check-deps
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps

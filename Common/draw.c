@@ -494,29 +494,6 @@ void gdraw_clip_pop(Window w)
         cairo_restore(c->cr);
 }
 
-void gdraw_clip_dirty(Window w, const GalaxyDirty *dirty)
-{
-    if (!dirty || dirty->full || dirty->count < 1)
-        return;                              /* full: paint unclipped */
-    Canvas *c = canvas_get(w);
-    if (!c)
-        return;
-    cairo_save(c->cr);
-    bool any = false;
-    for (int i = 0; i < dirty->count; i++) {
-        const GalaxyRect *r = &dirty->rects[i];
-        if (r->width < 1 || r->height < 1)
-            continue;
-        cairo_rectangle(c->cr, r->x, r->y, r->width, r->height);
-        any = true;
-    }
-    if (any)
-        cairo_clip(c->cr);                   /* union of the dirty rects */
-    else
-        cairo_new_sub_path(c->cr);           /* empty clip: draw nothing */
-    c->last_used = ++s_canvas_clock;
-}
-
 /* ------------------------------------------------------------------ */
 /* Primitives                                                           */
 /* ------------------------------------------------------------------ */

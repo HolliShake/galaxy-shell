@@ -91,20 +91,7 @@ static int measure(char *pct, size_t n)
 {
     unsigned long now = now_ms();
     if (!bat.taken_ms || now - bat.taken_ms >= 1000) {
-        /* the UPower D-Bus feed first (it pushes changes itself);
-         * sysfs is the fallback for systems without it */
-        int capacity = -1;
-        bool charging = false, full = false;
-        long secs = -1;
-        if (upower_battery(&capacity, &charging, &full, &secs)) {
-            bat.capacity = capacity;
-            bat.charging = charging;
-            bat.full = full;
-            bat.seconds_left = secs;
-            bat.name[0] = '\0';
-        } else {
-            scan_battery();
-        }
+        scan_battery();
         bat.taken_ms = now;
     }
     if (bat.capacity < 0)

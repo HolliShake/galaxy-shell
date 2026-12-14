@@ -110,135 +110,22 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
         notifications_set_dnd(on);
         return reply_ok(m);
     }
-    if (strcmp(member, "Suspend") == 0) {
-        if (!has_no_arguments(m))
-            return reply_invalid_args(m, "Suspend takes no arguments");
-        logind_suspend(nullptr, nullptr);
-        return reply_ok(m);
-    }
-    if (strcmp(member, "PowerOff") == 0) {
-        if (!has_no_arguments(m))
-            return reply_invalid_args(m, "PowerOff takes no arguments");
-        logind_poweroff(nullptr, nullptr);
-        return reply_ok(m);
-    }
-    if (strcmp(member, "Reboot") == 0) {
-        if (!has_no_arguments(m))
-            return reply_invalid_args(m, "Reboot takes no arguments");
-        logind_reboot(nullptr, nullptr);
-        return reply_ok(m);
-    }
-    if (strcmp(member, "Logout") == 0) {
-        if (!has_no_arguments(m))
-            return reply_invalid_args(m, "Logout takes no arguments");
-        logind_logout(nullptr, nullptr);
-        return reply_ok(m);
-    }
-    if (strcmp(member, "Lock") == 0) {
-        if (!has_no_arguments(m))
-            return reply_invalid_args(m, "Lock takes no arguments");
-        lock_screen_show();
-        return reply_ok(m);
-    }
     if (strcmp(member, "GetState") == 0) {
         if (!has_no_arguments(m))
             return reply_invalid_args(m, "GetState takes no arguments");
-        char state[320];
-        int battery = -1;
-        bool charging = false;
-        if (!upower_battery(&battery, &charging, nullptr, nullptr))
-            battery = -1;
+        char state[256];
         snprintf(state, sizeof state,
-                 "workspace %d of %d, windows %d, dnd %s, "
-                 "locked %s, battery %s%d%%",
+                 "workspace %d of %d, windows %d, dnd %s",
                  ws_current + 1, ws_count, backend->window_count(),
-                 notifications_dnd() ? "on" : "off",
-                 lock_screen_active() ? "yes" : "no",
-                 battery < 0 ? "" : (charging ? "charging " : ""),
-                 battery < 0 ? 0 : battery);
-        if (battery < 0)
-            snprintf(state + strlen(state), sizeof state - strlen(state),
-                     "absent");
+                 notifications_dnd() ? "on" : "off");
         DBusMessage *r = dbus_message_new_method_return(m);
-        if (r) {
-            /* append_args takes a POINTER TO a char pointer — passing
-             * &state (the array) used to read the string's first bytes
-             * as the pointer and crash the shell on the first call */
-            const char *p = state;
-            dbus_message_append_args(r, DBUS_TYPE_STRING, &p,
+        if (r)
+            dbus_message_append_args(r, DBUS_TYPE_STRING, &state,
                                     DBUS_TYPE_INVALID);
-        }
         return r;
     }
     return dbus_message_new_error(m, DBUS_ERROR_UNKNOWN_METHOD,
                                   "Unknown org.galaxyshell.Control method");
-}
-
-/* ------------------------------------------------------------------ */
-/* Event signals (section 9): external bars and scripts subscribe     */
-/* ------------------------------------------------------------------ */
-
-void ipc_emit_workspace(int index)
-{
-    /* WorkspaceChanged(as) — the new workspace's number, 1-based */
-    char one[8];
-    snprintf(one, sizeof one, "%d", index + 1);
-    DBusMessage *sig = dbus_message_new_signal(
-        "/org/galaxyshell/Control", "org.galaxyshell.Control",
-        "WorkspaceChanged");
-    if (!sig)
-        return;
-    const char *s = one;
-    dbus_message_append_args(sig, DBUS_TYPE_STRING, &s, DBUS_TYPE_INVALID);
-    dbus_connection_send(bus, sig, nullptr);
-    dbus_message_unref(sig);
-}
-
-void ipc_emit_focus(const char *title, const char *app_id)
-{
-    if (!bus)
-        return;
-    DBusMessage *sig = dbus_message_new_signal(
-        "/org/galaxyshell/Control", "org.galaxyshell.Control",
-        "FocusChanged");
-    if (!sig)
-        return;
-    const char *t = title ? title : "";
-    const char *a = app_id ? app_id : "";
-    dbus_message_append_args(sig, DBUS_TYPE_STRING, &t,
-                             DBUS_TYPE_STRING, &a, DBUS_TYPE_INVALID);
-    dbus_connection_send(bus, sig, nullptr);
-    dbus_message_unref(sig);
-}
-
-void ipc_emit_clients(int count)
-{
-    if (!bus)
-        return;
-    DBusMessage *sig = dbus_message_new_signal(
-        "/org/galaxyshell/Control", "org.galaxyshell.Control",
-        "ClientListChanged");
-    if (!sig)
-        return;
-    dbus_int32_t n = count;
-    dbus_message_append_args(sig, DBUS_TYPE_INT32, &n, DBUS_TYPE_INVALID);
-    dbus_connection_send(bus, sig, nullptr);
-    dbus_message_unref(sig);
-}
-
-void ipc_emit_lock(bool locked)
-{
-    if (!bus)
-        return;
-    DBusMessage *sig = dbus_message_new_signal(
-        "/org/galaxyshell/Control", "org.galaxyshell.Control",
-        "LockChanged");
-    if (!sig)
-        return;
-    dbus_bool_t b = locked;
-    dbus_message_append_args(sig, DBUS_TYPE_BOOLEAN, &b, DBUS_TYPE_INVALID);
-    dbus_connection_send(bus, sig, nullptr);
-    dbus_message_unref(sig);
 }
 
 static DBusHandlerResult vtable(DBusConnection *c, DBusMessage *m, void *u)

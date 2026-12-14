@@ -7,9 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-void config_load(void);
-const char *cfg_str(const char *key, const char *def);
-
 static uint16_t read_u16(const unsigned char *data, bool little_endian)
 {
     return little_endian
@@ -87,9 +84,6 @@ static bool setting_is(const unsigned char *data, size_t length,
 
 int main(void)
 {
-    config_load();
-    const char *icon_theme = cfg_str("icons.theme",
-                                     DEFAULT_CONFIG_ICONS_THEME);
     Display *display = XOpenDisplay(NULL);
     if (!display) {
         fprintf(stderr, "xsettings-test: cannot open display\n");
@@ -121,7 +115,7 @@ int main(void)
                  setting_is(data, count, "Net/ThemeName",
                             DEFAULT_CONFIG_GTK_THEME) &&
                  setting_is(data, count, "Net/IconThemeName",
-                            icon_theme) &&
+                            DEFAULT_CONFIG_ICONS_THEME) &&
                  setting_is(data, count, "Gtk/CursorThemeName",
                             DEFAULT_CONFIG_CURSOR_THEME);
     if (data)
