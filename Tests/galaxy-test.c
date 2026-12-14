@@ -19,9 +19,9 @@
  *   galaxy-test --minimize      send Super+I (minimize focused window)
  *   galaxy-test --click-panel X Y    click the panel at (X, Y)
  *   galaxy-test --click-taskbar X Y  click the taskbar at (X, Y)
- *   galaxy-test --click-at X Y       click whichever small shell window
- *                                    contains the screen point (e.g. a
- *                                    tray icon), smallest window wins
+ *   galaxy-test --click-at X Y [BUTTON] click whichever small shell window
+ *                                      contains the screen point (e.g. a
+ *                                      tray icon); defaults to button 1
  *   galaxy-test --resize-active DX DY drag the active frame's lower-right edge
  *   galaxy-test --active-client-offset print client x/y inside its frame
  *   galaxy-test --state         print _NET client list / desktop state
@@ -613,6 +613,12 @@ int main(int argc, char **argv)
      */
     if (argc >= 4 && strcmp(argv[1], "--click-at") == 0) {
         int px = atoi(argv[2]), py = atoi(argv[3]);
+        int button = argc >= 5 ? atoi(argv[4]) : Button1;
+        if (button != Button1 && button != Button3) {
+            fprintf(stderr, "galaxy-test: --click-at supports button 1 or 3\n");
+            XCloseDisplay(d);
+            return 2;
+        }
         Window rret, pret, *children;
         unsigned n;
         Window target = None;
@@ -655,7 +661,7 @@ int main(int argc, char **argv)
         ev.x_root = px;
         ev.y_root = py;
         ev.same_screen = True;
-        ev.button = Button1;
+        ev.button = (unsigned)button;
         ev.state = 0;
         XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
         XFlush(d);

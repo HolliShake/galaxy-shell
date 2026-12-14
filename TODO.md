@@ -70,12 +70,12 @@ Modern apps (Electron, Qt6, many GNOME apps) no longer use XEmbed, so they never
 - [x] Track `RegisterStatusNotifierItem` and item removal (name owner changes)
 - [x] Read item properties: `Id`, `Title`, `Status`, `IconName`, `IconPixmap`, `OverlayIconName`, `AttentionIconName`, `ToolTip`
 - [x] Subscribe to `NewIcon`, `NewStatus`, `NewToolTip` signals and repaint
-- [x] Left click -> `Activate`, middle click -> `SecondaryActivate`, scroll -> `Scroll`
-- [x] Right click -> `ContextMenu`, and render the `com.canonical.dbusmenu` menu natively (`Applets/sni_menu.c`: pages, sub-pages, separators, toggle rows).  Items built on libdbusmenu (pasystray, nm-applet) have no `Activate` / `ContextMenu` method; they get the native menu on left and right click instead of a call to a method they do not have
+- [x] Left click -> `Activate` (fall back to the item's DBusMenu only when `Activate` is unimplemented), middle click -> `SecondaryActivate`, scroll -> `Scroll`
+- [x] Right click -> the published `com.canonical.dbusmenu` (native GTK helper or shell-drawn fallback), otherwise `ContextMenu`; tested both the menu-only AppIndicator fallback and an item that has both `Activate` and a menu
 - [x] Merge SNI icons with the existing XEmbed tray in `Applets/tray.c` (one layout, one overflow rule)
 - [x] (PRIORITY) Fix `pasystray` and `nm-applet` GTK theme/icon-theme handling (currently only the fallback icon or a diamond appears).  Fixed the whole resolution chain these clients hit: the bundled theme's SVG icons are now found in the exact-size pass, GThemedIcon name variants (`-panel`/`-symbolic`/`-fallback`) are probed for SNI `IconName`, gdk-pixbuf is dlopened under both soname spellings (with a one-line diagnostic when absent), and the SNI `IconPixmap` cap was raised so appindicator pixmaps decode; the supervised applets additionally inherit `GTK_THEME` as a fallback channel.  Verified through `Tests/icon-test.c` (the variant lookup) — a live nm-applet/pasystray was not available in the test sandbox
 - [x] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
-- [x] Smoke test: spawn a test SNI client and assert the icon paints; with a menu-bearing item assert that one click paints the native menu and that a double click sends no session command
+- [x] Smoke test: spawn SNI clients and assert the icon paints, left-click activation is preserved, right-click opens a published menu, menu-only items fall back when `Activate` is unimplemented, and a double click activates no menu row or session command
 - [x] Keep the tray applets alive and in the panel: `nm-applet` and `pasystray` are started under a supervisor, restarted after a growing delay (1 s, doubling to 30 s) when they die or fail to start, left alone when they exit cleanly after a stable run, and started with a clean descriptor table so they do not keep the shell's X and D-Bus sockets open
 
 ## 2. Backend and canvas abstraction (P0)

@@ -21,10 +21,10 @@
  *   - icons: a themed IconName (the item's private IconThemePath is
  *     searched first) as a Cairo surface, else the IconPixmap that
  *     travels on the wire
- *   - left and right click open the item's DBusMenu when it publishes one
- *     (Applets/sni_menu.c) — such items have no Activate or ContextMenu
- *     method; otherwise Activate / ContextMenu, middle →
- *     SecondaryActivate, wheel → Scroll
+ *   - left click calls Activate first, falling back to the item's DBusMenu
+ *     only when Activate is unimplemented; right click opens a published
+ *     DBusMenu or calls ContextMenu when there is no menu
+ *   - middle click → SecondaryActivate, wheel → Scroll
  *   - hover shows the item's ToolTip in the OSD
  *
  * No call ever blocks and no call installs a libdbus callback.  Every
@@ -90,6 +90,14 @@ typedef struct {
     int slot;
     unsigned gen;
 } SniTicket;
+
+typedef struct {
+    int slot;
+    unsigned gen;
+    int px, py;
+    int fallback_x;
+    Time time;
+} SniClickTicket;
 
 static DBusConnection *bus;
 static int bus_fd = -1;
@@ -1399,11 +1407,70 @@ int sni_paint(Window w, int x, int y)
     return x;
 }
 
+static void sni_open_menu(int slot, int px, int py, int fallback_x,
+                          unsigned button, Time time)
+{
+    if (sni_gtk_menu_spawn(slot, px, py, fallback_x, button, time))
+        return;
+    sni_menu_open(slot, fallback_x, SNI_ICON_SIZE);
+}
+
+static void sni_activate_done(DBusMessage *reply, void *user)
+{
+    SniClickTicket *ticket = user;
+    int slot = ticket->slot;
+    if (slot >= 0 && slot < SNI_MAX_ITEMS) {
+        SniItem *item = &items[slot];
+        const char *error = reply ? dbus_message_get_error_name(reply) : nullptr;
+        if (item->alive && item->gen == ticket->gen && item->menu[0] &&
+                error && strcmp(error, DBUS_ERROR_UNKNOWN_METHOD) == 0) {
+            if (getenv("GALAXY_SNI_DEBUG"))
+                fprintf(stderr, GALAXY_NAME ": SNI Activate is unimplemented; "
+                        "opening menu for %s\n", item->service);
+            sni_open_menu(slot, ticket->px, ticket->py,
+                          ticket->fallback_x, Button1, ticket->time);
+        }
+    }
+    free(ticket);
+}
+
+static void sni_activate(SniItem *item, int slot, int px, int py,
+                         int slot_x, int xembed_end, Time time)
+{
+    DBusMessage *call = dbus_message_new_method_call(
+        item->service, item->path, SNI_INTERFACE, "Activate");
+    if (!call)
+        return;
+    int32_t x = px - slot_x;
+    int32_t y = py - (panel_height() - SNI_ICON_SIZE) / 2;
+    if (!dbus_message_append_args(call, DBUS_TYPE_INT32, &x,
+                                  DBUS_TYPE_INT32, &y, DBUS_TYPE_INVALID)) {
+        dbus_message_unref(call);
+        return;
+    }
+
+    SniClickTicket *ticket = nullptr;
+    if (item->menu[0]) {
+        ticket = xmalloc(sizeof *ticket);
+        *ticket = (SniClickTicket){
+            .slot = slot,
+            .gen = item->gen,
+            .px = px,
+            .py = py,
+            .fallback_x = tray_sni_zone_x() + (slot_x - xembed_end),
+            .time = time,
+        };
+    }
+    if (!sni_request(call, SNI_CALL_TIMEOUT, ticket ? sni_activate_done : nullptr,
+                     ticket))
+        free(ticket);
+    dbus_message_unref(call);
+}
+
 /*
- * sni_button() — a press on the tray host window landed in the SNI
- * zone (px >= xembed_end): route it as the SNI protocol defines.
- * Everything is sent without waiting; the item's answer, an error
- * included, lands as an ordinary reply and is dropped.
+ * sni_button() — route a press on the tray host's SNI zone according to
+ * the StatusNotifierItem click contract. Menu-only AppIndicators fall
+ * back to their DBusMenu when Activate answers UnknownMethod.
  */
 void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
 {
@@ -1431,32 +1498,25 @@ void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
     if (button != Button1 && button != Button3)
         return;
 
-    /* Items that publish a menu have no Activate / ContextMenu method
-     * to call (asking is answered with an error): they get the menu,
-     * on left and right click alike.  When the native-GTK popover
-     * helper is available it gets the menu instead — a pasystray /
-     * nm-applet menu only looks right in the GTK theme GTK itself
-     * draws; otherwise the shell's own DBusMenu window opens. */
     if (getenv("GALAXY_SNI_DEBUG"))
         fprintf(stderr, GALAXY_NAME ": SNI click px=%d py=%d slot=%ld "
-                "menu='%s' service='%s'\n", px, py,
+                "button=%u menu='%s' service='%s'\n", px, py, button,
                 item - items, item->menu, item->service);
-    if (item->menu[0]) {
-        /* the drawn-menu anchor for the fallback path: if the native
-         * GTK helper cannot produce its popover (not built, GTK
-         * runtime missing, crash before mapping), sni_gtk_menu_spawn
-         * re-draws this very menu at the same place through it */
+
+    int slot = (int)(item - items);
+    if (button == Button1) {
+        sni_activate(item, slot, px, py, slot_x, xembed_end, time);
+        return;
+    }
+    if (item->menu[0] && button == Button3) {
         int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
-        if (sni_gtk_menu_spawn((int)(item - items), px, py, fallback_x,
-                               button, time))
-            return;
-        sni_menu_open((int)(item - items), fallback_x, SNI_ICON_SIZE);
+        sni_open_menu(slot, px, py, fallback_x, button, time);
         return;
     }
 
     DBusMessage *call = dbus_message_new_method_call(
         item->service, item->path, SNI_INTERFACE,
-        button == Button1 ? "Activate" : "ContextMenu");
+        "ContextMenu");
     if (call) {
         int32_t x = px - slot_x;         /* item-relative, as the spec wants */
         int32_t y = py - (panel_height() - SNI_ICON_SIZE) / 2;

@@ -2,13 +2,11 @@
  * sni-menu-test.c — a StatusNotifierItem that publishes a DBusMenu
  * (Tests/), for the tray part of the smoke test.
  *
- * Tray applications built on libappindicator (pasystray, nm-applet)
- * publish a com.canonical.dbusmenu object instead of an Activate method.
- * This client does the same: one item with a solid blue IconPixmap, a
- * Menu property pointing at /MenuBar, and a three-row menu.  It answers
- * the DBusMenu calls a host makes (AboutToShow, GetLayout, Event) and
- * prints one line for each, so the test can tell which path the shell
- * took:
+ * This client publishes both a Menu property and optionally an Activate
+ * method, like items that have a left-click action as well as a context
+ * menu. It answers the DBusMenu calls a host makes (AboutToShow,
+ * GetLayout, Event) and prints one line for each, so the test can tell
+ * which path the shell took:
  *
  *   REGISTERED              the watcher took the registration
  *   LAYOUT                  a GetLayout was answered (the host is about
@@ -16,12 +14,10 @@
  *   ABOUT                   an AboutToShow arrived
  *   OPENED / CLOSED <id>    the host put a page on screen / took it off
  *   CLICKED <id>            the host activated a row
- *   ACTIVATE                the host called Activate or ContextMenu,
- *                           which this item does not have (a menu-bearing
- *                           app answers that with an error) — printed
- *                           for the test to fail on
+ *   ACTIVATED               Activate was implemented and called
+ *   UNKNOWN_METHOD <member>  the item does not implement that method
  *
- * usage: sni-menu-test [seconds]      (default 10)
+ * usage: sni-menu-test [seconds] [--activate]   (default 10 seconds)
  * Exit code 0 on a clean run.
  */
 #include <stdio.h>
@@ -191,7 +187,14 @@ static DBusMessage *properties_reply(DBusMessage *call)
 
 int main(int argc, char **argv)
 {
-    int seconds = argc > 1 ? atoi(argv[1]) : 10;
+    int seconds = 10;
+    bool activate_supported = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--activate") == 0)
+            activate_supported = true;
+        else
+            seconds = atoi(argv[i]);
+    }
     if (seconds < 1)
         seconds = 10;
 
@@ -271,12 +274,17 @@ int main(int argc, char **argv)
                                                           "Use GetAll");
                     else if (interface && member &&
                              strcmp(interface, "org.kde.StatusNotifierItem") == 0) {
-                        /* what a menu-bearing app has no method for */
-                        printf("ACTIVATE %s\n", member);
+                        if (activate_supported &&
+                                strcmp(member, "Activate") == 0) {
+                            printf("ACTIVATED\n");
+                            response = dbus_message_new_method_return(message);
+                        } else {
+                            printf("UNKNOWN_METHOD %s\n", member);
+                            response = dbus_message_new_error(
+                                message, DBUS_ERROR_UNKNOWN_METHOD,
+                                "Method is not implemented");
+                        }
                         fflush(stdout);
-                        response = dbus_message_new_error(message,
-                                                          DBUS_ERROR_UNKNOWN_METHOD,
-                                                          "This item has a menu");
                     }
                 } else if (path && strcmp(path, MENU_PATH) == 0 && interface &&
                            strcmp(interface, MENU_INTERFACE) == 0 && member) {

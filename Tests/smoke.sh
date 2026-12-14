@@ -484,20 +484,19 @@ PY
     rm -f "$ART/.sni-bar.ppm"
 fi
 
-# --- tray item that publishes a DBusMenu (pasystray, nm-applet) --------
-# Such items have no Activate method, so clicking them used to end in a
-# D-Bus error.  The popover is now delegated to the native-GTK helper
+# --- SNI item with both Activate and a DBusMenu ------------------------
+# Left-click must preserve the application's Activate action. Right-click
+# opens its DBusMenu through the native-GTK helper
 # (Tools/galaxy-sni-menu, built whenever gtk+-3.0 is available, resolved
 # next to the shell's own executable): the menu renders as a real
 # GtkMenu under the session's GTK theme — what those applets would show
 # themselves.  Without the helper the shell falls back to drawing the
-# DBusMenu itself.  Asserted either way: the shell never calls Activate,
-# one click paints a menu below the item (helper or fallback), and a
-# double click on the item activates no row and issues no session
-# command (the fake systemctl must stay untouched).
+# DBusMenu itself. A separate session test covers menu-only items whose
+# unimplemented Activate falls back to this menu.
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     : >"$FAKE_SYSTEMCTL_STATE"
-    "$HERE/../Tools/sni-menu-test" 14 >"$ART/sni-menu-test.log" 2>&1 &
+    "$HERE/../Tools/sni-menu-test" 14 --activate \
+        >"$ART/sni-menu-test.log" 2>&1 &
     SNI_MENU_PID=$!
     sleep 1.5                                # register + property round trip
     DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.menu-before.ppm"
@@ -521,6 +520,15 @@ PY
         echo "SNI menu icon:    OK (blue tray icon painted at x=$MENU_X)"
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
+        sleep 0.3
+        if grep -q '^ACTIVATED$' "$ART/sni-menu-test.log" &&
+                ! grep -q '^LAYOUT$' "$ART/sni-menu-test.log"; then
+            echo "SNI left click:   OK (Activate kept its normal behavior)"
+        else
+            fail "SNI left click:   FAILED (Activate was swallowed or a menu opened)"
+        fi
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+            "$MENU_X" 18 3
         sleep 1.0                             # helper start + GetLayout + popup
         if [ -x "$HERE/../Tools/galaxy-sni-menu" ] && \
                 pgrep -f galaxy-sni-menu >/dev/null 2>&1; then
@@ -528,30 +536,16 @@ PY
         elif [ -x "$HERE/../Tools/galaxy-sni-menu" ]; then
             fail "tray menu GTK:   FAILED (helper built but never spawned)"
         fi
-        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/15-tray-menu.ppm"
-        if python3 - "$ART/.menu-before.ppm" "$ART/15-tray-menu.ppm" \
-                "$MENU_X" <<'PY'
-import sys
-from PIL import Image, ImageChops
-x = int(sys.argv[3])
-box = (max(0, x - 170), 36, min(1280, x + 170), 150)   # just under the item
-before = Image.open(sys.argv[1]).convert("RGB").crop(box)
-after = Image.open(sys.argv[2]).convert("RGB").crop(box)
-changed = sum(ImageChops.difference(before, after).convert("L").point(
-    lambda value: 255 if value > 25 else 0).histogram()[1:])
-raise SystemExit(0 if changed > 1500 else 1)
-PY
-        then
-            echo "tray menu:       OK (DBusMenu painted below the item)"
+        if grep -q '^EVENT opened 0$' "$ART/sni-menu-test.log"; then
+            echo "tray menu:       OK (menu opened and reported its root page)"
         else
-            fail "tray menu:       FAILED (no menu appeared below the item)"
+            fail "tray menu:       FAILED (the menu did not report opening)"
         fi
-        if grep -q '^ACTIVATE' "$ART/sni-menu-test.log"; then
-            fail "tray menu route: FAILED (the shell called Activate on a menu-bearing item)"
-        elif grep -q '^LAYOUT' "$ART/sni-menu-test.log"; then
-            echo "tray menu route: OK (GetLayout asked, Activate never called)"
+        if grep -q '^LAYOUT$' "$ART/sni-menu-test.log" &&
+                grep -q '^ACTIVATED$' "$ART/sni-menu-test.log"; then
+            echo "tray menu route: OK (left Activate and right-click menu both routed)"
         else
-            fail "tray menu route: FAILED (the shell fetched no layout)"
+            fail "tray menu route: FAILED (Activate or GetLayout was not received)"
         fi
         # dismiss, then the double click: no row may fire, nothing may
         # reach the session manager, and the shell must still stand.
@@ -573,7 +567,7 @@ PY
         sleep 0.3
         if ! kill -0 "$GALAXY_PID" 2>/dev/null; then
             fail "tray double click: FAILED (the shell died)"
-        elif grep -q '^EVENT clicked\|^ACTIVATE' "$ART/sni-menu-test.log" ||
+        elif grep -q '^EVENT clicked' "$ART/sni-menu-test.log" ||
                 [ -s "$FAKE_SYSTEMCTL_STATE" ]; then
             fail "tray double click: FAILED (a row was activated or a session command ran)"
         else
@@ -586,6 +580,25 @@ PY
     wait "$SNI_MENU_PID" 2>/dev/null
     rm -f "$ART/.menu-before.ppm"
     sleep 0.5                                 # the item's slot closes
+
+    : >"$ART/sni-menu-fallback-test.log"
+    "$HERE/../Tools/sni-menu-test" 8 \
+        >"$ART/sni-menu-fallback-test.log" 2>&1 &
+    SNI_MENU_PID=$!
+    sleep 1.5                                # register + property round trip
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        "$MENU_X" 18
+    sleep 1.0                                # UnknownMethod fallback + popup
+    if grep -q '^UNKNOWN_METHOD Activate$' "$ART/sni-menu-fallback-test.log" &&
+            grep -q '^EVENT opened 0$' "$ART/sni-menu-fallback-test.log"; then
+        echo "menu-only fallback: OK (unimplemented Activate opened the DBusMenu)"
+    else
+        fail "menu-only fallback: FAILED (left-click did not open the DBusMenu)"
+    fi
+    pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+    kill "$SNI_MENU_PID" 2>/dev/null
+    wait "$SNI_MENU_PID" 2>/dev/null
+    sleep 0.5
 fi
 
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
