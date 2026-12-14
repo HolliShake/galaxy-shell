@@ -47,6 +47,7 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 - [x] Bridge the fixed Gruvbox-dark palette into `GalaxyColor`/Cairo
 - [x] Share rounded rectangle and chip drawing through the canvas helpers
 - [ ] (PRIORITY) Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect
+- [ ] (PRIORITY) Enhance frosted blur effects (currently not visible)
 - [x] Port `Icons/internal/*.icon.c` to reusable Cairo path renderers
 - [ ] (PRIORITY) Icons from the theme (PNG/XPM/SVG): convert to `cairo_surface_t` (`cairo_image_surface_create_for_data`) and paint with `cairo_set_source_surface`
 - [x] Repaint panel glides/popover slides through the cached Cairo canvas
@@ -152,6 +153,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Track per-window XDamage to trigger compositor frames and refresh changed GLX textures
 - [x] Skip compositor frames when the scene is idle
 - [ ] Limit GLX scene rendering to damaged regions (the XRender path already clips to dirty rectangles)
+- [ ] (PRIORITY) Make the selection box transparent when selecting multiple files with the mouse
 - [ ] Vsync/Present extension support for tear-free output
 - [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
 - [x] Window snapping (half/quarter screen) and edge tiling
@@ -188,6 +190,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
 - [ ] Settings GUI: scrolling for very small screens
 - [ ] (PRIORITY) Fix labels in `galaxy-settings` that are covered by buttons
+- [ ] (PRIORITY) Make the `<hr/>` horizontal rule divider in `galaxy-settings` solid instead of transparent
 - [ ] Input method support (XIM or IBus/Fcitx) in launcher and settings text fields
 - [ ] Clipboard history manager (selection ownership handling)
 
