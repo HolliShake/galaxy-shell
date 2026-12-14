@@ -93,11 +93,12 @@ your display manager's X11 session list. Use `PREFIX` and `DESTDIR` to customize
 the install layout. `make` also builds utilities including `galaxyctl` and
 `galaxy-screenshot`.
 
-`make install` also installs the bundled Gruvbox cursor themes and the
-**Gruvbox-Orange-Dark** GTK theme. The `galaxy-session` entry selects that
-GTK theme, requests the **Gruvbox-Dark** icon theme (if installed
-separately), and selects the **Gruvbox-Charcoal** cursor for the current
-user, using the active
+`make install` also installs the bundled Gruvbox cursor themes, the
+**MacTahoe-gruvbox** icon theme and the **Gruvbox-Orange-Dark** GTK theme.
+The `galaxy-session` entry selects that GTK theme and the
+**MacTahoe-gruvbox** icon theme. At login it copies the **Gruvbox-Charcoal**
+cursor theme into the current user's data directory if needed, then selects it
+using the active
 `xfconf-query` or `gsettings` service when available and GTK settings files
 as a fallback. It also sets the X11 and Galaxy desktop-session environment
 and fills missing account, PATH, and XDG directory defaults before importing

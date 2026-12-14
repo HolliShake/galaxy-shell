@@ -19,6 +19,7 @@ config_default() {
 gtk_theme=$(config_default DEFAULT_CONFIG_GTK_THEME)
 icon_theme=$(config_default DEFAULT_CONFIG_ICONS_THEME)
 cursor_theme=$(config_default DEFAULT_CONFIG_CURSOR_THEME)
+test "$icon_theme" = MacTahoe-gruvbox
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -68,6 +69,7 @@ env -i \
     PATH="$test_path" \
     DISPLAY=":95" \
     XDG_CONFIG_HOME="$TMP/config" \
+    XDG_DATA_HOME="$TMP/data" \
     XDG_CURRENT_DESKTOP="XFCE" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$TMP/mock-bus" \
     GALAXY_TEST_XFCONF_ARGS="$TMP/xfconf-args" \
@@ -82,9 +84,9 @@ grep -qx -- '--systemd --all' "$TMP/activation-args"
 printf '%s\n' \
     1 \
     "$gtk_theme" \
-    "/usr/local/share/themes:/usr/share/themes:/usr/local/share/themes:/usr/share/themes:$expected_home/.local/share/themes" \
+    "/usr/local/share/themes:/usr/share/themes:/usr/local/share/themes:/usr/share/themes:$TMP/data/themes" \
     "$cursor_theme" \
-    "$expected_home/.local/share/icons:/usr/local/share/icons:/usr/share/icons" \
+    "$TMP/data/icons:/usr/local/share/icons:/usr/share/icons" \
     Galaxy:GNOME \
     galaxyshell \
     galaxyshell \
@@ -96,7 +98,7 @@ printf '%s\n' \
     "$expected_shell" \
     "$test_path" \
     "$TMP/config" \
-    "$expected_home/.local/share" \
+    "$TMP/data" \
     "$expected_home/.cache" >"$TMP/expected-activation-env"
 diff -u "$TMP/expected-activation-env" "$TMP/activation-env"
 cp "$TMP/shell-env" "$TMP/actual-shell-env"
@@ -121,6 +123,11 @@ for gtk_version in gtk-3.0 gtk-4.0; do
     grep -qx 'gtk-application-prefer-dark-theme=true' "$settings"
     test "$(stat -c '%a' "$settings")" = 644
 done
+
+test -f "$TMP/data/icons/$cursor_theme/index.theme"
+cmp "$ROOT/Icons/gruvbox-cursors/$cursor_theme/index.theme" \
+    "$TMP/data/icons/$cursor_theme/index.theme"
+test "$(stat -c '%a' "$TMP/data/icons/$cursor_theme")" = 755
 
 override_source="$ROOT/Themes/gruvbox-theme-lite/gtk-4.0/adwaita-gtk4-override.css"
 override_dest="$TMP/config/gtk-4.0/gtk.css"

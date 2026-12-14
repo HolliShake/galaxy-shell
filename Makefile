@@ -282,6 +282,16 @@ install: all
 	find $(DESTDIR)$(DATADIR)/icons/Gruvbox-Charcoal \
 		$(DESTDIR)$(DATADIR)/icons/Gruvbox-Cream -type f \
 		-exec chmod 644 {} +
+	Icons/gruvbox-macos-tahoe-icons/gruvbox.sh install \
+		-d "$(DESTDIR)$(DATADIR)/icons"
+	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type d \
+		-exec chmod 755 {} +
+	find $(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
+		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type f \
+		-exec chmod 644 {} +
 	install -d $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark
 	cp -R Themes/gruvbox-theme-lite/gtk-2.0 \
 		Themes/gruvbox-theme-lite/gtk-3.0 \

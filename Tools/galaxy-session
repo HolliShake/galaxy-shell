@@ -103,6 +103,64 @@ if [[ -n "${GTK_THEME_PATH:-}" ]]; then
 fi
 export GTK_THEME_PATH="$gtk_theme_path"
 export XCURSOR_THEME="$cursor_theme"
+
+install_user_cursor_theme() {
+    local destination="$XDG_DATA_HOME/icons/$cursor_theme"
+    local source="" candidate data_dir tmp
+    if [[ -e "$destination" ]]; then
+        if [[ -f "$destination/index.theme" ]]; then
+            return 0
+        fi
+        warn "cursor theme destination exists but is incomplete: $destination"
+        return 1
+    fi
+    for candidate in \
+            "$script_dir/../share/icons/$cursor_theme" \
+            "$script_dir/../Icons/gruvbox-cursors/$cursor_theme"; do
+        if [[ -f "$candidate/index.theme" ]]; then
+            source="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$source" ]]; then
+        for data_dir in "${xdg_data_dirs[@]}" /usr/local/share /usr/share; do
+            candidate="$data_dir/icons/$cursor_theme"
+            if [[ -f "$candidate/index.theme" ]]; then
+                source="$candidate"
+                break
+            fi
+        done
+    fi
+    if [[ -z "$source" ]]; then
+        warn "cannot find the bundled cursor theme: $cursor_theme"
+        return 1
+    fi
+    if ! mkdir -p "$XDG_DATA_HOME/icons"; then
+        warn "cannot copy cursor theme to $destination"
+        return 1
+    fi
+    tmp=$(mktemp -d "$XDG_DATA_HOME/icons/.${cursor_theme}.XXXXXX") || {
+        warn "cannot create a temporary cursor theme directory"
+        return 1
+    }
+    if ! cp -R -- "$source"/. "$tmp"/ ||
+            ! find "$tmp" -type d -exec chmod 755 {} + ||
+            ! find "$tmp" -type f -exec chmod 644 {} +; then
+        rm -rf -- "$tmp"
+        warn "cannot copy cursor theme to $destination"
+        return 1
+    fi
+    if ! mv -T -- "$tmp" "$destination"; then
+        rm -rf -- "$tmp"
+        warn "cannot install cursor theme at $destination"
+        return 1
+    fi
+}
+
+if ! install_user_cursor_theme; then
+    warn "Xcursor may not use the bundled cursor theme"
+fi
+
 xcursor_path="${XCURSOR_PATH:-}"
 append_xcursor_path() {
     local path="$1"
