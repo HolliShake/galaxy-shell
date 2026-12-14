@@ -15,11 +15,13 @@
  * Built only when pkg-config finds gtk+-3.0 (the shell never links
  * GTK); installed as galaxy-sni-menu next to the galaxy binary.
  *
- * usage: galaxy-sni-menu <bus name> <object path> <x> <y>
+ * usage: galaxy-sni-menu <bus name> <object path> <x> <y> <button> <time>
  *
  *   <bus name>    the StatusNotifierItem's bus name (hosts the menu)
  *   <object path> the com.canonical.dbusmenu object path
  *   <x> <y>       root-window position to pop up at (the click)
+ *   <button>      the triggering mouse button (1 or 3)
+ *   <time>        the triggering X server timestamp
  *
  * Protocol (the subset a tray menu needs):
  *   - AboutToShow(0) is asked first; some clients only build their
@@ -357,12 +359,15 @@ static gboolean timeout_quit(gpointer user)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 || !*argv[1] || !*argv[2]) {
-        fprintf(stderr, "usage: %s <bus name> <object path> <x> <y>\n",
+    if (argc != 7 || !*argv[1] || !*argv[2]) {
+        fprintf(stderr, "usage: %s <bus name> <object path> <x> <y> "
+                        "<button> <time>\n",
                 argv[0]);
         return 2;
     }
     PopupPos pos = { atoi(argv[3]), atoi(argv[4]) };
+    guint button = (guint)strtoul(argv[5], NULL, 10);
+    guint32 time = (guint32)strtoul(argv[6], NULL, 10);
 
     gtk_init(&argc, &argv);
 
@@ -456,9 +461,9 @@ int main(int argc, char **argv)
                      G_CALLBACK(on_selection_done), NULL);
     g_timeout_add(60000, timeout_quit, NULL);          /* the safety net */
 
-    send_event(0, "opened", GDK_CURRENT_TIME);
+    send_event(0, "opened", time);
     gtk_menu_popup(GTK_MENU(menu), NULL, NULL, position_menu, &pos,
-                   0, GDK_CURRENT_TIME);
+                   button, time);
     /* readiness: the byte goes out once the menu is actually mapped —
      * an idle callback fires after the popup's first map/expose cycle,
      * which is the first moment the popover is really on screen */

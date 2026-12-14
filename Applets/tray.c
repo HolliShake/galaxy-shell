@@ -1185,7 +1185,7 @@ bool tray_dispatch(XEvent *e)
                 tray_forward_to_plug(&e->xbutton);
             else
                 sni_button(e->xbutton.x, e->xbutton.y, s_xembed_end,
-                           e->xbutton.button);
+                           e->xbutton.button, e->xbutton.time);
         } else
             sni_motion(e->xmotion.x, s_xembed_end);
         return true;

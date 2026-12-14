@@ -22,6 +22,9 @@ MONITOR_PID=$!
 # delegated to when it is installed (see Applets/sni_gtk.c).
 cat >"$ART/fake-gtk-menu" <<'FAKE_GTK_MENU'
 #!/usr/bin/env bash
+if [[ "$GDK_BACKEND" != x11 || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    exit 91
+fi
 printf '%s\n' "$*" >"$GALAXY_TEST_GTK_MENU_ARGS"
 printf 'R' >&3
 exit 0
@@ -34,6 +37,8 @@ DBUS_SYSTEM_BUS_ADDRESS="unix:path=$MOCKSOCK" \
 GALAXY_LOCK_HELPER="$ART/lock-check" \
 GALAXY_SNI_GTK_HELPER="$ART/fake-gtk-menu" \
 GALAXY_TEST_GTK_MENU_ARGS="$ART/.gtk-menu-args" \
+GDK_BACKEND=wayland \
+WAYLAND_DISPLAY=wayland-test \
 XDG_SESSION_ID="c1" \
     "$GALAXY" >"$ART/galaxy-session.log" 2>&1 &
 GALAXY_PID=$!
@@ -164,9 +169,9 @@ if [ -n "${MENU_X:-}" ]; then
     DISPLAY="$DISPLAY" "$TEST" --click-at "$MENU_X" 18
     sleep 0.5
     GTK_ARGS="$(cat "$ART/.gtk-menu-args" 2>/dev/null || true)"
-    if printf '%s' "$GTK_ARGS" | grep -q 'StatusNotifierItem-' && 
-            printf '%s' "$GTK_ARGS" | grep -q '/MenuBar' && 
-            printf '%s' "$GTK_ARGS" | grep -Eq '[0-9]+ [0-9]+$'; then
+    if printf '%s' "$GTK_ARGS" | grep -q 'StatusNotifierItem-' &&
+            printf '%s' "$GTK_ARGS" | grep -q '/MenuBar' &&
+            printf '%s' "$GTK_ARGS" | grep -Eq '[0-9]+ [0-9]+ [13] [0-9]+$'; then
         ok "gtk popover" "helper spawned with the item's bus name and menu path"
     else
         bad "gtk popover" "the helper got: '$GTK_ARGS'"

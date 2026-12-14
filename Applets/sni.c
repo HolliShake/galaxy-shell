@@ -1405,7 +1405,7 @@ int sni_paint(Window w, int x, int y)
  * Everything is sent without waiting; the item's answer, an error
  * included, lands as an ordinary reply and is dropped.
  */
-void sni_button(int px, int py, int xembed_end, unsigned button)
+void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
 {
     int slot_x = 0;
     SniItem *item = sni_at_tray_x(px, xembed_end, &slot_x);
@@ -1447,7 +1447,8 @@ void sni_button(int px, int py, int xembed_end, unsigned button)
          * runtime missing, crash before mapping), sni_gtk_menu_spawn
          * re-draws this very menu at the same place through it */
         int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
-        if (sni_gtk_menu_spawn((int)(item - items), px, py, fallback_x))
+        if (sni_gtk_menu_spawn((int)(item - items), px, py, fallback_x,
+                               button, time))
             return;
         sni_menu_open((int)(item - items), fallback_x, SNI_ICON_SIZE);
         return;

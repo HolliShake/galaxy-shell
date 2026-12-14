@@ -83,6 +83,10 @@ fi
 
 session_desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-${XDG_SESSION_DESKTOP:-}}}"
 export GALAXY_SESSION=1
+# This is an X11 session even when the display manager or user manager
+# inherited a Wayland backend preference from another session.
+export GDK_BACKEND=x11
+unset WAYLAND_DISPLAY
 # Unified desktop: the shell owns every window's decoration (forced
 # internal Material frames, never lifted by any client request).  GTK3
 # takes the same side here: GTK_CSD=0 keeps plain GtkWindows
@@ -186,7 +190,7 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     fi
 elif command -v systemctl >/dev/null 2>&1; then
     if ! systemctl --user import-environment \
-        DISPLAY XAUTHORITY GALAXY_SESSION GTK_CSD GTK_THEME GTK_THEME_PATH \
+        DISPLAY XAUTHORITY GALAXY_SESSION GDK_BACKEND GTK_CSD GTK_THEME GTK_THEME_PATH \
         XCURSOR_THEME XCURSOR_PATH \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
             XDG_SESSION_TYPE; then

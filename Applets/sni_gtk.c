@@ -20,12 +20,13 @@
  * "galaxy-sni-menu"; when nothing is found the shell falls back to its
  * own drawn menu — exactly the behavior before this module.
  *
- * Spawn contract (argv): <bus name> <object path> <x> <y>, where <x,y>
- * are the root-window coordinates of the click.  The helper owns the
- * rest: it pops up there, grabs, sends the AboutToShow/Event calls and
- * exits when the menu is dismissed.  Like every launched app it is
- * detached (setsid) and started with a clean descriptor table, so it
- * never keeps the shell's X and D-Bus sockets open.
+ * Spawn contract (argv): <bus name> <object path> <x> <y> <button>
+ * <time>, where <x,y> are root-window coordinates and button/time
+ * identify the initiating press. The helper owns the rest: it pops up
+ * there, grabs, sends the AboutToShow/Event calls and exits when the
+ * menu is dismissed. Like every launched app it is detached (setsid)
+ * and started with a clean descriptor table, so it never keeps the
+ * shell's X and D-Bus sockets open.
  *
  * FALLBACK (the "popover does not work on the bare metal" fix): the
  * spawn used to be fire-and-forget — a helper that could not start
@@ -296,7 +297,8 @@ static void close_fds(int keep)
  * GTK theme those applets themselves use — while "shell" forces the
  * shell's own DBusMenu canvas for every item.
  */
-bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x)
+bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
+                        unsigned button, Time time)
 {
     if (strcmp(cfg_str("tray.menu", DEFAULT_CONFIG_TRAY_MENU), "native") != 0)
         return false;                  /* [tray] menu = shell: own canvas */
@@ -343,10 +345,12 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x)
     if (pipe(ready) != 0)
         return false;                       /* no readiness: do not risk it */
 
-    char xs[16], ys[16];
+    char xs[16], ys[16], bs[16], ts[32];
     snprintf(xs, sizeof xs, "%d", root_x);
     snprintf(ys, sizeof ys, "%d", root_y);
-    char *const argv[] = { helper, service, path, xs, ys, nullptr };
+    snprintf(bs, sizeof bs, "%u", button);
+    snprintf(ts, sizeof ts, "%lu", (unsigned long)time);
+    char *const argv[] = { helper, service, path, xs, ys, bs, ts, nullptr };
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -373,6 +377,9 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x)
             dup2(ready[1], 3);
             close(ready[1]);
         }
+        if (setenv("GDK_BACKEND", "x11", 1) != 0 ||
+                unsetenv("WAYLAND_DISPLAY") != 0)
+            _exit(127);
         close_fds(3);
         setsid();                           /* detach from the shell */
         execv(helper, argv);                /* the environment stays:

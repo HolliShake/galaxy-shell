@@ -880,7 +880,7 @@ void sni_shutdown(void);
 int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
 /* <px, py> are window-relative press coordinates on the tray host. */
-void sni_button(int px, int py, int xembed_end, unsigned button);
+void sni_button(int px, int py, int xembed_end, unsigned button, Time time);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
 DBusConnection *sni_bus(void);            /* the host's session bus   */
@@ -918,7 +918,7 @@ int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
 /* <px, py> are window-relative press coordinates on the tray host;
  * events on an SNI slot are routed to the item, never to a shell menu. */
-void sni_button(int px, int py, int xembed_end, unsigned button);
+void sni_button(int px, int py, int xembed_end, unsigned button, Time time);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
 DBusConnection *sni_bus(void);            /* the host's session bus   */
@@ -945,6 +945,8 @@ void sni_menu_shutdown(void);
  * GtkMenu drawn by the active GTK theme, which is what GTK tray apps
  * (pasystray, nm-applet) expect their menus to look like.  <px, py> are
  * the press coordinates on the tray host; the helper pops up there.
+ * <button, time> identify the triggering X11 press so GTK does not
+ * dismiss the menu on that click's matching release.
  * <fallback_x> is the drawn-menu anchor to use when the helper fails
  * (the same value sni.c would pass sni_menu_open).  True when the
  * helper was launched (the shell draws nothing itself); false when no
@@ -957,7 +959,8 @@ void sni_menu_shutdown(void);
  * menu is actually mapped; on EOF or a short timeout the shell draws
  * its own menu for the same item instead of leaving a dead click
  * (sni_gtk_watch_fds / sni_gtk_dispatch, called from the main loop). */
-bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x);
+bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
+                        unsigned button, Time time);
 int  sni_gtk_watch_fds(fd_set *set);
 void sni_gtk_dispatch(fd_set *readable);
 void sni_gtk_shutdown(void);
