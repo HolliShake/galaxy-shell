@@ -76,6 +76,7 @@ typedef struct {
     char icon_name[128];           /* IconName (themed, or a path)    */
     char icon_path[256];           /* IconThemePath                   */
     char menu[192];                /* DBusMenu object path, '' = none */
+    bool item_is_menu;             /* SNI ItemIsMenu property         */
     cairo_surface_t *icon;         /* the named icon from the theme   */
     cairo_surface_t *pixmap;       /* decoded IconPixmap (owned)      */
     SniRequest *request;           /* property read in flight, null = none */
@@ -446,6 +447,10 @@ static bool sni_apply_property(SniItem *item, const char *key,
         /* the spec says object path; items built on older toolkits send
          * the same value as a string */
         sni_copy_string(value, item->menu, sizeof item->menu);
+    } else if (!strcmp(key, "ItemIsMenu") && type == DBUS_TYPE_BOOLEAN) {
+        dbus_bool_t item_is_menu = FALSE;
+        dbus_message_iter_get_basic(value, &item_is_menu);
+        item->item_is_menu = item_is_menu != FALSE;
     } else if (!strcmp(key, "ToolTip")) {
         /* (s(iiay)ss): icon, pixmap, title, description */
         DBusMessageIter tip;
@@ -555,6 +560,7 @@ static void properties_done(DBusMessage *reply, void *user)
     char menu_before[192];           /* an open menu belongs to this path */
     snprintf(menu_before, sizeof menu_before, "%s", item->menu);
     item->icon_name[0] = item->icon_path[0] = item->menu[0] = '\0';
+    item->item_is_menu = false;
     if (item->pixmap) {
         cairo_surface_destroy(item->pixmap);
         item->pixmap = nullptr;
@@ -1499,12 +1505,17 @@ void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
         return;
 
     if (getenv("GALAXY_SNI_DEBUG"))
-        fprintf(stderr, GALAXY_NAME ": SNI click px=%d py=%d slot=%ld "
-                "button=%u menu='%s' service='%s'\n", px, py, button,
-                item - items, item->menu, item->service);
+        fprintf(stderr, GALAXY_NAME ": SNI click px=%d py=%d slot=%td "
+                "button=%u menu='%s' service='%s'\n", px, py, item - items,
+                button, item->menu, item->service);
 
     int slot = (int)(item - items);
     if (button == Button1) {
+        if (item->menu[0] && item->item_is_menu) {
+            int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
+            sni_open_menu(slot, px, py, fallback_x, button, time);
+            return;
+        }
         sni_activate(item, slot, px, py, slot_x, xembed_end, time);
         return;
     }

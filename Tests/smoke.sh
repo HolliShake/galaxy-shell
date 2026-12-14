@@ -599,6 +599,25 @@ PY
     kill "$SNI_MENU_PID" 2>/dev/null
     wait "$SNI_MENU_PID" 2>/dev/null
     sleep 0.5
+
+    : >"$ART/sni-item-is-menu-test.log"
+    "$HERE/../Tools/sni-menu-test" 8 --item-is-menu \
+        >"$ART/sni-item-is-menu-test.log" 2>&1 &
+    SNI_MENU_PID=$!
+    sleep 1.5                                # register + property round trip
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        "$MENU_X" 18
+    sleep 1.0                                # ItemIsMenu route + popup
+    if ! grep -q '^UNKNOWN_METHOD Activate$' "$ART/sni-item-is-menu-test.log" &&
+            grep -q '^EVENT opened 0$' "$ART/sni-item-is-menu-test.log"; then
+        echo "ItemIsMenu route: OK (left-click opened the menu without Activate)"
+    else
+        fail "ItemIsMenu route: FAILED (did not open the DBusMenu directly)"
+    fi
+    pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+    kill "$SNI_MENU_PID" 2>/dev/null
+    wait "$SNI_MENU_PID" 2>/dev/null
+    sleep 0.5
 fi
 
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &

@@ -77,6 +77,21 @@ static void variant_string(DBusMessageIter *dict, const char *key,
     dbus_message_iter_close_container(dict, &entry);
 }
 
+static void variant_bool(DBusMessageIter *dict, const char *key, bool value)
+{
+    DBusMessageIter entry, variant;
+    dbus_bool_t wire_value = value;
+    if (!dbus_message_iter_open_container(dict, DBUS_TYPE_DICT_ENTRY, nullptr,
+                                          &entry))
+        return;
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT,
+                                     DBUS_TYPE_BOOLEAN_AS_STRING, &variant);
+    dbus_message_iter_append_basic(&variant, DBUS_TYPE_BOOLEAN, &wire_value);
+    dbus_message_iter_close_container(&entry, &variant);
+    dbus_message_iter_close_container(dict, &entry);
+}
+
 /* One row of the page: a variant holding (int32 id, a{sv} props, av). */
 static void append_row(DBusMessageIter *children, int32_t id,
                         const char *label)
@@ -148,7 +163,7 @@ static DBusMessage *layout_reply(DBusMessage *call)
 }
 
 /* The item's properties, as the host reads them with GetAll. */
-static DBusMessage *properties_reply(DBusMessage *call)
+static DBusMessage *properties_reply(DBusMessage *call, bool item_is_menu)
 {
     DBusMessage *reply = dbus_message_new_method_return(call);
     if (!reply)
@@ -159,6 +174,7 @@ static DBusMessage *properties_reply(DBusMessage *call)
     variant_string(&dict, "Id", "sni-menu-test");
     variant_string(&dict, "Title", "SNI Menu Test");
     variant_string(&dict, "Status", "Active");
+    variant_bool(&dict, "ItemIsMenu", item_is_menu);
     if (dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, nullptr,
                                           &entry)) {
         const char *pixkey = "IconPixmap";
@@ -189,9 +205,12 @@ int main(int argc, char **argv)
 {
     int seconds = 10;
     bool activate_supported = false;
+    bool item_is_menu = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--activate") == 0)
             activate_supported = true;
+        else if (strcmp(argv[i], "--item-is-menu") == 0)
+            item_is_menu = true;
         else
             seconds = atoi(argv[i]);
     }
@@ -266,7 +285,7 @@ int main(int argc, char **argv)
                     if (interface && member &&
                             strcmp(interface, "org.freedesktop.DBus.Properties") == 0 &&
                             strcmp(member, "GetAll") == 0)
-                        response = properties_reply(message);
+                        response = properties_reply(message, item_is_menu);
                     else if (interface && member &&
                              strcmp(interface, "org.freedesktop.DBus.Properties") == 0)
                         response = dbus_message_new_error(message,
