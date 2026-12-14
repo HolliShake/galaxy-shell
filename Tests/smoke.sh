@@ -401,7 +401,9 @@ if [ -z "$AUDIO_CLICK_X" ]; then
     fail "audio mute:       FAILED (audio chip not found on the bar)"
 fi
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
-sleep 0.3
+# Let the toast finish its fade-in (animation.fade_ms, 200 ms by default) so
+# the screenshot catches it fully opaque instead of half-faded.
+sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.audio-after.ppm"
 if python3 - "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" <<'PY'
 import sys
@@ -411,7 +413,11 @@ before = Image.open(sys.argv[1]).convert("RGB").crop((850, 520, 1280, 760))
 after = Image.open(sys.argv[2]).convert("RGB").crop((850, 520, 1280, 760))
 changed = sum(ImageChops.difference(before, after).convert("L").point(
     lambda value: 255 if value > 25 else 0).histogram()[1:])
-raise SystemExit(0 if changed > 2000 else 1)
+# The mute toast paints a small glass bubble whose above-noise diff
+# measures ~1600 px in this crop with the default (no-blur) config —
+# the earlier 2000 threshold was calibrated with the frosted blur on
+# (material.blur, which is off by default) and failed without it.
+raise SystemExit(0 if changed > 1200 else 1)
 PY
 then
     echo "audio mute toast: OK (state notification painted)"
@@ -478,15 +484,19 @@ PY
     rm -f "$ART/.sni-bar.ppm"
 fi
 
-# --- tray item that publishes a DBusMenu (pasystray, nm-applet) --------
-# Such items have no Activate method, so clicking them used to end in a
-# D-Bus error.  Asserted: the shell never calls Activate on it, one click
-# paints the menu the shell renders from the item's com.canonical.dbusmenu
-# object, and a double click on the item activates no row and issues no
-# session command (the fake systemctl must stay untouched).
+# --- SNI item with both Activate and a DBusMenu ------------------------
+# Left-click must preserve the application's Activate action. Right-click
+# opens its DBusMenu through the native-GTK helper
+# (Tools/galaxy-sni-menu, built whenever gtk+-3.0 is available, resolved
+# next to the shell's own executable): the menu renders as a real
+# GtkMenu under the session's GTK theme — what those applets would show
+# themselves.  Without the helper the shell falls back to drawing the
+# DBusMenu itself. A separate session test covers menu-only items whose
+# unimplemented Activate falls back to this menu.
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     : >"$FAKE_SYSTEMCTL_STATE"
-    "$HERE/../Tools/sni-menu-test" 14 >"$ART/sni-menu-test.log" 2>&1 &
+    "$HERE/../Tools/sni-menu-test" 14 --activate \
+        >"$ART/sni-menu-test.log" 2>&1 &
     SNI_MENU_PID=$!
     sleep 1.5                                # register + property round trip
     DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.menu-before.ppm"
@@ -510,34 +520,40 @@ PY
         echo "SNI menu icon:    OK (blue tray icon painted at x=$MENU_X)"
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
-        sleep 0.7                             # AboutToShow + GetLayout + paint
-        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/15-tray-menu.ppm"
-        if python3 - "$ART/.menu-before.ppm" "$ART/15-tray-menu.ppm" \
-                "$MENU_X" <<'PY'
-import sys
-from PIL import Image, ImageChops
-x = int(sys.argv[3])
-box = (max(0, x - 170), 36, min(1280, x + 170), 150)   # just under the item
-before = Image.open(sys.argv[1]).convert("RGB").crop(box)
-after = Image.open(sys.argv[2]).convert("RGB").crop(box)
-changed = sum(ImageChops.difference(before, after).convert("L").point(
-    lambda value: 255 if value > 25 else 0).histogram()[1:])
-raise SystemExit(0 if changed > 1500 else 1)
-PY
-        then
-            echo "tray menu:       OK (DBusMenu painted below the item)"
+        sleep 0.3
+        if grep -q '^ACTIVATED$' "$ART/sni-menu-test.log" &&
+                ! grep -q '^LAYOUT$' "$ART/sni-menu-test.log"; then
+            echo "SNI left click:   OK (Activate kept its normal behavior)"
         else
-            fail "tray menu:       FAILED (no menu appeared below the item)"
+            fail "SNI left click:   FAILED (Activate was swallowed or a menu opened)"
         fi
-        if grep -q '^ACTIVATE' "$ART/sni-menu-test.log"; then
-            fail "tray menu route: FAILED (the shell called Activate on a menu-bearing item)"
-        elif grep -q '^LAYOUT' "$ART/sni-menu-test.log"; then
-            echo "tray menu route: OK (GetLayout asked, Activate never called)"
+        DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+            "$MENU_X" 18 3
+        sleep 1.0                             # helper start + GetLayout + popup
+        if [ -x "$HERE/../Tools/galaxy-sni-menu" ] && \
+                pgrep -f galaxy-sni-menu >/dev/null 2>&1; then
+            echo "tray menu GTK:   OK (popover handed to the native-GTK helper)"
+        elif [ -x "$HERE/../Tools/galaxy-sni-menu" ]; then
+            fail "tray menu GTK:   FAILED (helper built but never spawned)"
+        fi
+        if grep -q '^EVENT opened 0$' "$ART/sni-menu-test.log"; then
+            echo "tray menu:       OK (menu opened and reported its root page)"
         else
-            fail "tray menu route: FAILED (the shell fetched no layout)"
+            fail "tray menu:       FAILED (the menu did not report opening)"
+        fi
+        if grep -q '^LAYOUT$' "$ART/sni-menu-test.log" &&
+                grep -q '^ACTIVATED$' "$ART/sni-menu-test.log"; then
+            echo "tray menu route: OK (left Activate and right-click menu both routed)"
+        else
+            fail "tray menu route: FAILED (Activate or GetLayout was not received)"
         fi
         # dismiss, then the double click: no row may fire, nothing may
-        # reach the session manager, and the shell must still stand
+        # reach the session manager, and the shell must still stand.
+        # The shell's drawn menu dismisses on an outside click; the GTK
+        # helper's menu is a client window with its own grabs, so the
+        # helper is torn down instead (it exits on selection-done).
+        pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+        sleep 0.4
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 640 700
         sleep 0.6
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
@@ -545,11 +561,13 @@ PY
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
             "$MENU_X" 18
         sleep 0.8
+        pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+        sleep 0.4                             # its window unmaps, the scene repaints
         DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 640 700
         sleep 0.3
         if ! kill -0 "$GALAXY_PID" 2>/dev/null; then
             fail "tray double click: FAILED (the shell died)"
-        elif grep -q '^EVENT clicked\|^ACTIVATE' "$ART/sni-menu-test.log" ||
+        elif grep -q '^EVENT clicked' "$ART/sni-menu-test.log" ||
                 [ -s "$FAKE_SYSTEMCTL_STATE" ]; then
             fail "tray double click: FAILED (a row was activated or a session command ran)"
         else
@@ -562,6 +580,44 @@ PY
     wait "$SNI_MENU_PID" 2>/dev/null
     rm -f "$ART/.menu-before.ppm"
     sleep 0.5                                 # the item's slot closes
+
+    : >"$ART/sni-menu-fallback-test.log"
+    "$HERE/../Tools/sni-menu-test" 8 \
+        >"$ART/sni-menu-fallback-test.log" 2>&1 &
+    SNI_MENU_PID=$!
+    sleep 1.5                                # register + property round trip
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        "$MENU_X" 18
+    sleep 1.0                                # UnknownMethod fallback + popup
+    if grep -q '^UNKNOWN_METHOD Activate$' "$ART/sni-menu-fallback-test.log" &&
+            grep -q '^EVENT opened 0$' "$ART/sni-menu-fallback-test.log"; then
+        echo "menu-only fallback: OK (unimplemented Activate opened the DBusMenu)"
+    else
+        fail "menu-only fallback: FAILED (left-click did not open the DBusMenu)"
+    fi
+    pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+    kill "$SNI_MENU_PID" 2>/dev/null
+    wait "$SNI_MENU_PID" 2>/dev/null
+    sleep 0.5
+
+    : >"$ART/sni-item-is-menu-test.log"
+    "$HERE/../Tools/sni-menu-test" 8 --item-is-menu \
+        >"$ART/sni-item-is-menu-test.log" 2>&1 &
+    SNI_MENU_PID=$!
+    sleep 1.5                                # register + property round trip
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        "$MENU_X" 18
+    sleep 1.0                                # ItemIsMenu route + popup
+    if ! grep -q '^UNKNOWN_METHOD Activate$' "$ART/sni-item-is-menu-test.log" &&
+            grep -q '^EVENT opened 0$' "$ART/sni-item-is-menu-test.log"; then
+        echo "ItemIsMenu route: OK (left-click opened the menu without Activate)"
+    else
+        fail "ItemIsMenu route: FAILED (did not open the DBusMenu directly)"
+    fi
+    pkill -f galaxy-sni-menu >/dev/null 2>&1 || true
+    kill "$SNI_MENU_PID" 2>/dev/null
+    wait "$SNI_MENU_PID" 2>/dev/null
+    sleep 0.5
 fi
 
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy.log" 2>&1 &
@@ -720,6 +776,48 @@ DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --opacity 100
 wait "$SOLID_PID" 2>/dev/null
 sleep 0.6                                 # its close fade-out settles
 
+# --- translucent selection box (section 7) ---------------------------
+# A 32-bit ARGB client and a plain 24-bit one, each painted with a 50%
+# blue "rubber band" (the shape a file manager draws when selecting
+# multiple files): the band must still composite as a 50% blend through
+# the shell's frame decoration and compositor — (127,127,255)-ish, not
+# opaque blue.  Locks the translucency against a regression that would
+# turn client alpha opaque.
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/selbox-test" >/dev/null 2>&1 &
+SELBOX_PID=$!
+sleep 1.6                                 # map + band fill window
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.selbox.ppm"
+if python3 - "$ART/.selbox.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+
+# Geometry-independent: the rubber bands blend 50% blue over white —
+# (127,127,255)-ish, r == g — wherever the WM tiled the two client
+# windows.  A band gone opaque would paint pure blue (r,g very low);
+# the sample clients' own blue tint (r != g) is not in either class.
+blended = 0
+opaque = 0
+for y in range(0, im.size[1], 3):
+    for x in range(0, im.size[0], 3):
+        r, g, b = px[x, y]
+        if b < 230:
+            continue                # not blue enough to be the band
+        if 105 <= r <= 150 and 105 <= g <= 150 and abs(r - g) <= 10:
+            blended += 1            # the translucent band
+        elif r <= 70 and g <= 70:
+            opaque += 1             # an OPAQUE band pixel: regression
+raise SystemExit(0 if blended >= 60 and opaque == 0 else 1)
+PY
+then
+    echo "selection box:    OK (50% rubber band stays translucent)"
+else
+    fail "selection box:    FAILED (band rendered opaque)"
+fi
+wait "$SELBOX_PID" 2>/dev/null
+rm -f "$ART/.selbox.ppm"
+
 # back to workspace 1 and an OSD bubble via the panel clock click
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
 sleep 0.5
@@ -821,8 +919,99 @@ else
     fail "settings GUI:     FAILED (galaxy-settings rc=$rc, dialog not visible)"
 fi
 rm -f "$ART/.set-before.ppm"
+
+# --- Settings: Save, then Esc must still close the dialog --------------
+# (regression: after clicking Save the dialog ignored Esc — its key
+# routing depended on the input focus, which anything could reset; the
+# dialog is modal now and holds the keyboard grab for its whole lifetime.)
+# The Save button is the orange (primary) fill in the dialog's footer
+# band of the open dialog frame (the only solid-primary chip down there).
+SAVE_XY=$(python3 - "$ART/10-settings.ppm" <<'PY' || true
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+hits = []
+for y in range(H - 110, H - 25):        # the dialog's footer band
+    for x in range(300, 1100):
+        r, g, b = px[x, y]
+        if abs(r - 0xfe) < 20 and abs(g - 0x80) < 20 and abs(b - 0x19) < 20:
+            hits.append((x, y))
+if hits:
+    xs = [p[0] for p in hits]; ys = [p[1] for p in hits]
+    print(f"{(min(xs) + max(xs)) // 2} {(min(ys) + max(ys)) // 2}")
+PY
+)
+if [ -n "${SAVE_XY:-}" ]; then
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        ${SAVE_XY% *} ${SAVE_XY#* }
+    sleep 0.5                                # the "saved to galaxy.conf" OSD
+    echo "settings save:  OK (Save clicked at ${SAVE_XY% *},${SAVE_XY#* })"
+else
+    fail "settings save:  FAILED (Save button not found on the frame)"
+fi
+
+# --- Settings wallpaper choice (the Backdrop row) ----------------------
+# REGRESSION (the wallpaper was stuck on Tech): the four Backdrop chips
+# are wider than the label gutter, so the gutter guard DROPPED the whole
+# choice group — the row painted a label and nothing clickable.  The row
+# now stacks (label line, chips line below, left-anchored), and one click
+# on "Nebula" must switch the backdrop live.  Switch to the empty
+# workspace first so the backdrop is actually visible (tiled clients
+# cover it on workspace 1), then compare the margin beside the dialog.
+# The chip coordinates are fixed by the dialog geometry on this
+# 1280x800 screen: chips line y 519..545, "Tech" x 304..353, "Nebula"
+# x 360..428 (dialog x 280 + column margin 24; a stacked row renders
+# its chips at the column's left edge).  Click "Tech" again afterwards
+# so the rest of the run keeps the default backdrop.
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 1
+sleep 0.4
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.wp-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 394 532
+sleep 0.9                                 # regenerate + repaint the base
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/11-wallpaper-choice.ppm"
+if python3 - "$ART/.wp-before.ppm" "$ART/11-wallpaper-choice.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+before = Image.open(sys.argv[1]).convert("RGB")
+after = Image.open(sys.argv[2]).convert("RGB")
+box = (0, 100, 240, 700)       # left margin, clear of dialog and bars
+diff = ImageChops.difference(before.crop(box), after.crop(box)).convert("L")
+changed = sum(1 for v in diff.getdata() if v > 24)
+sys.exit(0 if changed > 5000 else 1)
+PY
+then
+    echo "wallpaper choice: OK (the Nebula chip switched the backdrop live)"
+else
+    fail "wallpaper choice: FAILED (the backdrop did not change)"
+fi
+rm -f "$ART/.wp-before.ppm"
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 328 532
+sleep 0.9                                 # back to Tech for the rest of the run
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
+sleep 0.4                                 # back to the tiled clients
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --esc
 sleep 0.3
+# the dialog must be GONE after that Esc (the Save click happened before
+# the wallpaper round trip — see the "Settings: Save" block above)
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/10b-settings-closed.ppm"
+if python3 - "$ART/10-settings.ppm" "$ART/10b-settings-closed.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+w, h = a.size
+box = (w // 4, h // 4, 3 * w // 4, 3 * h // 4)   # the dialog region
+diff = ImageChops.difference(a.crop(box), b.crop(box)).convert("L")
+changed = sum(1 for v in diff.getdata() if v > 24)
+sys.exit(0 if changed > 4000 else 1)      # the dialog left the screen
+PY
+then
+    echo "settings close:  OK (Esc closed the dialog after Save)"
+else
+    fail "settings close:  FAILED (Esc left the dialog open after Save)"
+fi
 
 # --- taskbar + the Compiz-style minimize genie ------------------------
 # 08: the dock at the bottom — one icon button per window of the
@@ -886,6 +1075,9 @@ date_format = %A %d %B
 time_format = %H:%M:%S
 [windows]
 titlebar_position = left
+[gtk]
+theme = NarrowTest-Dark
+follow_theme = false
 NARROW_CONF
 Xvfb "$NARROW_ID" -screen 0 640x480x24 -nolisten tcp \
     >"$ART/xvfb-narrow.log" 2>&1 &
@@ -902,6 +1094,15 @@ XDG_CONFIG_HOME="$ART/xdg" DISPLAY="$NARROW_ID" "$HERE/../galaxy" \
     >"$ART/galaxy-narrow.log" 2>&1 &
 GALAXY_PID=$!
 sleep 1
+# The XSETTINGS publication must follow the CONFIG, not the compiled
+# default: this run's [gtk] theme is NarrowTest-Dark, so Net/ThemeName
+# has to say exactly that (follow_theme=false keeps the shell's own
+# palette Gruvbox — the chevron assertions below depend on it).
+if DISPLAY="$NARROW_ID" "$HERE/xsettings-test" "NarrowTest-Dark"; then
+    echo "XSETTINGS follows config: OK ([gtk] theme published)"
+else
+    fail "XSETTINGS follows config: FAILED (published theme != configured)"
+fi
 DISPLAY="$NARROW_ID" "$HERE/../Tools/galaxy-test" >>"$ART/galaxy-narrow.log" 2>&1 &
 TEST_PID=$!
 sleep 1.2

@@ -1549,9 +1549,27 @@ static void gl_blur_pass(GLuint program, const BlurLevel *source,
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
+/*
+ * gl_blur_region() — frost the backdrop behind one window: copy the
+ * region into the multi-level blur chain, run it down and back up, and
+ * draw the result (rounded to the surface's corner radius) over the
+ * scene.  The frost is cached per window and redrawn from the cache
+ * while geometry, config generation and damage all hold still.
+ *
+ * The draw alpha is the window's OWN fade (t->alpha * t->opacity, the
+ * same factor gl_draw_top_texture draws its texture with): bubbles
+ * and toasts fade out through t->alpha, and a frost that stayed at
+ * full strength would linger behind the vanishing toast — the delayed
+ * frosted-blur disappearance.  Scaling it here makes the frost and the
+ * bubble fade together; the alpha never enters the cache key because
+ * it only scales the cached texture's draw, not its content.
+ */
 static void gl_blur_region(Top *top, int x, int y, int width, int height,
                            double clip_radius)
 {
+    double frost = top->alpha * top->opacity;
+    if (frost < 0.0) frost = 0.0;
+    if (frost > 1.0) frost = 1.0;
     if (x < 0) {
         width += x;
         x = 0;
@@ -1573,7 +1591,7 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height,
             top->blur_config_generation == config_gen &&
             !damage_intersects(x, y, width, height)) {
         gl_draw_textured_rounded(top->blur_texture, x, y, width, height,
-                                 1.0, 0.0, 1.0, 1.0, 0.0, clip_radius);
+                                 frost, 0.0, 1.0, 1.0, 0.0, clip_radius);
         return;
     }
     gl_blur_storage(width, height);
@@ -1621,7 +1639,7 @@ static void gl_blur_region(Top *top, int x, int y, int width, int height,
     glEnable(GL_SCISSOR_TEST);
     glScissor(x, sh - (y + height), width, height);
     gl_draw_textured_rounded(blur_levels[0].texture, x, y, width, height,
-                             1.0, 0.0,
+                             frost, 0.0,
                              (double)height / blur_levels[0].capacity_h,
                              (double)width / blur_levels[0].capacity_w,
                              0.0, clip_radius);
@@ -2790,7 +2808,23 @@ static bool blur_enabled(void)
 }
 
 /*
- * blur_region() — soften a rectangle of the current scene in place.
+ * panel_glass_alpha() — the panel bar's configured translucency
+ * ([panel] alpha as a percent, 0..100; 0 = the classic opaque bar).
+ * The compositor frosts the backdrop behind the bar only when this is
+ * set: an opaque bar completely hides what sits behind it, so a blur
+ * there would never be visible.  Like blur_enabled(), this is read per
+ * frame rather than cached, so live config changes take effect at the
+ * next paint; the cached GLX frost's config-generation key already
+ * covers [panel] alpha changes (any config edit bumps the generation).
+ */
+static int panel_glass_alpha(void)
+{
+    return cfg_int("panel.alpha", 0, 0, 100);
+}
+
+/*
+ * blur_region() — soften a rectangle of the current scene in place,
+ * blended at <alpha> (1.0 = the plain in-place frost).
  *
  * Cheap-but-good blur: downscale the region into a small scratch
  * picture with the server's best filter, then scale it back up —
@@ -2799,7 +2833,7 @@ static bool blur_enabled(void)
  * glass surfaces.  This runs every frame for the panel strip, so it
  * must stay proportional to the blurred area, not the screen.
  */
-static void blur_region(int x, int y, int w, int h)
+static void blur_region(int x, int y, int w, int h, double alpha)
 {
     if (!root_pic)
         return;
@@ -2810,6 +2844,8 @@ static void blur_region(int x, int y, int w, int h)
     if (y + h > sh) h = sh - y;
     if (w < 8 || h < 8)
         return;                              /* too small to matter */
+    if (alpha < 0.0) alpha = 0.0;
+    if (alpha > 1.0) alpha = 1.0;
 
     int s = cfg_int("material.blur_strength",
                     DEFAULT_CONFIG_MATERIAL_BLUR_STRENGTH, 0, 16);
@@ -2854,6 +2890,40 @@ static void blur_region(int x, int y, int w, int h)
     }
     Picture tmp = blur_pic;
 
+    /* Frost fade: while a bubble/toast fades out (draw_top draws its
+     * texture at the window's own alpha) the frost must fade WITH it,
+     * or a fully-blurred rectangle lingers behind the vanishing toast.
+     * The final upscale pass then composites the frost OVER the still
+     * sharp scene through a 1x1 repeating solid-alpha mask — the same
+     * mask trick draw_top's fade_pic uses for window fades — so the
+     * result is alpha*blurred + (1-alpha)*sharp.  Alpha 1.0 keeps the
+     * plain in-place PictOpSrc frost, byte-for-byte today's behavior. */
+    static Pixmap frost_pm;
+    static Picture frost_mask;
+    bool fading = alpha < 0.999;
+    if (fading && !frost_mask) {
+        XRenderPictFormat *fmt =
+            XRenderFindStandardFormat(dpy, PictStandardARGB32);
+        XRenderPictureAttributes ma = { .repeat = RepeatNormal };
+        if (fmt)
+            frost_pm = XCreatePixmap(dpy, root, 1, 1, 32);
+        if (fmt && frost_pm)
+            frost_mask = XRenderCreatePicture(dpy, frost_pm, fmt,
+                                               CPRepeat, &ma);
+        if (!frost_mask) {
+            if (frost_pm) {
+                XFreePixmap(dpy, frost_pm);
+                frost_pm = None;
+            }
+            fading = false;                   /* no mask: full frost    */
+        }
+    }
+    if (fading && frost_mask) {
+        unsigned short a = (unsigned short)(alpha * 65535.0);
+        XRenderColor m = { 0, 0, 0, a };
+        XRenderFillRectangle(dpy, PictOpSrc, frost_mask, &m, 0, 0, 1, 1);
+    }
+
     XTransform identity = {{
         { XDoubleToFixed(1), 0, 0 },
         { 0, XDoubleToFixed(1), 0 },
@@ -2882,8 +2952,12 @@ static void blur_region(int x, int y, int w, int h)
         XRenderSetPictureFilter(dpy, root_pic, FilterNearest, nullptr, 0);
         XRenderSetPictureFilter(dpy, tmp, FilterBest, nullptr, 0);
         XRenderSetPictureTransform(dpy, tmp, &upscale);
-        XRenderComposite(dpy, PictOpSrc, tmp, None, root_pic,
-                         0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
+        if (fading && frost_mask && i == passes - 1)
+            XRenderComposite(dpy, PictOpOver, tmp, frost_mask, root_pic,
+                             0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
+        else
+            XRenderComposite(dpy, PictOpSrc, tmp, None, root_pic,
+                             0, 0, 0, 0, x, y, (unsigned)w, (unsigned)h);
         XRenderSetPictureTransform(dpy, tmp, &identity);
         XRenderSetPictureFilter(dpy, tmp, FilterNearest, nullptr, 0);
     }
@@ -3273,23 +3347,32 @@ static void draw_top(Top *t)
     if (!t->mapped || t->no_pic)
         return;
 
-    /* Blur backdrops only for translucent surfaces. */
+    /* Blur backdrops only for translucent surfaces.  Bubbles and toasts
+     * fade out through their own alpha (draw_top's fading code below),
+     * so their frost is blended at the SAME alpha — otherwise a
+     * fully-blurred rectangle lingers behind the vanishing toast. */
     if (blur_enabled()) {
         if (t->w == taskbar_window()) {
             int x, y, w, h;
             if (taskbar_geometry(&x, &y, &w, &h) &&
                     damage_intersects(x, y, w, h))
-                blur_region(x, y, w, h);
+                blur_region(x, y, w, h, 1.0);
         } else if (t->w == launcher_window()) {
             int dx, dy, dw, dh;
             launcher_dialog_rect(&dx, &dy, &dw, &dh);
             if (damage_intersects(dx - 8, dy - 8, dw + 16, dh + 16))
-                blur_region(dx - 8, dy - 8, dw + 16, dh + 16);
+                blur_region(dx - 8, dy - 8, dw + 16, dh + 16, 1.0);
+        } else if (top_is_panel(t) && panel_glass_alpha() > 0) {
+            /* the glass bar ([panel] alpha): frost its full-width strip,
+             * always at full strength — the bar itself never fades */
+            if (damage_intersects(t->x, t->y, t->wd, t->ht))
+                blur_region(t->x, t->y, t->wd, t->ht, 1.0);
         } else if (popover_is_window(t->w) || osd_is_window(t->w)) {
             if (damage_intersects(t->x - 8, t->y - 8,
                                   t->wd + 16, t->ht + 16))
                 blur_region(t->x - 8, t->y - 8,
-                            t->wd + 16, t->ht + 16);
+                            t->wd + 16, t->ht + 16,
+                            t->alpha * t->opacity);
         }
     }
 
@@ -3902,6 +3985,11 @@ static void gl_draw_top(Top *t)
             int lx, ly, lw, lh;
             launcher_dialog_rect(&lx, &ly, &lw, &lh);
             gl_blur_region(t, lx, ly, lw, lh, 16.0);
+        } else if (top_is_panel(t) && panel_glass_alpha() > 0) {
+            /* the glass bar ([panel] alpha): frost its full-width strip
+             * with square corners — the bar is never rounded, and its
+             * own fade stays 1.0 so the frost never fades */
+            gl_blur_region(t, x, y, w, h, 0.0);
         } else if (popover_is_window(t->w) || osd_is_window(t->w)) {
             gl_blur_region(t, x, y, w, h, 12.0);
         }

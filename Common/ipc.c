@@ -43,6 +43,49 @@ static void send_reply(DBusConnection *c, DBusMessage *m, DBusMessage *r)
 /* The reload the SIGHUP handler and org.galaxyshell.Control share. */
 extern bool g_reload_requested;
 
+/* ------------------------------------------------------------------ */
+/* Event signals (section 9)                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * ipc_emit_signal() — one named signal on the Control object, for
+ * external bars and scripts subscribed through dbus-monitor or a
+ * match rule: WorkspaceChanged(i), LockChanged(b) and the generic
+ * ShellChanged(s) notification that fires on shell-life events.
+ */
+static void ipc_emit_signal(const char *name, int first_type, void *first)
+{
+    if (!bus)
+        return;
+    DBusMessage *sig = dbus_message_new_signal(
+        "/org/galaxyshell/Control", "org.galaxyshell.Control", name);
+    if (!sig)
+        return;
+    if (first_type != DBUS_TYPE_INVALID)
+        dbus_message_append_args(sig, first_type, first, DBUS_TYPE_INVALID);
+    dbus_connection_send(bus, sig, nullptr);
+    dbus_message_unref(sig);
+    dbus_connection_flush(bus);
+}
+
+void ipc_emit_workspace(int index)
+{
+    int32_t ws = index;
+    ipc_emit_signal("WorkspaceChanged", DBUS_TYPE_INT32, &ws);
+}
+
+void ipc_emit_lock(bool locked)
+{
+    dbus_bool_t b = (dbus_bool_t)locked;
+    ipc_emit_signal("LockChanged", DBUS_TYPE_BOOLEAN, &b);
+}
+
+void ipc_emit_event(const char *name)
+{
+    const char *text = name ? name : "";
+    ipc_emit_signal("ShellChanged", DBUS_TYPE_STRING, &text);
+}
+
 /*
  * ipc_reload_config() — re-read galaxy.conf and re-apply everything
  * derived from it (palette, fonts, wallpaper, panel extent, dock).
@@ -58,6 +101,23 @@ static void ipc_reload_config(void)
     taskbar_update();
     frame_reconfigure_all();
     osd_message(GALAXY_NAME, "configuration reloaded");
+}
+
+/*
+ * ipc_power_done() — the logind result of a Control power method:
+ * keep the OSD error reporting the old systemctl path had, and mirror
+ * the failure text to the log (the same line session_menu.c writes),
+ * so a failed power action is greppable in the shell's stderr too.
+ */
+static void ipc_power_done(void *user, bool ok, const char *message)
+{
+    (void)user;
+    if (!ok) {
+        const char *text = (message && *message) ? message
+                            : "The request did not succeed";
+        fprintf(stderr, GALAXY_NAME ": session action failed: %s\n", text);
+        osd_message("Session action failed", text);
+    }
 }
 
 static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
@@ -110,18 +170,63 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
         notifications_set_dnd(on);
         return reply_ok(m);
     }
+    if (strcmp(member, "Lock") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "Lock takes no arguments");
+        lock_screen_show();
+        return reply_ok(m);
+    }
+    if (strcmp(member, "Suspend") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "Suspend takes no arguments");
+        logind_suspend(ipc_power_done, nullptr);
+        return reply_ok(m);
+    }
+    if (strcmp(member, "PowerOff") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "PowerOff takes no arguments");
+        logind_poweroff(ipc_power_done, nullptr);
+        return reply_ok(m);
+    }
+    if (strcmp(member, "Reboot") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "Reboot takes no arguments");
+        logind_reboot(ipc_power_done, nullptr);
+        return reply_ok(m);
+    }
+    if (strcmp(member, "Logout") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m, "Logout takes no arguments");
+        logind_logout(ipc_power_done, nullptr);
+        return reply_ok(m);
+    }
     if (strcmp(member, "GetState") == 0) {
         if (!has_no_arguments(m))
             return reply_invalid_args(m, "GetState takes no arguments");
-        char state[256];
+        char state[320];
+        char battery[96] = "battery none";
+        int cap = 0;
+        bool charging = false, full = false;
+        long secs = 0;
+        if (upower_battery(&cap, &charging, &full, &secs))
+            snprintf(battery, sizeof battery, "battery %s %d%%",
+                     charging ? "charging" : (full ? "full" : "discharging"),
+                     cap);
         snprintf(state, sizeof state,
-                 "workspace %d of %d, windows %d, dnd %s",
+                 "workspace %d of %d, windows %d, dnd %s, locked %s, %s",
                  ws_current + 1, ws_count, backend->window_count(),
-                 notifications_dnd() ? "on" : "off");
+                 notifications_dnd() ? "on" : "off",
+                 lock_screen_active() ? "yes" : "no", battery);
         DBusMessage *r = dbus_message_new_method_return(m);
-        if (r)
-            dbus_message_append_args(r, DBUS_TYPE_STRING, &state,
+        if (r) {
+            /* append_args reads a char** for DBUS_TYPE_STRING: the
+             * argument must be the address of a POINTER, never of an
+             * array (derefing the array hands libdbus the string's
+             * first eight bytes as the pointer — a segfault). */
+            const char *reply = state;
+            dbus_message_append_args(r, DBUS_TYPE_STRING, &reply,
                                     DBUS_TYPE_INVALID);
+        }
         return r;
     }
     return dbus_message_new_error(m, DBUS_ERROR_UNKNOWN_METHOD,

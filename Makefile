@@ -21,7 +21,7 @@ PKG_MODULES := x11 xrender xft xext xrandr gl dbus-1 cairo-xlib pangocairo fontc
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
 CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
-             -DGALAXY_DATA_DIR='"$(DATADIR)"'
+	     -DGALAXY_DATA_DIR='"$(DATADIR)"'
 
 # One source file per shell module; Applets/ holds the individual panel
 # applets that Applets/applets.c registers for Panel/panel.c to lay out.
@@ -33,63 +33,71 @@ CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
 # anim.c/easing + syspoll.c/async queries + Settings/ (the GUI) round
 # out the shell itself.
 GALAXY_SRC  := main.c \
-             Common/state.c \
-             Common/util.c \
-             Common/config.c \
-             Common/theme.c \
-             Common/draw.c \
-             Common/cairo_draw.c \
-             Common/icontheme.c \
-             Common/anim.c \
-             Common/syspoll.c \
-             Common/notifications.c \
-             Common/ipc.c \
-             Common/display.c \
-             Backend/backend_x11.c \
-             Icons/internal/vector.icon.c \
-             Icons/internal/grid.icon.c \
-             Icons/internal/session.icon.c \
-             Icons/internal/speaker.icon.c \
-             Icons/internal/battery.icon.c \
-             Icons/internal/fallback.icon.c \
-             Icons/internal/sleep.icon.c \
-             Icons/internal/logout.icon.c \
-             Icons/internal/shutdown.icon.c \
-             Icons/internal/restart.icon.c \
-             Compositor/compositor.c \
-             Compositor/tech_wallpaper.c \
-             Compositor/wallpaper.c \
-             Window/wm.c \
-             Window/frames.c \
-             Window/tiling.c \
-             Window/ewmh.c \
-             Panel/panel.c \
-             Panel/popover.c \
-             Panel/session_menu.c \
-             Taskbar/taskbar.c \
-             Applets/applets.c \
-             Applets/logo.c \
-             Applets/pills.c \
-             Applets/title.c \
-             Applets/tray.c \
-             Applets/sni.c \
-             Applets/sni_menu.c \
-             Applets/clock.c \
-             Applets/sysmon.c \
-             Applets/fps.c \
-             Applets/audio.c \
-             Applets/battery.c \
-             Applets/session.c \
-             Launcher/launcher.c \
-             Settings/settings.c \
-             Components/common.c \
-             Components/button.c \
-             Components/toggle.c \
-             Components/stepper.c \
-             Components/choice_group.c \
-             Components/select.c \
-             Components/combobox.c \
-             OSD/osd.c
+	     Common/state.c \
+	     Common/util.c \
+	     Common/config.c \
+	     Common/theme.c \
+	     Common/gtktheme.c \
+	     Common/draw.c \
+	     Common/cairo_draw.c \
+	     Common/icontheme.c \
+	     Common/anim.c \
+	     Common/syspoll.c \
+	     Common/notifications.c \
+	     Common/ipc.c \
+	     Common/systembus.c \
+	     Common/logind.c \
+	     Common/upower.c \
+	     Common/polkit.c \
+	     Common/dirty.c \
+	     Common/display.c \
+	     Backend/backend_x11.c \
+	     Icons/internal/vector.icon.c \
+	     Icons/internal/grid.icon.c \
+	     Icons/internal/session.icon.c \
+	     Icons/internal/speaker.icon.c \
+	     Icons/internal/battery.icon.c \
+	     Icons/internal/fallback.icon.c \
+	     Icons/internal/sleep.icon.c \
+	     Icons/internal/logout.icon.c \
+	     Icons/internal/shutdown.icon.c \
+	     Icons/internal/restart.icon.c \
+	     Compositor/compositor.c \
+	     Compositor/tech_wallpaper.c \
+	     Compositor/wallpaper.c \
+	     Window/wm.c \
+	     Window/frames.c \
+	     Window/tiling.c \
+	     Window/ewmh.c \
+	     Panel/panel.c \
+	     Panel/popover.c \
+	     Panel/session_menu.c \
+	     Taskbar/taskbar.c \
+	     Applets/applets.c \
+	     Applets/logo.c \
+	     Applets/pills.c \
+	     Applets/title.c \
+	     Applets/tray.c \
+	     Applets/sni.c \
+	     Applets/sni_menu.c \
+	     Applets/sni_gtk.c \
+	     Applets/clock.c \
+	     Applets/sysmon.c \
+	     Applets/fps.c \
+	     Applets/audio.c \
+	     Applets/battery.c \
+	     Applets/session.c \
+	     Launcher/launcher.c \
+	     Settings/settings.c \
+	     Components/common.c \
+	     Components/button.c \
+	     Components/toggle.c \
+	     Components/stepper.c \
+	     Components/choice_group.c \
+	     Components/select.c \
+	     Components/combobox.c \
+	     OSD/osd.c \
+	     OSD/lock.c
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
@@ -99,14 +107,17 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # StatusNotifierItem client for the tray smoke test), sni-menu-test
 # (the same with a DBusMenu, as pasystray publishes one).
 TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
-               Tools/galaxy-screenshot \
-               Tools/sni-test Tools/sni-menu-test Tools/galaxyctl
+	       Tools/galaxy-screenshot \
+	       Tools/sni-test Tools/sni-menu-test Tools/galaxyctl \
+	       Tools/mock-systembus Tools/mock-polkit \
+	       Tools/selbox-test
 TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
-               Tools/galaxy-screenshot.c Tools/galaxyctl.c \
-               Tests/galaxy-test.c Tests/sni-test.c \
-               Tests/sni-menu-test.c
+	       Tools/galaxy-screenshot.c Tools/galaxyctl.c \
+	       Tests/galaxy-test.c Tests/sni-test.c \
+	       Tests/sni-menu-test.c Tests/mock-systembus.c \
+	       Tests/mock-polkit.c Tests/selbox-test.c
 
-all: fetch-assets check-deps galaxy tools
+all: fetch-assets check-deps check-runtime galaxy tools
 
 # These visual assets are separate repositories, fetched on demand rather
 # than tracked as Git submodules.
@@ -183,12 +194,37 @@ check-deps:
 		exit 1; \
 	fi
 	@echo "check-deps: required modules, headers, and libraries are available"
+	@if [ "$(HAVE_GTK3)" = "1" ]; then \
+		echo "check-deps: gtk+-3.0 found - the native-GTK tray-menu helper Tools/galaxy-sni-menu will be built (nm-applet/pasystray popovers get real GTK menus)"; \
+	else \
+		echo "check-deps: gtk+-3.0 NOT found - the optional Tools/galaxy-sni-menu helper is SKIPPED; nm-applet/pasystray popovers will be drawn by the shell itself. Install the GTK3 development package (e.g. libgtk-3-dev) and rebuild to get native-GTK menus."; \
+	fi
 
 # The shell binary — one translation unit list, one link.
-galaxy: $(GALAXY_OBJ)
+galaxy: check-runtime $(GALAXY_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(GALAXY_OBJ) $(LIBS)
 
-tools: $(TOOLS)
+# The native-GTK SNI menu helper (Tools/galaxy-sni-menu.c) is optional:
+# built and installed only when GTK3 development files are available.
+# Nothing in the shell itself links GTK; the shell looks the helper up
+# as "galaxy-sni-menu" on PATH (or through the GALAXY_SNI_GTK_HELPER
+# override) and falls back to its own drawn DBusMenu when it is absent.
+#
+# ORDER MATTERS: this gate must be parsed BEFORE the tools: rule below.
+# Prerequisites expand the moment make reads the rule, so a GTK_TOOLS
+# defined under the rule stays empty exactly where it counts — make
+# then built the shell, quietly skipped the helper, and the tray menus
+# of nm-applet/pasystray fell back to being drawn by the shell even
+# with gtk+-3.0 installed.  Keep the gate above.
+HAVE_GTK3 ?= $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
+ifeq ($(HAVE_GTK3),1)
+GTK_TOOLS := Tools/galaxy-sni-menu
+GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0)
+else
+GTK_TOOLS :=
+endif
+
+tools: $(TOOLS) $(GTK_TOOLS)
 
 Tools/xshot: Tools/xshot.o
 	$(CC) $(CFLAGS) -o $@ Tools/xshot.o $(LIBS)
@@ -211,6 +247,12 @@ Tools/sni-menu-test: Tests/sni-menu-test.o
 Tools/galaxyctl: Tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxyctl.o $(LIBS)
 
+# The native-GTK SNI menu helper compile rule.  (The HAVE_GTK3 gate
+# lives above the tools rule — see the ORDER MATTERS note there;
+# GTK_FLAGS expands when the recipe runs.)
+Tools/galaxy-sni-menu: Tools/galaxy-sni-menu.c | check-deps
+	$(CC) $(CSTD) $(WARN) -o $@ $< $(GTK_FLAGS)
+
 # Every object rebuilds when the shared header changes.
 %.o: %.c Include/galaxy/galaxy.h Include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -218,9 +260,9 @@ Tools/galaxyctl: Tools/galaxyctl.o
 Settings/settings.o: Include/galaxy/components.h Include/galaxy/cairo_draw.h
 
 Components/%.o: Components/%.c Components/components_internal.h \
-                 Include/galaxy/components.h Include/galaxy/galaxy.h \
-                 Include/galaxy/cairo_draw.h \
-                 Include/galaxy/default_config_value.h | check-deps
+		 Include/galaxy/components.h Include/galaxy/galaxy.h \
+		 Include/galaxy/cairo_draw.h \
+		 Include/galaxy/default_config_value.h | check-deps
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # --- AddressSanitizer build --------------------------------------------
@@ -231,10 +273,11 @@ Components/%.o: Components/%.c Components/components_internal.h \
 # the tree ready for a normal build again.  Use: make asan
 asan:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
+	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools Tests/xsettings-test
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0 \
+	LSAN_OPTIONS=suppressions=$(CURDIR)/Tests/asan-suppressions.txt \
 	UBSAN_OPTIONS=print_stacktrace=1 \
-	./Tests/smoke.sh
+	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
 	@echo "asan: clean (no leaks, no UB, all assertions passed)"
 	$(MAKE) clean
 
@@ -243,6 +286,8 @@ asan:
 test: galaxy tools Tests/xsettings-test
 	bash ./Tests/session-environment.sh
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
+	bash ./Tests/session-test.sh
+	bash ./Tests/polkit-test.sh
 
 Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
 	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< $(LIBS)
@@ -263,6 +308,11 @@ install: all
 	install -m 755 Tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
 	install -m 755 Tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
 	install -m 755 Tools/galaxy-session $(DESTDIR)$(PREFIX)/bin/galaxy-session
+	# optional, present only when GTK3 was available at build time:
+	if [ -x Tools/galaxy-sni-menu ]; then \
+		install -m 755 Tools/galaxy-sni-menu \
+			$(DESTDIR)$(PREFIX)/bin/galaxy-sni-menu; \
+	fi
 	install -d $(DESTDIR)$(DATADIR)/galaxyshell
 	install -m 644 Include/galaxy/default_config_value.h \
 		$(DESTDIR)$(DATADIR)/galaxyshell/default_config_value.h
@@ -306,7 +356,7 @@ install: all
 # Remove build outputs and test artifacts.
 clean:
 	rm -f $(GALAXY_OBJ) Tools/*.o Tests/*.o galaxy $(TOOLS) \
-	    Tests/xsettings-test
+	    Tools/galaxy-sni-menu Tests/xsettings-test
 	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------
@@ -319,16 +369,126 @@ check-anim: Tests/anim-test.c Common/anim.c Include/galaxy/galaxy.h | check-deps
 	Tests/anim-test
 	rm -f Tests/anim-test
 
+# --- Dirty-rectangle set check -----------------------------------------
+# Numerical checks of Common/dirty.c — the merging, capacity and full-
+# fallback rules behind partial panel repaints.  Needs no display;
+# a failed check prints FAIL and fails the target.  Use: make check-dirty
+check-dirty: Tests/dirty-test.c Common/dirty.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/dirty-test \
+	    Tests/dirty-test.c Common/dirty.c $(LIBS)
+	Tests/dirty-test
+	rm -f Tests/dirty-test
+
+# --- GTK theme parser check ---------------------------------------------
+# The @define-color scanner behind the theme-aware palette: a fixture
+# theme with known colors (split across an @import) must load back
+# exactly.  Needs no display.  Use: make check-gtktheme
+check-gtktheme: Tests/gtktheme-test.c Common/gtktheme.c \
+	       Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/gtktheme-test \
+	    Tests/gtktheme-test.c Common/gtktheme.c $(LIBS)
+	Tests/gtktheme-test
+	rm -f Tests/gtktheme-test
+
+Tools/mock-systembus: Tests/mock-systembus.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CFLAGS) -o $@ Tests/mock-systembus.c $(LIBS)
+
+Tools/mock-polkit: Tests/mock-polkit.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CFLAGS) -o $@ Tests/mock-polkit.c $(LIBS)
+
+Tools/selbox-test: Tests/selbox-test.c | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ Tests/selbox-test.c $(LIBS)
+
 # --- Cairo-only lint for panel surfaces -------------------------------
 # Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code
 # may call Xrender or Xft directly — all of it draws through the Cairo
 # canvas (Common/draw.c).  This gate fails the build on any relapse.
 check-cairo:
 	@if grep -rn --include='*.c' --include='*.h' \
-	        -e 'Xft' -e 'XRender' Panel/ Applets/ Icons/; then \
+		-e 'Xft' -e 'XRender' Panel/ Applets/ Icons/; then \
 	    echo "check-cairo: FAIL (panel-surface code references Xft/XRender)" >&2; \
 	    exit 1; \
 	fi
 	@echo "check-cairo: clean (panel surfaces draw through Cairo only)"
 
-.PHONY: all clean tools test asan install check-cairo check-anim check-deps fetch-assets
+# --- Runtime library prerequisite list ---------------------------------
+# Every library the shell and its helpers need at RUN time, on a
+# Debian/Ubuntu machine, and the package that provides it.  Two kinds:
+#
+#   LINKED   — resolved by the dynamic linker at process start; a
+#              missing one means "galaxy: command not found"-style
+#              loader errors and the session dies instantly.
+#              (= what $(LIBS) pulls in through pkg-config)
+#   DLOPENED — loaded lazily by the shell itself (compositor, icons,
+#              idle, cursor); a missing one degrades a feature
+#              (no compositing, no SVG icons, no idle timer...).
+#
+# HELPER BINS are external programs the shell execs at runtime:
+#   /usr/sbin/unix_chkpwd            screen-lock password verification
+#   /usr/lib/polkit-1/polkit-agent-helper-1   polkit authentication
+#   nm-applet, pasystray             supervised tray applets (optional)
+#
+# check-runtime verifies each DLOPENED soname is loadable and each
+# helper binary exists (helpers missing only WARN — a lock without a
+# checker refuses to lock rather than locking the user out, and polkit
+# goes dormant gracefully — while a missing library FAILS the build,
+# because the binary would not run).
+RUNTIME_LINK_LIBS := libX11.so.6 libXrender.so.1 libXft.so.2 \
+		     libXext.so.6 libXrandr.so.2 libGL.so.1 \
+		     libdbus-1.so.3 libcairo.so.2 libpangocairo-1.0.so.0 \
+		     libpango-1.0.so.0 libgobject-2.0.so.0 libglib-2.0.so.0 \
+		     libfontconfig.so.1 libfreetype.so.6 libharfbuzz.so.0
+RUNTIME_DLOPEN_LIBS := libXcomposite.so.1 libXdamage.so.1 \
+		       libXfixes.so.3 libXss.so.1 libXcursor.so.1 \
+		       libz.so.1 libgdk_pixbuf-2.0.so.0
+RUNTIME_HELPER_BINS := /usr/sbin/unix_chkpwd \
+		       /usr/lib/polkit-1/polkit-agent-helper-1
+
+# The apt packages behind the lists above (Debian/Ubuntu 24.04+ names;
+# the t64 suffix on some arm builds aside, these are stable):
+#   build+linked:  libx11-dev libxrender-dev libxft-dev libxext-dev
+#                  libxrandr-dev libgl-dev libdbus-1-dev
+#                  libcairo2-dev libpango1.0-dev libfontconfig-dev
+#                  libfreetype-dev libharfbuzz-dev
+#   dlopen'd:      libxcomposite1 libxdamage1 libxfixes3 libxss1
+#                  libxcursor1 zlib1g libgdk-pixbuf-2.0-0
+#   helper bins:   libpam-modules-bin polkitd
+#   optional:      libgtk-3-dev (native-GTK tray menus: Tools/galaxy-sni-menu)
+#                  network-manager-gnome (nm-applet) pasystray
+# One-shot install line:
+#   sudo apt install build-essential pkg-config git \
+#     libx11-dev libxrender-dev libxft-dev libxext-dev libxrandr-dev \
+#     libgl-dev libdbus-1-dev libcairo2-dev libpango1.0-dev \
+#     libfontconfig-dev libfreetype-dev libharfbuzz-dev \
+#     libxcomposite1 libxdamage1 libxfixes3 libxss1 libxcursor1 \
+#     zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd \
+#     libgtk-3-dev network-manager-gnome pasystray
+RUNTIME_PKGBRIEF := "libx11-dev libxrender-dev libxft-dev libxext-dev libxrandr-dev libgl-dev libdbus-1-dev libcairo2-dev libpango1.0-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libxcomposite1 libxdamage1 libxfixes3 libxss1 libxcursor1 zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd libgtk-3-dev"
+
+check-runtime:
+	@set -eu; \
+	missing=0; \
+	for lib in $(RUNTIME_LINK_LIBS) $(RUNTIME_DLOPEN_LIBS); do \
+		if ! ldconfig -p 2>/dev/null | grep -q "$$lib"; then \
+			echo "check-runtime: MISSING runtime library: $$lib" >&2; \
+			missing=1; \
+		fi; \
+	done; \
+	if [ "$$missing" -ne 0 ]; then \
+		echo "check-runtime: install the runtime packages above, then retry." >&2; \
+		echo "check-runtime: apt install $(RUNTIME_PKGBRIEF)" >&2; \
+		exit 1; \
+	fi; \
+	for bin in $(RUNTIME_HELPER_BINS); do \
+		if [ ! -x "$$bin" ]; then \
+			case "$$bin" in \
+			*unix_chkpwd*) \
+				echo "check-runtime: WARNING: $$bin not found — the screen lock will REFUSE to lock (install libpam-modules-bin)" >&2 ;; \
+			*polkit*) \
+				echo "check-runtime: note: $$bin not found — polkit authentication dialogs stay dormant (install polkitd)" >&2 ;; \
+			esac; \
+		fi; \
+	done
+	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
+
+.PHONY: all clean tools test asan install check-cairo check-anim check-deps check-gtktheme check-runtime fetch-assets

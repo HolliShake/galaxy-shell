@@ -82,8 +82,22 @@ static bool setting_is(const unsigned char *data, size_t length,
     return false;
 }
 
-int main(void)
+/*
+ * usage: xsettings-test [expected-gtk-theme [expected-icon-theme]]
+ *
+ * The expected values default to the compile-time defaults; passing
+ * them on the command line is how the smoke suite asserts that the
+ * PUBLISHED settings follow the CONFIGURED [gtk]/[icons] themes (the
+ * narrow-config run points XDG_CONFIG_HOME at a config with a custom
+ * [gtk] theme and asserts it landed in Net/ThemeName).
+ */
+int main(int argc, char **argv)
 {
+    const char *want_gtk_theme = argc > 1 ? argv[1]
+                                       : DEFAULT_CONFIG_GTK_THEME;
+    const char *want_icon_theme = argc > 2 ? argv[2]
+                                       : DEFAULT_CONFIG_ICONS_THEME;
+
     Display *display = XOpenDisplay(NULL);
     if (!display) {
         fprintf(stderr, "xsettings-test: cannot open display\n");
@@ -113,9 +127,9 @@ int main(void)
     bool valid = status == Success && actual_type == property &&
                  actual_format == 8 && remaining == 0 && data &&
                  setting_is(data, count, "Net/ThemeName",
-                            DEFAULT_CONFIG_GTK_THEME) &&
+                            want_gtk_theme) &&
                  setting_is(data, count, "Net/IconThemeName",
-                            DEFAULT_CONFIG_ICONS_THEME) &&
+                            want_icon_theme) &&
                  setting_is(data, count, "Gtk/CursorThemeName",
                             DEFAULT_CONFIG_CURSOR_THEME);
     if (data)

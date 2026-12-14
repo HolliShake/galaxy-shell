@@ -28,7 +28,8 @@ cat >"$TMP/bin/dbus-update-activation-environment" <<'MOCK_DBUS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >"$GALAXY_TEST_ACTIVATION_ARGS"
 printf '%s\n' \
-    "$GALAXY_SESSION" "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
+    "$GALAXY_SESSION" "$GDK_BACKEND" "${WAYLAND_DISPLAY-unset}" \
+    "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
     "$XCURSOR_PATH" \
     "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
     "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" "$DISPLAY" \
@@ -49,7 +50,8 @@ MOCK_GSETTINGS
 cat >"$TMP/bin/galaxy" <<'MOCK_GALAXY'
 #!/usr/bin/env bash
 printf '%s\n' \
-    "$GALAXY_SESSION" "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
+    "$GALAXY_SESSION" "$GDK_BACKEND" "${WAYLAND_DISPLAY-unset}" \
+    "$GTK_THEME" "$GTK_THEME_PATH" "$XCURSOR_THEME" \
     "$XCURSOR_PATH" \
     "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" \
     "$DESKTOP_SESSION" "$XDG_SESSION_TYPE" \
@@ -68,6 +70,8 @@ test_path="$TMP/bin:/usr/bin:/bin"
 env -i \
     PATH="$test_path" \
     DISPLAY=":95" \
+    GDK_BACKEND=wayland \
+    WAYLAND_DISPLAY=wayland-test \
     XDG_CONFIG_HOME="$TMP/config" \
     XDG_DATA_HOME="$TMP/data" \
     XDG_CURRENT_DESKTOP="XFCE" \
@@ -83,6 +87,8 @@ env -i \
 grep -qx -- '--systemd --all' "$TMP/activation-args"
 printf '%s\n' \
     1 \
+    x11 \
+    unset \
     "$gtk_theme" \
     "/usr/local/share/themes:/usr/share/themes:/usr/local/share/themes:/usr/share/themes:$TMP/data/themes" \
     "$cursor_theme" \
@@ -103,7 +109,7 @@ printf '%s\n' \
 diff -u "$TMP/expected-activation-env" "$TMP/activation-env"
 cp "$TMP/shell-env" "$TMP/actual-shell-env"
 {
-    head -n 9 "$TMP/expected-activation-env"
+    head -n 11 "$TMP/expected-activation-env"
     tail -n 8 "$TMP/expected-activation-env"
 } >"$TMP/expected-shell-env"
 diff -u "$TMP/expected-shell-env" "$TMP/actual-shell-env"

@@ -300,6 +300,8 @@ static Time x11_server_time(Window w)
     return ev.xproperty.time;
 }
 
+static void xsettings_publish(void);      /* defined right below init */
+
 static void x11_xsettings_init(void)
 {
     char selection_name[32];
@@ -311,31 +313,11 @@ static void x11_xsettings_init(void)
         return;
     }
 
-    XsBuf buf;
-    xs_begin(&buf);
-    xs_string(&buf, "Net/ThemeName", DEFAULT_CONFIG_GTK_THEME);
-    xs_string(&buf, "Net/IconThemeName", DEFAULT_CONFIG_ICONS_THEME);
-    xs_string(&buf, "Gtk/CursorThemeName", DEFAULT_CONFIG_CURSOR_THEME);
-#ifdef GALAXY_CURSOR_SIZE
-    xs_int(&buf, "Gtk/CursorThemeSize", GALAXY_CURSOR_SIZE);
-#endif
-    if (!xs_finish(&buf)) {
-        warn("could not build XSETTINGS data", nullptr, nullptr);
-        free(buf.data);
-        return;
-    }
-
     xsettings_window = XCreateSimpleWindow(dpy, root, -1, -1, 1, 1, 0, 0, 0);
     if (xsettings_window == None) {
         warn("could not create XSETTINGS window", nullptr, nullptr);
-        free(buf.data);
         return;
     }
-
-    Atom property = XInternAtom(dpy, "_XSETTINGS_SETTINGS", False);
-    XChangeProperty(dpy, xsettings_window, property, property, 8,
-                    PropModeReplace, buf.data, (int)buf.len);
-    free(buf.data);
 
     Time now = x11_server_time(xsettings_window);
     XSetSelectionOwner(dpy, selection, xsettings_window, now);
@@ -347,6 +329,8 @@ static void x11_xsettings_init(void)
         return;
     }
 
+    xsettings_publish();               /* the current config's settings */
+
     XEvent announce = { 0 };
     announce.xclient.type = ClientMessage;
     announce.xclient.window = root;
@@ -357,6 +341,54 @@ static void x11_xsettings_init(void)
     announce.xclient.data.l[2] = (long)xsettings_window;
     XSendEvent(dpy, root, False, StructureNotifyMask, &announce);
     XFlush(dpy);
+}
+
+/*
+ * xsettings_publish() — (re)build the settings blob and install it on
+ * the manager window.  The values come from the CONFIG (not compile-
+ * time defaults) so [gtk] theme / [icons] theme reach every GTK client
+ * through the one channel GTK actually watches; the first publication
+ * happens in backend_x11_theme_init() (after config_load()) and every
+ * later one — with a fresh serial, so running clients re-read — from
+ * backend_x11_xsettings_refresh() when the config generation moves.
+ */
+static void xsettings_publish(void)
+{
+    if (xsettings_window == None)
+        return;
+
+    /* the serial lives at bytes 4..8 of the header; each publication
+     * bumps it so running GTK clients notice the PropertyNotify and
+     * re-read the blob (that is how a live theme switch lands) */
+    static uint32_t serial = 0;
+    serial++;
+
+    const char *gtk_theme = cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
+    const char *icons_theme = cfg_str("icons.theme",
+                                     DEFAULT_CONFIG_ICONS_THEME);
+
+    XsBuf buf;
+    xs_begin(&buf);
+    if (!buf.ok || !buf.data)
+        return;                          /* allocation failed: skip this one */
+    xs_put_u32(buf.data + 4, serial, buf.little_endian);
+    xs_string(&buf, "Net/ThemeName", gtk_theme);
+    xs_string(&buf, "Net/IconThemeName", icons_theme);
+    xs_string(&buf, "Gtk/CursorThemeName", DEFAULT_CONFIG_CURSOR_THEME);
+#ifdef GALAXY_CURSOR_SIZE
+    xs_int(&buf, "Gtk/CursorThemeSize", GALAXY_CURSOR_SIZE);
+#endif
+    if (!xs_finish(&buf)) {
+        warn("could not build XSETTINGS data", nullptr, nullptr);
+        free(buf.data);
+        return;
+    }
+    Atom property = XInternAtom(dpy, "_XSETTINGS_SETTINGS", False);
+    XChangeProperty(dpy, xsettings_window, property, property, 8,
+                    PropModeReplace, buf.data, (int)buf.len);
+    free(buf.data);
+    XFlush(dpy);          /* the PropertyNotify on the manager window is
+                            * what makes running clients re-read the blob */
 }
 
 /* ------------------------------------------------------------------ */
@@ -474,13 +506,20 @@ static void x11_gtk_theme_init(void)
     }
 }
 
-/* GalaxyShell owns the session, so applications launched from it
- * should inherit the same theme and cursor selection.  No X
- * connection is needed, so this runs before XOpenDisplay(). */
+/*
+ * x11_session_theme_init() — the session environment every shell-
+ * launched application inherits.  Runs AFTER config_load() (it is
+ * called from backend_x11_theme_init()): the exported GTK theme is the
+ * CONFIGURED one ([gtk] theme), which is also what the XSETTINGS
+ * publication below says — one source of truth, the config.  No X
+ * connection is needed, but the shell's own env is what the launcher
+ * and the tray applets inherit, so it runs before any child is born.
+ */
 static void x11_session_theme_init(void)
 {
+    const char *gtk_theme = cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
     setenv("XCURSOR_THEME", DEFAULT_CONFIG_CURSOR_THEME, 1);
-    setenv("GTK_THEME", DEFAULT_CONFIG_GTK_THEME, 1);
+    setenv("GTK_THEME", gtk_theme, 1);
 
     /* GTK3/4 find themes through XDG_DATA_DIRS (<dir>/themes) */
     env_prepend_path("XDG_DATA_DIRS", GALAXY_DATA_DIR,
@@ -564,8 +603,6 @@ static void x11_lock_init(void)
 
 static bool x11_connect(void)
 {
-    x11_session_theme_init();
-
     dpy = XOpenDisplay(nullptr);
     if (!dpy)
         return false;
@@ -574,7 +611,9 @@ static bool x11_connect(void)
     sw = DisplayWidth(dpy, nscreen);
     sh = DisplayHeight(dpy, nscreen);
     x11_lock_init();
-    x11_xsettings_init();
+    /* the XSETTINGS manager claim also moved to backend_x11_theme_init():
+     * its publication carries the configured [gtk]/[icons] themes, and
+     * the config is only read after the display is open */
 
     /* 32-bit ARGB visual for glass surfaces when a compositor is up */
     XVisualInfo vinfo;
@@ -1125,4 +1164,37 @@ GalaxyBackend *backend = &backend_x11;
 bool backend_x11_init(void)
 {
     return backend_x11.connect();
+}
+
+/*
+ * backend_x11_theme_init() — the theme plumbing that needs the config:
+ * the session environment (GTK_THEME, XDG_DATA_DIRS, the ~/.config/gtk
+ * symlinks) and the XSETTINGS manager claim (Net/ThemeName and friends
+ * published from [gtk]/[icons]).  main() calls this once, right after
+ * config_load() — the display is already open, the config is in the
+ * store, and no child process has been launched yet.
+ */
+void backend_x11_theme_init(void)
+{
+    x11_session_theme_init();
+    x11_xsettings_init();
+}
+
+/*
+ * backend_x11_xsettings_refresh() — live theme switch: when the config
+ * generation moved (Settings GUI save, SIGHUP reload), re-publish the
+ * XSETTINGS blob with a fresh serial; the PropertyNotify on the manager
+ * window makes every running GTK client (nm-applet, pasystray, ...)
+ * re-read Net/ThemeName and follow the new theme without a restart.
+ * Cheap when nothing changed: one integer compare.
+ */
+void backend_x11_xsettings_refresh(void)
+{
+    static unsigned published_gen = 0;
+    if (xsettings_window == None)
+        return;                         /* someone else owns the manager */
+    if (published_gen == config_generation())
+        return;
+    published_gen = config_generation();
+    xsettings_publish();
 }

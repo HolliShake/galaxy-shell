@@ -20,6 +20,7 @@
 static struct {
     bool present;                    /* a successful read happened   */
     bool online;                      /* logind said UPower lives     */
+    bool refresh_pending;            /* PropertiesChanged: re-read   */
     int capacity;                     /* 0..100                       */
     bool charging, full;
     long seconds_left;                /* TimeToEmpty / TimeToFull     */
@@ -133,7 +134,11 @@ static bool read_all(DBusMessage *reply)
 }
 
 /*
- * upower_handler() — PropertiesChanged on the DisplayDevice.
+ * upower_handler() — PropertiesChanged on the DisplayDevice.  Only
+ * latches a flag: the re-read itself is a BLOCKING call, and libdbus
+ * is not reentrant — running it from inside the dispatch handler
+ * re-enters the connection and crashes.  upower_tick() performs the
+ * refresh from the main loop.
  */
 static bool upower_handler(DBusMessage *message, void *user)
 {
@@ -145,10 +150,7 @@ static bool upower_handler(DBusMessage *message, void *user)
     const char *path = dbus_message_get_path(message);
     if (!path || strcmp(path, UPOWER_DEV) != 0)
         return false;
-    /* the changed dict is arg 2 of PropertiesChanged: re-read the
-     * whole device instead of parsing deltas — one round-trip per
-     * change is nothing for a battery */
-    upower_refresh();
+    s.refresh_pending = true;               /* re-read on the next tick */
     return true;
 }
 
@@ -225,6 +227,19 @@ void upower_init(void)
     upower_refresh();
     if (s.online)
         fprintf(stderr, GALAXY_NAME ": UPower battery feed enabled\n");
+}
+
+/*
+ * upower_tick() — once per main-loop pass: perform a PropertiesChanged-
+ * triggered re-read OUTSIDE the dispatch handler (libdbus is not
+ * reentrant; the blocking GetAll belongs on the main loop).
+ */
+void upower_tick(void)
+{
+    if (s.refresh_pending) {
+        s.refresh_pending = false;
+        upower_refresh();
+    }
 }
 
 void upower_shutdown(void)

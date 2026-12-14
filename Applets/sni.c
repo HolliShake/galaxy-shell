@@ -21,10 +21,10 @@
  *   - icons: a themed IconName (the item's private IconThemePath is
  *     searched first) as a Cairo surface, else the IconPixmap that
  *     travels on the wire
- *   - left and right click open the item's DBusMenu when it publishes one
- *     (Applets/sni_menu.c) — such items have no Activate or ContextMenu
- *     method; otherwise Activate / ContextMenu, middle →
- *     SecondaryActivate, wheel → Scroll
+ *   - left click calls Activate first, falling back to the item's DBusMenu
+ *     only when Activate is unimplemented; right click opens a published
+ *     DBusMenu or calls ContextMenu when there is no menu
+ *   - middle click → SecondaryActivate, wheel → Scroll
  *   - hover shows the item's ToolTip in the OSD
  *
  * No call ever blocks and no call installs a libdbus callback.  Every
@@ -47,7 +47,10 @@
 
 #define SNI_MAX_ITEMS        16
 #define SNI_ICON_SIZE        22      /* matches TRAY_ICON_SIZE */
-#define SNI_PIXMAP_MAX     (64 * 64 * 4 + 16)
+/* appindicator clients (pasystray, nm-applet through libappindicator)
+ * publish wire pixmaps well past 64x64; accept up to 128x128-worth of
+ * pixels plus slack, and still reject anything larger. */
+#define SNI_PIXMAP_MAX   (128 * 128 * 4 + 16)
 #define SNI_CALL_TIMEOUT   1000      /* ms to answer a call before we drop it */
 #define SNI_GIVE_UP           3     /* unanswered property reads, then drop */
 #define SNI_INTERFACE "org.kde.StatusNotifierItem"
@@ -73,6 +76,7 @@ typedef struct {
     char icon_name[128];           /* IconName (themed, or a path)    */
     char icon_path[256];           /* IconThemePath                   */
     char menu[192];                /* DBusMenu object path, '' = none */
+    bool item_is_menu;             /* SNI ItemIsMenu property         */
     cairo_surface_t *icon;         /* the named icon from the theme   */
     cairo_surface_t *pixmap;       /* decoded IconPixmap (owned)      */
     SniRequest *request;           /* property read in flight, null = none */
@@ -87,6 +91,14 @@ typedef struct {
     int slot;
     unsigned gen;
 } SniTicket;
+
+typedef struct {
+    int slot;
+    unsigned gen;
+    int px, py;
+    int fallback_x;
+    Time time;
+} SniClickTicket;
 
 static DBusConnection *bus;
 static int bus_fd = -1;
@@ -435,6 +447,10 @@ static bool sni_apply_property(SniItem *item, const char *key,
         /* the spec says object path; items built on older toolkits send
          * the same value as a string */
         sni_copy_string(value, item->menu, sizeof item->menu);
+    } else if (!strcmp(key, "ItemIsMenu") && type == DBUS_TYPE_BOOLEAN) {
+        dbus_bool_t item_is_menu = FALSE;
+        dbus_message_iter_get_basic(value, &item_is_menu);
+        item->item_is_menu = item_is_menu != FALSE;
     } else if (!strcmp(key, "ToolTip")) {
         /* (s(iiay)ss): icon, pixmap, title, description */
         DBusMessageIter tip;
@@ -457,8 +473,13 @@ static bool sni_apply_property(SniItem *item, const char *key,
  * first: an application that ships its own icons points at its private
  * directory, which no theme lookup knows about.  An IconName that is
  * an absolute path is a file; anything else goes through the theme
- * search.  Nothing found leaves <icon> null and the wire pixmap (or the
- * placeholder) is painted instead.
+ * search.  GThemedIcon-style suffix variants follow: appindicator
+ * clients (pasystray, nm-applet) publish the bare name —
+ * "audio-volume-muted" — while the installed theme ships the "-panel"
+ * and "-symbolic" spellings of the same icon, so when the bare name
+ * misses, the conventional suffixes are probed in order through the
+ * same theme lookup.  Nothing found leaves <icon> null and the wire
+ * pixmap (or the placeholder) is painted instead.
  */
 static void sni_resolve_icon(SniItem *item)
 {
@@ -471,6 +492,17 @@ static void sni_resolve_icon(SniItem *item)
                                         SNI_ICON_SIZE);
         if (!named)
             named = icon_surface(item->icon_name, SNI_ICON_SIZE);
+        /* bare name missed: probe the themed spellings, most specific
+         * first — exactly the fallbacks GThemedIcon clients expect */
+        static const char *variants[] = {
+            "-panel", "-symbolic", "-fallback", nullptr
+        };
+        char probe[160];               /* icon_name is 128 bytes */
+        for (int i = 0; !named && variants[i]; i++) {
+            snprintf(probe, sizeof probe, "%s%s",
+                     item->icon_name, variants[i]);
+            named = icon_surface(probe, SNI_ICON_SIZE);
+        }
     }
     if (item->icon)
         cairo_surface_destroy(item->icon);
@@ -528,6 +560,7 @@ static void properties_done(DBusMessage *reply, void *user)
     char menu_before[192];           /* an open menu belongs to this path */
     snprintf(menu_before, sizeof menu_before, "%s", item->menu);
     item->icon_name[0] = item->icon_path[0] = item->menu[0] = '\0';
+    item->item_is_menu = false;
     if (item->pixmap) {
         cairo_surface_destroy(item->pixmap);
         item->pixmap = nullptr;
@@ -681,6 +714,12 @@ static void sni_add(const char *service, const char *path, const char *owner)
     snprintf(item->owner, sizeof item->owner, "%s", owner ? owner : "");
     snprintf(item->path, sizeof item->path, "%s", path);
     snprintf(item->status, sizeof item->status, "Active");
+
+    /* GALAXY_SNI_DEBUG=1: the slot, bus name and menu path of every
+     * registration — diagnosing which tray icon sits where. */
+    if (getenv("GALAXY_SNI_DEBUG"))
+        fprintf(stderr, GALAXY_NAME ": SNI slot %d <- %s %s\n",
+                slot, item->service, item->path);
 
     sni_emit("StatusNotifierItemRegistered", item->service);
     if (!item->owner[0])
@@ -1264,6 +1303,7 @@ void sni_shutdown(void)
     if (!bus)
         return;
     sni_menu_shutdown();                     /* it may be waiting on a call */
+    sni_gtk_shutdown();                      /* the readiness pipe, if any */
     for (int i = 0; i < SNI_MAX_ITEMS; i++)
         items[i].alive = false;              /* first: their pending reads
                                               * must not count as failures */
@@ -1373,13 +1413,72 @@ int sni_paint(Window w, int x, int y)
     return x;
 }
 
+static void sni_open_menu(int slot, int px, int py, int fallback_x,
+                          unsigned button, Time time)
+{
+    if (sni_gtk_menu_spawn(slot, px, py, fallback_x, button, time))
+        return;
+    sni_menu_open(slot, fallback_x, SNI_ICON_SIZE);
+}
+
+static void sni_activate_done(DBusMessage *reply, void *user)
+{
+    SniClickTicket *ticket = user;
+    int slot = ticket->slot;
+    if (slot >= 0 && slot < SNI_MAX_ITEMS) {
+        SniItem *item = &items[slot];
+        const char *error = reply ? dbus_message_get_error_name(reply) : nullptr;
+        if (item->alive && item->gen == ticket->gen && item->menu[0] &&
+                error && strcmp(error, DBUS_ERROR_UNKNOWN_METHOD) == 0) {
+            if (getenv("GALAXY_SNI_DEBUG"))
+                fprintf(stderr, GALAXY_NAME ": SNI Activate is unimplemented; "
+                        "opening menu for %s\n", item->service);
+            sni_open_menu(slot, ticket->px, ticket->py,
+                          ticket->fallback_x, Button1, ticket->time);
+        }
+    }
+    free(ticket);
+}
+
+static void sni_activate(SniItem *item, int slot, int px, int py,
+                         int slot_x, int xembed_end, Time time)
+{
+    DBusMessage *call = dbus_message_new_method_call(
+        item->service, item->path, SNI_INTERFACE, "Activate");
+    if (!call)
+        return;
+    int32_t x = px - slot_x;
+    int32_t y = py - (panel_height() - SNI_ICON_SIZE) / 2;
+    if (!dbus_message_append_args(call, DBUS_TYPE_INT32, &x,
+                                  DBUS_TYPE_INT32, &y, DBUS_TYPE_INVALID)) {
+        dbus_message_unref(call);
+        return;
+    }
+
+    SniClickTicket *ticket = nullptr;
+    if (item->menu[0]) {
+        ticket = xmalloc(sizeof *ticket);
+        *ticket = (SniClickTicket){
+            .slot = slot,
+            .gen = item->gen,
+            .px = px,
+            .py = py,
+            .fallback_x = tray_sni_zone_x() + (slot_x - xembed_end),
+            .time = time,
+        };
+    }
+    if (!sni_request(call, SNI_CALL_TIMEOUT, ticket ? sni_activate_done : nullptr,
+                     ticket))
+        free(ticket);
+    dbus_message_unref(call);
+}
+
 /*
- * sni_button() — a press on the tray host window landed in the SNI
- * zone (px >= xembed_end): route it as the SNI protocol defines.
- * Everything is sent without waiting; the item's answer, an error
- * included, lands as an ordinary reply and is dropped.
+ * sni_button() — route a press on the tray host's SNI zone according to
+ * the StatusNotifierItem click contract. Menu-only AppIndicators fall
+ * back to their DBusMenu when Activate answers UnknownMethod.
  */
-void sni_button(int px, int py, int xembed_end, unsigned button)
+void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
 {
     int slot_x = 0;
     SniItem *item = sni_at_tray_x(px, xembed_end, &slot_x);
@@ -1405,18 +1504,30 @@ void sni_button(int px, int py, int xembed_end, unsigned button)
     if (button != Button1 && button != Button3)
         return;
 
-    /* Items that publish a menu have no Activate / ContextMenu method
-     * to call (asking is answered with an error): they get the menu,
-     * on left and right click alike. */
-    if (item->menu[0]) {
-        sni_menu_open((int)(item - items),
-                      tray_sni_zone_x() + (slot_x - xembed_end), SNI_ICON_SIZE);
+    if (getenv("GALAXY_SNI_DEBUG"))
+        fprintf(stderr, GALAXY_NAME ": SNI click px=%d py=%d slot=%td "
+                "button=%u menu='%s' service='%s'\n", px, py, item - items,
+                button, item->menu, item->service);
+
+    int slot = (int)(item - items);
+    if (button == Button1) {
+        if (item->menu[0] && item->item_is_menu) {
+            int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
+            sni_open_menu(slot, px, py, fallback_x, button, time);
+            return;
+        }
+        sni_activate(item, slot, px, py, slot_x, xembed_end, time);
+        return;
+    }
+    if (item->menu[0] && button == Button3) {
+        int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
+        sni_open_menu(slot, px, py, fallback_x, button, time);
         return;
     }
 
     DBusMessage *call = dbus_message_new_method_call(
         item->service, item->path, SNI_INTERFACE,
-        button == Button1 ? "Activate" : "ContextMenu");
+        "ContextMenu");
     if (call) {
         int32_t x = px - slot_x;         /* item-relative, as the spec wants */
         int32_t y = py - (panel_height() - SNI_ICON_SIZE) / 2;

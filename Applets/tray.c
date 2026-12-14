@@ -336,6 +336,21 @@ static void tray_applet_exec(const char *name, bool private_bus)
         perror(GALAXY_NAME ": could not configure tray applet environment");
         _exit(126);
     }
+    /* The icon and GTK themes reach the supervised applets through the
+     * shell's XSETTINGS (Net/ThemeName / Net/IconThemeName), which is
+     * the one source of truth; GTK_THEME is only the fallback channel
+     * GTK also reads — belt and suspenders for a child whose XSETTINGS
+     * handshake did not land.  Overwrite, so the value is exactly the
+     * CONFIGURED theme ([gtk] theme): an inherited stale GTK_THEME
+     * used to silently win over the config and give the applet a
+     * different theme than its menus (see the XSETTINGS publication in
+     * Backend/backend_x11.c — both read the same key). */
+    const char *gtk_theme = cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
+    if (gtk_theme && *gtk_theme &&
+            setenv("GTK_THEME", gtk_theme, 1) != 0) {
+        perror(GALAXY_NAME ": could not export GTK_THEME for tray applet");
+        _exit(126);
+    }
     int devnull = open("/dev/null", O_RDWR);
     if (devnull < 0) {
         perror(GALAXY_NAME ": could not open /dev/null for tray applet");
@@ -1025,6 +1040,46 @@ int tray_sni_zone_x(void)
  * plug visible; a plug unmapping itself makes it invisible until it asks
  * again.  An unmap the host issued is recognised by <shown> and ignored.
  */
+
+/*
+ * tray_forward_to_plug() — hand a ButtonPress that landed in the host's
+ * XEmbed zone to the plug under the pointer.  Legacy tray icons (the
+ * GtkStatusIcon clients — nm-applet, older applets) dock their plug
+ * WITHOUT selecting ButtonPressMask, so the X server delivers the press
+ * to this host (the parent) instead of the plug; without this
+ * forwarding the click was dropped in the host and the applet's own
+ * menu could never open.  The event is translated into the plug's
+ * coordinate space and sent with XSendEvent (GTK status icons handle
+ * it: the press pops their menu, the release closes it again).
+ */
+static void tray_forward_to_plug(XButtonEvent *press)
+{
+    Window rret, pret, *kids;
+    unsigned n;
+    if (!XQueryTree(dpy, s_traywin, &rret, &pret, &kids, &n))
+        return;
+    for (unsigned i = 0; i < n; i++) {
+        XWindowAttributes ca;
+        if (!XGetWindowAttributes(dpy, kids[i], &ca))
+            continue;
+        if (ca.class != InputOutput || ca.map_state != IsViewable)
+            continue;
+        if (press->x < ca.x || press->x >= ca.x + ca.width ||
+                press->y < ca.y || press->y >= ca.y + ca.height)
+            continue;
+
+        XButtonEvent ev = *press;
+        ev.window = kids[i];
+        ev.x = press->x - ca.x;
+        ev.y = press->y - ca.y;
+        ev.subwindow = None;
+        XSendEvent(dpy, kids[i], False, ButtonPressMask, (XEvent *)&ev);
+        XFlush(dpy);
+        break;                      /* one plug per press position */
+    }
+    XFree(kids);
+}
+
 bool tray_dispatch(XEvent *e)
 {
     if (!s_traywin)
@@ -1114,16 +1169,24 @@ bool tray_dispatch(XEvent *e)
     case MotionNotify:
     case LeaveNotify:
         /* the SNI zone of the host window: clicks/wheel route to the
-         * item, motion drives its tooltip dwell timer.  XEmbed icons
-         * are child windows and get their own events. */
+         * item, motion drives its tooltip dwell timer.  A press that
+         * lands in the XEmbed zone is FORWARDED to the plug under it
+         * (below), because legacy tray icons — GtkStatusIcon clients
+         * like nm-applet — draw their plug window without selecting
+         * ButtonPressMask: the X server delivers the press to the
+         * PARENT (this host) instead, and without the forwarding the
+         * click died here — the applet's own menu could never open. */
         if (e->xany.window != s_traywin)
             break;
         if (e->type == LeaveNotify)
             sni_leave();
-        else if (e->type == ButtonPress)
-            sni_button(e->xbutton.x, e->xbutton.y, s_xembed_end,
-                       e->xbutton.button);
-        else
+        else if (e->type == ButtonPress) {
+            if (e->xbutton.x < s_xembed_end)
+                tray_forward_to_plug(&e->xbutton);
+            else
+                sni_button(e->xbutton.x, e->xbutton.y, s_xembed_end,
+                           e->xbutton.button, e->xbutton.time);
+        } else
             sni_motion(e->xmotion.x, s_xembed_end);
         return true;
     }

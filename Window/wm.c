@@ -211,6 +211,7 @@ typedef enum {
     KA_SNAP_TL, KA_SNAP_TR, KA_SNAP_BL, KA_SNAP_BR,
     KA_NUDGE_LEFT, KA_NUDGE_RIGHT, KA_NUDGE_UP, KA_NUDGE_DOWN,
     KA_WS, KA_SEND_WS,                       /* arg = workspace index   */
+    KA_LOCK,                                  /* screen lock (Sec 4)      */
     KA_QUIT,
 } KeyAction;
 
@@ -273,6 +274,7 @@ static const struct {
     { "send_7", KA_SEND_WS, 6, "super+shift+7" },
     { "send_8", KA_SEND_WS, 7, "super+shift+8" },
     { "send_9", KA_SEND_WS, 8, "super+shift+9" },
+    { "lock",           KA_LOCK,        0, "super+escape" },
     { "quit",           KA_QUIT,        0, "super+shift+escape" },
 };
 
@@ -1068,6 +1070,7 @@ void wm_switch_ws(int target, bool show_osd)
         ewmh_update_active();
     }
     ewmh_update_current_desktop();
+    ipc_emit_workspace(ws_current);       /* Sec 9: subscribed bars */
     panel_update();                           /* pills: the active one moved */
     taskbar_update();                         /* buttons: new desktop's set */
     if (show_osd)
@@ -1487,6 +1490,9 @@ static void wm_key(XKeyEvent *e)
     case KA_SEND_WS:
         if (b->arg < ws_count && g_focused)
             wm_send_to_ws(g_focused, b->arg);
+        break;
+    case KA_LOCK:
+        lock_screen_show();
         break;
     case KA_QUIT:
         wm_quit_graceful();

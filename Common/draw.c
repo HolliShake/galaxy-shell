@@ -494,6 +494,45 @@ void gdraw_clip_pop(Window w)
         cairo_restore(c->cr);
 }
 
+/*
+ * gdraw_clip_rects() — clip to the union of N rectangles in ONE save:
+ * the entry point the bounded dirty-rectangle set (GalaxyDirty,
+ * Common/dirty.c) uses to limit a repaint to the damaged pixels.  All
+ * the rectangles go into ONE path first and a single cairo_clip() then
+ * takes the path's fill area — the union of the rectangles, exactly
+ * what a multi-region dirty set needs (the rectangles are disjoint by
+ * construction).  The clip cannot be applied per rectangle:
+ * cairo_clip() consumes the current path, so successive
+ * rectangle+clip pairs would INTERSECT the rectangles and a dirty pass
+ * over disjoint damage would end up clipping everything out.  Like
+ * gdraw_clip_push(), pair with gdraw_clip_pop(); n <= 0 or
+ * all-degenerate rectangles clip everything out (the same degenerate
+ * contract gdraw_clip_push() has for empty rectangles).
+ */
+void gdraw_clip_rects(Window w, const GalaxyRect *rects, int n)
+{
+    Canvas *c = canvas_get(w);
+    if (!c)
+        return;
+    cairo_save(c->cr);
+    bool any = false;
+    if (rects && n > 0)
+        for (int i = 0; i < n; i++) {
+            if (rects[i].width < 1 || rects[i].height < 1)
+                continue;
+            cairo_rectangle(c->cr, rects[i].x, rects[i].y,
+                            rects[i].width, rects[i].height);
+            any = true;
+        }
+    if (any)
+        cairo_clip(c->cr);
+    else {
+        cairo_new_sub_path(c->cr);         /* empty clip: draw nothing */
+        cairo_clip(c->cr);
+    }
+    c->last_used = ++s_canvas_clock;
+}
+
 /* ------------------------------------------------------------------ */
 /* Primitives                                                           */
 /* ------------------------------------------------------------------ */

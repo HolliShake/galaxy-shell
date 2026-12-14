@@ -27,7 +27,11 @@
  *   PAL_BG     background              PAL_FRAME_BG raised surface
  *   PAL_PANEL  panel surface           PAL_DANGER    red
  *
- * The shell intentionally uses the fixed Gruvbox dark palette.
+ * The base palette is the fixed Gruvbox dark scheme; with
+ * [gtk] follow_theme on, palette_apply_gtk() replaces the structural
+ * roles with the active GTK theme's colors (Common/gtktheme.c) so the
+ * shell-drawn surfaces match the theme the applets' own GTK windows
+ * use — the whole point of "popovers respect the GTK theme".
  */
 static XRenderColor palette[PAL_COUNT];
 
@@ -41,8 +45,23 @@ static XRenderColor gruvbox_rgb(uint32_t hex)
 }
 
 /*
+ * mix_rgb() — blend two 24-bit colors; <t> = 0..255 walks a → b.
+ */
+static uint32_t mix_rgb(uint32_t a, uint32_t b, int t)
+{
+    if (t < 0) t = 0;
+    if (t > 255) t = 255;
+    int r = (int)((a >> 16 & 0xff) + (((b >> 16 & 0xff) - (a >> 16 & 0xff)) * t) / 255);
+    int g = (int)((a >> 8 & 0xff) + (((b >> 8 & 0xff) - (a >> 8 & 0xff)) * t) / 255);
+    int bl = (int)((a & 0xff) + (((b & 0xff) - (a & 0xff)) * t) / 255);
+    return (uint32_t)((r & 0xff) << 16 | (g & 0xff) << 8 | (bl & 0xff));
+}
+
+/*
  * gruvbox_palette() — assign Gruvbox dark colors to the shell's
- * semantic roles before any surfaces are drawn.
+ * semantic roles: the base palette every theme mapping starts from and
+ * the fallback whenever [gtk] follow_theme is off or the theme file
+ * cannot be read.
  */
 static void gruvbox_palette(void)
 {
@@ -60,6 +79,90 @@ static void gruvbox_palette(void)
     palette[PAL_PRIMARY_CONTAINER] = gruvbox_rgb(0x504945);
     palette[PAL_ON_PRIMARY] = gruvbox_rgb(0xebdbb2);
     palette[PAL_DANGER]    = gruvbox_rgb(0xfb4934);
+}
+
+/*
+ * palette_apply() — Gruvbox base, then the GTK theme's colors on the
+ * roles it defines (<colors> null: Gruvbox only, the classic look).
+ * A role the theme left at 0 keeps its Gruvbox slot, so a partial theme
+ * degrades instead of turning the shell black.
+ */
+static void palette_apply(const GtkThemeColors *colors)
+{
+    gruvbox_palette();                        /* the base + the fallback  */
+
+    if (!colors)
+        return;
+    if (colors->bg) {
+        palette[PAL_BG]        = gruvbox_rgb(colors->bg);
+        palette[PAL_PANEL]     = gruvbox_rgb(mix_rgb(colors->bg, colors->fg, 24));
+        palette[PAL_FRAME_BG]  = gruvbox_rgb(mix_rgb(colors->bg, colors->fg, 48));
+    }
+    if (colors->base)
+        palette[PAL_FRAME_BG]  = gruvbox_rgb(colors->base);
+    if (colors->fg)
+        palette[PAL_TEXT]      = gruvbox_rgb(colors->fg);
+    if (colors->insensitive_fg)
+        palette[PAL_TEXT_DIM]  = gruvbox_rgb(colors->insensitive_fg);
+    else if (colors->fg && colors->bg)
+        palette[PAL_TEXT_DIM]  = gruvbox_rgb(mix_rgb(colors->fg, colors->bg, 96));
+    if (colors->borders)
+        palette[PAL_FRAME]     = gruvbox_rgb(colors->borders);
+    if (colors->selected_bg) {
+        palette[PAL_PRIMARY]   = gruvbox_rgb(colors->selected_bg);
+        palette[PAL_PRIMARY_CONTAINER] =
+            gruvbox_rgb(mix_rgb(colors->selected_bg, colors->bg, 128));
+    }
+    if (colors->selected_fg)
+        palette[PAL_ON_PRIMARY] = gruvbox_rgb(colors->selected_fg);
+    /* PAL_SECONDARY / PAL_TERTIARY / PAL_AQUA / PAL_DANGER have no GTK
+     * equivalents (decorative accents, the semantic red): they stay
+     * Gruvbox so app tiles and warnings keep their character. */
+}
+
+/*
+ * theme_palette_setup() — Gruvbox, or the active GTK theme's colors
+ * when [gtk] follow_theme is on (the default): the palette the rest of
+ * the shell draws from.  A theme that cannot be resolved falls back to
+ * Gruvbox silently.
+ */
+static void theme_palette_setup(void)
+{
+    if (!cfg_bool("gtk.follow_theme", DEFAULT_CONFIG_GTK_FOLLOW_THEME)) {
+        palette_apply(nullptr);
+        return;
+    }
+    GtkThemeColors colors;
+    const char *theme = cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
+    if (!gtktheme_load(theme, &colors)) {
+        palette_apply(nullptr);              /* no such theme: keep gruvbox */
+        return;
+    }
+    palette_apply(&colors);
+}
+
+/*
+ * palette_apply_gtk() — public mapping entry (galaxy.h): apply an
+ * already-loaded GtkThemeColors onto the live palette.
+ */
+void palette_apply_gtk(const GtkThemeColors *colors)
+{
+    palette_apply(colors);
+}
+
+/*
+ * theme_palette_refresh() — one generation check per second (main.c):
+ * re-apply the palette when the config generation moved, so a live
+ * [gtk] theme switch (Settings GUI save, SIGHUP reload) recolors the
+ * shell-drawn surfaces without a restart.  Cheap when nothing changed.
+ */
+void theme_palette_refresh(void)
+{
+    static unsigned applied_gen = 0;
+    if (applied_gen == config_generation())
+        return;
+    applied_gen = config_generation();
+    theme_palette_setup();
 }
 
 /*
@@ -187,14 +290,15 @@ static void build_font_patterns(void)
 }
 
 /*
- * theme_init() — build the Gruvbox palette from the config and open
+ * theme_init() — build the palette from the config (Gruvbox, or the
+ * active GTK theme's colors when [gtk] follow_theme is on) and open
  * every font once.  Each pattern gets two fallbacks (generic DejaVu
  * Sans, then the classic fixed X font) so a missing style degrades to
  * a readable font instead of disabling all text on that surface.
  */
 void theme_init(void)
 {
-    gruvbox_palette();
+    theme_palette_setup();
     build_font_patterns();                    /* fonts from galaxy.conf  */
 
     for (int i = 0; i < FONT_COUNT; i++) {    /* one slot per font id */
@@ -211,13 +315,14 @@ void theme_init(void)
 
 /*
  * theme_reapply() — re-read the theme config and reopen everything it
- * drives: the fixed Gruvbox dark palette and the font set.  Used by
- * the Settings GUI for live theme flips; callers repaint their surfaces
- * afterwards.  Fonts are closed before reopening so nothing leaks.
+ * drives: the palette (Gruvbox or the GTK theme's colors) and the
+ * font set.  Used by the Settings GUI for live theme flips; callers
+ * repaint their surfaces afterwards.  Fonts are closed before
+ * reopening so nothing leaks.
  */
 void theme_reapply(void)
 {
-    gruvbox_palette();
+    theme_palette_setup();
     build_font_patterns();
     for (int i = 0; i < FONT_COUNT; i++) {
         if (fonts[i]) {

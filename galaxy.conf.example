@@ -34,6 +34,12 @@ height = 36
 # fullscreen window, like i3's bar. false = a fullscreen window covers
 # the panel completely and skips composition (lower GPU use).
 fullscreen_show = true
+# Glass bar: translucency of the panel background, 0..100 percent.
+# 0 (the default) keeps the opaque solid bar; above 0 the bar paints a
+# vertical Cairo gradient with that alpha, and with [material] blur
+# enabled the compositor frosts the backdrop behind it. Without the
+# compositor the bar falls back to opaque automatically.
+#alpha = 0
 
 [icons]
 # Icon theme name per the Icon Theme Specification. The bundled
@@ -41,6 +47,27 @@ fullscreen_show = true
 theme = MacTahoe-gruvbox
 # Icon size for launcher rows in pixels, 16..48.
 size = 24
+
+[gtk]
+# GTK theme name. This is the single source of truth the shell
+# publishes over XSETTINGS (Net/ThemeName) AND exports as GTK_THEME
+# for the applets it supervises, so tray applets and their native GTK
+# tray menus always agree. The bundled theme is Gruvbox-Orange-Dark
+# (Themes/gruvbox-theme-lite, installed under the data dir).
+theme = Gruvbox-Orange-Dark
+# Follow the GTK theme for the shell's own drawn surfaces too: the
+# palette's structural colors (background, foreground, selection,
+# borders) are read from the theme's gtk-3.0/gtk.css. false keeps
+# the fixed Gruvbox dark palette for the shell itself.
+follow_theme = true
+
+[tray]
+# How tray-item menus are shown. "native" (default): a real GTK menu
+# through the galaxy-sni-menu helper — what nm-applet/pasystray would
+# draw themselves, themed by the active GTK theme. "shell": always
+# draw them in the shell's own canvas. The helper is used only when
+# it was built (needs the GTK3 development files at build time).
+menu = native
 
 [taskbar]
 # Base app/menu icon size in pixels, 35..100. Hover magnification is
@@ -178,4 +205,14 @@ ms = 2000
 # Per-desktop: ws_1..ws_9 switch, send_1..send_9 move the window.
 #ws_1 = super+1
 #send_1 = super+shift+1
+#lock = super+escape
 #quit = super+shift+escape
+
+# [session] — the idle and power services (logind, UPower, the lock).
+# Idle minutes (0 disables a timer): after lock_minutes of inactivity
+# the screen locks (PAM password); after blank_minutes the display
+# blanks.  Power actions go through logind over D-Bus, with the
+# systemctl commands as the fallback when login1 is absent.
+#[session]
+#lock_minutes = 10
+#blank_minutes = 15

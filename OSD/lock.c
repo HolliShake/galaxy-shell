@@ -6,12 +6,15 @@
  * keyboard and pointer grabs held until authentication succeeds.
  *
  * Authentication runs through PAM's setgid password checker:
- * /usr/sbin/unix_chkpwd (the same helper pam_unix uses), fed the
- * user's name and the typed password on stdin.  GALAXY_LOCK_HELPER
- * overrides the checker command — used by the tests to avoid locking
- * a test session behind a real password — with the same stdin
- * protocol: first line the user name, second line the password, exit
- * status 0 on success.
+ * /usr/sbin/unix_chkpwd (the same helper pam_unix uses), invoked as
+ * "unix_chkpwd <user> nullok" with the typed password NUL-terminated
+ * on stdin — exactly the byte stream pam_unix writes to the helper
+ * (password bytes, then one '\0', no newline; the helper's
+ * pam_read_passwords() splits stdin on the NUL), so no root rights
+ * are needed to verify the local user's password.
+ * GALAXY_LOCK_HELPER overrides the checker command — used by the tests
+ * to avoid locking a test session behind a real password — with the
+ * same stdin bytes: read the password with IFS= read -r -d ''.
  *
  * Shown by the idle timer ([session] lock_minutes), the lock
  * keybinding ([keys] lock), the D-Bus Control.Lock method, and
@@ -24,6 +27,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <pwd.h>
 #include "galaxy/cairo_draw.h"
 
 #define LOCK_PASS_MAX 96
@@ -109,22 +113,47 @@ static void draw_lock(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * run_checker() — run the password checker with the credentials on
- * stdin.  Default: PAM's unix_chkpwd; GALAXY_LOCK_HELPER overrides.
+ * run_checker() — run the password checker with the password as its
+ * stdin, in EXACTLY the contract pam_unix speaks.  Default: PAM's
+ * unix_chkpwd; GALAXY_LOCK_HELPER overrides the whole command.
  * Returns true (accepted) / false (rejected or failed to run).
+ *
+ * The real /usr/sbin/unix_chkpwd is exec'd DIRECTLY as
+ * "unix_chkpwd <user> nullok" — argv[2] is one of nullok/nonull, and
+ * anything else makes it exit PAM_SYSTEM_ERR before reading stdin
+ * (unix_chkpwd.c: option is strcmp'd, no shell ever runs).  Spawning
+ * it through "sh -c '…' worked, but a shell in the middle of an
+ * authentication path is one quoting slip away from disaster, so the
+ * default path execs the checker itself.
+ *
+ * THE STDIN CONTRACT (the "always incorrect password" bug): pam_unix
+ * writes the password as write(fd, passwd, len) + write(fd, "", 1) —
+ * the password is NUL-TERMINATED, with NO newline (support.c sends
+ * exactly those two writes), and pam_read_passwords() splits stdin on
+ * the NUL byte: with no '\0' in the stream it reports "no password
+ * supplied" and the checker verifies a BLANK password, so every
+ * attempt failed on real hardware.  (The in-tree test stub read one
+ * line, which is why the harness passed while real machines failed.)
+ * The password therefore goes out NUL-terminated, and a
+ * GALAXY_LOCK_HELPER override gets the SAME bytes — a test stub can
+ * read the NUL with IFS= read -r -d '' exactly like pam_unix does.
+ *
+ * The account name never comes from $USER: the DM-launched primary
+ * session exports whatever the display manager chose, and a wrong
+ * name makes unix_chkpwd (non-root caller, user-mismatch check in its
+ * main) reject before the hash is even read.  getpwuid(getuid()) is
+ * the identity the kernel gave the process — the same one pam_unix
+ * would use.
  */
 static bool run_checker(const char *password)
 {
     const char *helper = getenv("GALAXY_LOCK_HELPER");
-    char command[256];
-    const char *user = getenv("USER");
-    if (!user || !*user)
-        user = "nobody";
-    if (helper && *helper)
-        snprintf(command, sizeof command, "%s", helper);
-    else
-        snprintf(command, sizeof command,
-                 "/usr/sbin/unix_chkpwd \"%s\" nullok", user);
+    char user[128] = "nobody";
+    {
+        struct passwd *pw = getpwuid(getuid());
+        if (pw && pw->pw_name)
+            snprintf(user, sizeof user, "%s", pw->pw_name);
+    }
 
     int pipefd[2];
     if (pipe(pipefd) != 0)
@@ -149,12 +178,22 @@ static bool run_checker(const char *password)
             dup2(devnull, STDERR_FILENO);
             close(devnull);
         }
-        execl("/bin/sh", "sh", "-c", command, nullptr);
+        if (helper && *helper)
+            execl("/bin/sh", "sh", "-c", helper, nullptr);
+        else
+            execl("/usr/sbin/unix_chkpwd", "unix_chkpwd", user,
+                  "nullok", nullptr);
         _exit(127);
     }
     close(pipefd[0]);
-    /* stdin protocol: user name line, then the password line */
-    dprintf(pipefd[1], "%s\n%s\n", user, password);
+    /* pam_unix's exact byte stream: the password, then the NUL that
+     * terminates it for pam_read_passwords — no newline anywhere */
+    size_t len = strlen(password);
+    if (len > 254)
+        len = 254;                     /* PAM_MAX_RESP_SIZE guard */
+    bool sent = write(pipefd[1], password, len) == (ssize_t)len &&
+                write(pipefd[1], "", 1) == 1;
+    (void)sent;                          /* EPIPE just means it died early */
     close(pipefd[1]);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -191,6 +230,23 @@ void lock_screen_show(void)
 {
     if (s_active)
         return;
+    /* Never engage a lock that cannot be unlocked: if neither PAM's
+     * unix_chkpwd nor a GALAXY_LOCK_HELPER override is executable the
+     * typed password could never be verified, and an idle/suspend
+     * lock would freeze the session behind a card that rejects
+     * everything (the wake-up lock-in, on machines without
+     * libpam-modules-bin). */
+    const char *helper = getenv("GALAXY_LOCK_HELPER");
+    if (helper && *helper ? access(helper, X_OK) != 0 :
+            access("/usr/sbin/unix_chkpwd", X_OK) != 0) {
+        fprintf(stderr, GALAXY_NAME
+                ": refusing to lock — no password checker available"
+                " (install libpam-modules-bin for /usr/sbin/unix_chkpwd"
+                " or set GALAXY_LOCK_HELPER)\n");
+        osd_message(GALAXY_NAME,
+                    "Screen lock unavailable: no password checker "
+                    "(install libpam-modules-bin)");        return;
+    }
     if (!s_window) {
         GalaxySurfaceDesc desc = surface_desc(0, 0, sw, sh,
                                               GEM_EXPOSE, true, true);
@@ -222,7 +278,28 @@ void lock_screen_hide(void)
     backend->ungrab_pointer();
     backend->ungrab_keyboard();
     backend_surface_unmap(s_window);
+    XResetScreenSaver(dpy);        /* un-blank if the idle blanker ran */
     ipc_emit_lock(false);
+}
+
+/*
+ * lock_screen_resume() — the system woke up while locked (logind's
+ * PrepareForSleep(false)): the X server may have dropped the grabs
+ * across the VT switch and something may have raised above the lock
+ * surface meanwhile, so re-assert both grabs, re-raise the card and
+ * repaint it — the session stays locked until authentication.
+ */
+void lock_screen_resume(void)
+{
+    if (!s_active)
+        return;
+    backend_surface_raise(s_window);
+    if (!backend->grab_keyboard())
+        fprintf(stderr, GALAXY_NAME
+                ": lock could not re-grab the keyboard after wake\n");
+    backend->grab_pointer(s_window, 0);
+    XResetScreenSaver(dpy);
+    draw_lock();
 }
 
 bool lock_screen_active(void)

@@ -201,6 +201,41 @@ XRenderColor pal_icon_fallback(unsigned int index); /* Gruvbox tile colors */
 const char *pal_name(PalId id);   /* CSS-style #rrggbb, for debugging/docs */
 
 /* ------------------------------------------------------------------ */
+/* GTK theme colors (Common/gtktheme.c)                                */
+/* ------------------------------------------------------------------ */
+
+/* The structural colors of a GTK3 theme, read from its gtk-3.0/gtk.css
+ * @define-color block (0xRRGGBB each; 0 when the theme does not
+ * define one).  Common/theme.c maps these onto the shell's PalId roles
+ * so shell-drawn surfaces (popovers included) follow the active GTK
+ * theme instead of the fixed Gruvbox palette. */
+typedef struct {
+    uint32_t bg;              /* theme_bg_color                          */
+    uint32_t fg;              /* theme_fg_color                          */
+    uint32_t base;            /* theme_base_color                        */
+    uint32_t selected_bg;     /* theme_selected_bg_color                 */
+    uint32_t selected_fg;     /* theme_selected_fg_color                 */
+    uint32_t borders;         /* borders                                 */
+    uint32_t insensitive_fg;  /* insensitive_fg_color                    */
+} GtkThemeColors;
+
+/* Resolve the theme named <theme> (see Common/gtktheme.c for the
+ * search order); false when no gtk-3.0/gtk.css was found, in which
+ * case the caller keeps the Gruvbox palette. */
+bool gtktheme_load(const char *theme, GtkThemeColors *out);
+
+/* Map a loaded GtkThemeColors onto the shell's PalId roles (with
+ * lightened / mixed derivatives for the surface roles); Gruvbox is
+ * used for the roles the theme left at 0.  theme.c calls this whenever
+ * [gtk] follow_theme is on. */
+void palette_apply_gtk(const GtkThemeColors *colors);
+
+/* Re-read [gtk] follow_theme and re-apply the palette when the config
+ * generation moved; the main loop calls this once per second so a
+ * live theme switch (Settings GUI, SIGHUP) recolors the shell. */
+void theme_palette_refresh(void);
+
+/* ------------------------------------------------------------------ */
 /* Util (Common/util.c)                                                */
 /* ------------------------------------------------------------------ */
 
@@ -252,11 +287,105 @@ void syspoll_dispatch(fd_set *set);          /* drain readable pipes    */
 void syspoll_shutdown(void);                 /* abort at shell exit      */
 
 /* org.galaxyshell.Control — the scriptable remote control
- * (Common/ipc.c); galaxyctl talks to it.  SIGHUP reloads too. */
+ * (Common/ipc.c); galaxyctl talks to it.  SIGHUP reloads too.  The
+ * libdbus types are forward-declared here (again, for the sections
+ * below) so the rest of the shell needs none of its headers. */
+typedef struct DBusConnection DBusConnection;
+typedef struct DBusMessage DBusMessage;
+typedef struct DBusPendingCall DBusPendingCall;
+
 void ipc_init(void);
 int  ipc_fill_fds(fd_set *set);
 void ipc_dispatch(fd_set *readable);
 void ipc_shutdown(void);
+
+/* Event signals on org.galaxyshell.Control (section 9): external
+ * bars and scripts subscribe and see workspace switches, lock-state
+ * changes and shell events live, instead of polling GetState. */
+void ipc_emit_workspace(int index);          /* WorkspaceChanged */
+void ipc_emit_lock(bool locked);              /* LockChanged       */
+void ipc_emit_event(const char *name);        /* generic ShellEvent*/
+
+/* Shared SYSTEM bus connection (Common/systembus.c, section 4): one
+ * private connection for the logind and UPower clients.  Register a
+ * message consumer with sbus_add_handler(); the main select() loop
+ * watches the single descriptor through sbus_fill_fds/dispatch.
+ * Optional on purpose: without a system bus every caller falls back
+ * to its legacy path (systemctl / sysfs). */
+typedef bool (*SystemBusHandler)(DBusMessage *message, void *user);
+bool          sbus_connected(void);
+DBusConnection *sbus_connection(void);
+bool          sbus_add_handler(SystemBusHandler handler, void *user);
+void          sbus_init(void);
+int           sbus_fill_fds(fd_set *set);
+void          sbus_dispatch(fd_set *readable);
+void          sbus_shutdown(void);
+
+/* logind — org.freedesktop.login1 client (Common/logind.c, section 4).
+ * Session power actions over D-Bus with the legacy systemctl commands
+ * as the transparent fallback when login1 is not reachable; the
+ * PrepareForSleep signal locks the screen while a delay inhibitor is
+ * held (see OSD/lock.c).  <done> receives the async result: ok and the
+ * error text to show through the OSD when it failed. */
+typedef void (*LogindDone)(void *user, bool ok, const char *message);
+bool  logind_available(void);
+void  logind_init(void);
+int   logind_fill_fds(fd_set *set);           /* the system-bus fd  */
+void  logind_dispatch(fd_set *readable);
+void  logind_shutdown(void);                  /* drop the inhibitor */
+void  logind_suspend(LogindDone done, void *user);
+void  logind_poweroff(LogindDone done, void *user);
+void  logind_reboot(LogindDone done, void *user);
+void  logind_hibernate(LogindDone done, void *user);
+void  logind_logout(LogindDone done, void *user);
+
+/* UPower — org.freedesktop.UPower battery feed (Common/upower.c,
+ * section 4): the aggregated DisplayDevice through D-Bus with
+ * PropertiesChanged pushes, sysfs polling stays the fallback. */
+bool  upower_available(void);
+bool  upower_battery(int *capacity, bool *charging, bool *full,
+                     long *seconds_left);       /* false: use sysfs   */
+void  upower_refresh(void);
+void  upower_init(void);
+void  upower_tick(void);           /* drain a PropertiesChanged push */
+void  upower_shutdown(void);
+
+/* Screen lock + idle timers (OSD/lock.c, section 4): one fullscreen
+ * surface with keyboard/pointer grabs held until authentication
+ * succeeds (PAM's unix_chkpwd, or the GALAXY_LOCK_HELPER override the
+ * tests use).  Shown by the idle timer, the [keys] lock binding, the
+ * Control.Lock method and logind's PrepareForSleep. */
+void lock_screen_show(void);
+void lock_screen_hide(void);
+bool lock_screen_active(void);
+bool lock_screen_is_window(GWindow w);
+void lock_screen_expose(GWindow w);
+bool lock_screen_key(const GalaxyKeyEvent *e);
+void lock_screen_resume(void);          /* wake: re-raise + re-grab */
+void lock_screen_shutdown(void);
+/* Once a second with the user's idle time (main.c feeds
+ * backend->idle_seconds()): [session] lock/blank minute timers. */
+void session_idle_tick(unsigned idle_seconds);
+
+/* Polkit authentication agent (Common/polkit.c, section 4):
+ * org.freedesktop.PolicyKit1.AuthenticationAgent on the shared system
+ * bus — registered with the authority over sbus_* exactly like the
+ * logind/UPower clients, dormant when no authority answers.  Its
+ * BeginAuthentication method (deferred until the interaction ends)
+ * shows one modal themed password dialog (the OSD/lock.c pattern,
+ * keyboard+pointer grabs); the password goes to the setuid root
+ * polkit-agent-helper-1, or the GALAXY_POLKIT_HELPER override the
+ * tests use, with the cookie and the password on stdin.  The main
+ * loop routes the dialog's events: polkit_key()/polkit_button() while
+ * it is open, polkit_expose() for repaints. */
+void polkit_init(void);
+int  polkit_fill_fds(fd_set *set);          /* the system-bus fd    */
+void polkit_dispatch(fd_set *readable);
+void polkit_shutdown(void);                 /* dismiss + drop surface */
+bool polkit_is_window(GWindow w);
+void polkit_button(const GalaxyPointerEvent *e);
+bool polkit_key(const GalaxyKeyEvent *e);   /* true: the dialog ate it */
+void polkit_expose(GWindow w);
 
 /* Freedesktop Notifications service (Common/notifications.c). */
 void notifications_init(void);
@@ -611,6 +740,29 @@ void panel_release(const GalaxyPointerEvent *b); /* press feedback ends     */
 void panel_expose(int x, int y, int w, int h); /* dirty-region repaint       */
 void panel_refresh_fps(void);                  /* repaint only the FPS cell  */
 
+/* Mark the named applet's data as changed (battery pushed by UPower,
+ * audio state, tray layout): the next panel pass repaints it. */
+void panel_applet_touch(const char *name);
+
+/* Bounded dirty-rectangle set (Common/dirty.c) for partial repaints:
+ * callers accumulate the rectangles that actually changed (a moved
+ * applet's old and new spans, a repainted clock chip), then clip one
+ * repaint pass to exactly those pixels.  Rectangles that overlap or
+ * nearly touch merge into their covering rectangle; adding past the
+ * capacity degrades to a full repaint instead of dropping damage. */
+#define GALAXY_DIRTY_MAX 8
+typedef struct {
+    GalaxyRect rects[GALAXY_DIRTY_MAX];
+    int  count;
+    bool full;
+} GalaxyDirty;
+void dirty_reset(GalaxyDirty *d, bool full);
+void dirty_full(GalaxyDirty *d);
+bool dirty_is_full(const GalaxyDirty *d);
+int  dirty_count(const GalaxyDirty *d);
+const GalaxyRect *dirty_rect(const GalaxyDirty *d, int i);
+void dirty_add(GalaxyDirty *d, int x, int y, int width, int height);
+
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i);
 
@@ -718,12 +870,8 @@ int  tray_sni_zone_x(void);               /* screen x of the first SNI slot */
 /* StatusNotifierItem host (Applets/sni.c) — the modern tray protocol
  * (Electron, Qt6, GNOME apps).  Owns org.kde.StatusNotifierWatcher on
  * the session bus and merges its icons into the XEmbed tray module.
- * Only this module and the menu include <dbus/dbus.h>; the libdbus
- * types are forward-declared here so the rest of the shell needs none
- * of its headers. */
-typedef struct DBusConnection DBusConnection;
-typedef struct DBusMessage DBusMessage;
-typedef struct DBusPendingCall DBusPendingCall;
+ * Only this module and the menu include <dbus/dbus.h> — the libdbus
+ * types are forward-declared near the top of this header. */
 void sni_init(void);
 int  sni_fill_fds(fd_set *set);
 void sni_dispatch(fd_set *readable);
@@ -732,7 +880,7 @@ void sni_shutdown(void);
 int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
 /* <px, py> are window-relative press coordinates on the tray host. */
-void sni_button(int px, int py, int xembed_end, unsigned button);
+void sni_button(int px, int py, int xembed_end, unsigned button, Time time);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
 DBusConnection *sni_bus(void);            /* the host's session bus   */
@@ -770,7 +918,7 @@ int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
 /* <px, py> are window-relative press coordinates on the tray host;
  * events on an SNI slot are routed to the item, never to a shell menu. */
-void sni_button(int px, int py, int xembed_end, unsigned button);
+void sni_button(int px, int py, int xembed_end, unsigned button, Time time);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
 DBusConnection *sni_bus(void);            /* the host's session bus   */
@@ -791,6 +939,31 @@ void sni_menu_item_gone(int slot);          /* its item vanished: close */
 void sni_menu_dispatch(DBusMessage *msg);  /* a DBusMenu signal arrived */
 void sni_menu_tick(void);                  /* answer timeouts          */
 void sni_menu_shutdown(void);
+
+/* Native-GTK popover delegate (Applets/sni_gtk.c): hand the menu of the
+ * item in <slot> to the standalone galaxy-sni-menu helper — a real
+ * GtkMenu drawn by the active GTK theme, which is what GTK tray apps
+ * (pasystray, nm-applet) expect their menus to look like.  <px, py> are
+ * the press coordinates on the tray host; the helper pops up there.
+ * <button, time> identify the triggering X11 press so GTK does not
+ * dismiss the menu on that click's matching release.
+ * <fallback_x> is the drawn-menu anchor to use when the helper fails
+ * (the same value sni.c would pass sni_menu_open).  True when the
+ * helper was launched (the shell draws nothing itself); false when no
+ * helper exists and the caller opens sni_menu_open's own drawn menu
+ * instead.  The helper is resolved through the GALAXY_SNI_GTK_HELPER
+ * override, next to the shell's own executable, or as
+ * "galaxy-sni-menu" on PATH.
+ *
+ * The spawn is watched: the helper writes one byte on fd 3 when its
+ * menu is actually mapped; on EOF or a short timeout the shell draws
+ * its own menu for the same item instead of leaving a dead click
+ * (sni_gtk_watch_fds / sni_gtk_dispatch, called from the main loop). */
+bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
+                        unsigned button, Time time);
+int  sni_gtk_watch_fds(fd_set *set);
+void sni_gtk_dispatch(fd_set *readable);
+void sni_gtk_shutdown(void);
 
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/

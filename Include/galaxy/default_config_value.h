@@ -17,6 +17,12 @@
 #define DEFAULT_CONFIG_GTK_THEME "Gruvbox-Orange-Dark"
 #define DEFAULT_CONFIG_CURSOR_THEME "Gruvbox-Charcoal"
 
+/* [gtk] — the theme the shell publishes and follows */
+#define DEFAULT_CONFIG_GTK_FOLLOW_THEME true
+
+/* [tray] — native GTK menus vs the shell's own canvas */
+#define DEFAULT_CONFIG_TRAY_MENU "native"
+
 #define DEFAULT_CONFIG_TASKBAR_ICON_SIZE 44
 #define DEFAULT_CONFIG_TASKBAR_RESERVE_AREA false
 #define DEFAULT_CONFIG_DISPLAYS_ASK_ON_CONNECT true
@@ -53,6 +59,10 @@
 #define DEFAULT_CONFIG_APPLETS_SYSMON true
 #define DEFAULT_CONFIG_APPLETS_AUDIO true
 #define DEFAULT_CONFIG_APPLETS_BATTERY true
+
+/* [session] — idle lock/blank timeouts in minutes (0 = off) */
+#define DEFAULT_CONFIG_SESSION_LOCK_MINUTES 10
+#define DEFAULT_CONFIG_SESSION_BLANK_MINUTES 15
 
 /* [audio] */
 #define DEFAULT_CONFIG_AUDIO_STEP 5
