@@ -134,6 +134,7 @@ Currently single monitor with a fixed screen size at startup.
 
 Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
+- [ ] (PRIORITY) Make `nm-applet` and `pasystray` popovers respect the GTK theme by using native GTK popovers instead of drawing them from scratch
 - [ ] Native audio applet via PipeWire/PulseAudio API (device list, per-app volume, mute events)
 - [ ] Network applet via NetworkManager D-Bus (Wi-Fi list, connect, VPN, state)
 - [ ] Bluetooth applet via BlueZ D-Bus
@@ -181,6 +182,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Force GTK theme discovery with `GTK_THEME_PATH` in the session, D-Bus/systemd activation, and GalaxyShell-launched children
 - [x] Activate GTK4/libadwaita theme files in the current user's `gtk-4.0`
 - [ ] Custom wallpaper support: select a user image and choose how it fits the screen
+- [ ] (PRIORITY) Settings GUI: select from available built-in wallpapers instead of always defaulting to Tech
 - [ ] Provide a GalaxyShell-matched default KDE/Qt theme alongside the bundled GTK theme
 - [ ] File search row and recent files
 - [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
