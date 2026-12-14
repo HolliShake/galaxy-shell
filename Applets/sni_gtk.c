@@ -183,8 +183,22 @@ bool sni_gtk_menu_spawn(int slot, int px, int py)
     if (!sni_item_menu(slot, service, sizeof service, path, sizeof path) ||
             !service[0] || !path[0])
         return false;
-    if (!helper_path(helper, sizeof helper))
+    if (!helper_path(helper, sizeof helper)) {
+        /* say it once: a missing helper is why the tray menus of
+         * nm-applet/pasystray come out drawn by the shell instead of
+         * themed by GTK — the most common mis-build out there */
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            fprintf(stderr,
+                    GALAXY_NAME ": no galaxy-sni-menu helper found — "
+                    "tray menus (nm-applet, pasystray) will be drawn by "
+                    "the shell itself; build Tools/galaxy-sni-menu with "
+                    "the GTK3 development files installed to get "
+                    "native-GTK menus\n");
+        }
         return false;
+    }
 
     unsigned long now = now_ms();
     if (s_last_spawn_ms && now - s_last_spawn_ms < RESPAWN_GUARD_MS)

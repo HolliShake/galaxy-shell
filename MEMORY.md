@@ -249,3 +249,19 @@ XSendEvent) before fixing.
 - The smoke "audio mute toast" threshold was recalibrated (1200 px):
   the toast's above-noise diff is ~1600 px with the default no-blur
   config; 2000 had been calibrated with the frost on.
+- Tray menus "still shell-drawn" on user machines: root cause was the
+  Makefile — the HAVE_GTK3 gate was parsed AFTER `tools:`, and
+  prerequisites expand at parse time, so GTK_TOOLS was empty where the
+  rule needed it: `make` built everything EXCEPT
+  Tools/galaxy-sni-menu, silently, even with gtk+-3.0 present, and the
+  shell fell back to drawing nm-applet/pasystray menus itself.  The
+  gate now sits above the tools rule (ORDER MATTERS note), check-deps
+  prints "helper will be built"/"helper is SKIPPED, install libgtk-3-dev",
+  and Applets/sni_gtk.c logs a one-time warning at click time when no
+  helper resolves.  Verified end-to-end: make builds the helper
+  automatically; smoke tray-menu asserts the spawned real helper again.
+- Visual proof captured in download/tray-demo: bar with both SNI icons,
+  nm-applet-like and pasystray-like native GTK menus below the tray
+  (scripts/sni-applet-demo.c + repro-tray-demo.sh, Xvfb :93 +
+  dbus-run-session; screenshot verified by vision: checkmarks,
+  separators, submenu arrows, no glitches).

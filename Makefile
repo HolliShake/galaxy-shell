@@ -193,10 +193,35 @@ check-deps:
 		exit 1; \
 	fi
 	@echo "check-deps: required modules, headers, and libraries are available"
+	@if [ "$(HAVE_GTK3)" = "1" ]; then \
+		echo "check-deps: gtk+-3.0 found - the native-GTK tray-menu helper Tools/galaxy-sni-menu will be built (nm-applet/pasystray popovers get real GTK menus)"; \
+	else \
+		echo "check-deps: gtk+-3.0 NOT found - the optional Tools/galaxy-sni-menu helper is SKIPPED; nm-applet/pasystray popovers will be drawn by the shell itself. Install the GTK3 development package (e.g. libgtk-3-dev) and rebuild to get native-GTK menus."; \
+	fi
 
 # The shell binary — one translation unit list, one link.
 galaxy: $(GALAXY_OBJ)
 	$(CC) $(CFLAGS) -o $@ $(GALAXY_OBJ) $(LIBS)
+
+# The native-GTK SNI menu helper (Tools/galaxy-sni-menu.c) is optional:
+# built and installed only when GTK3 development files are available.
+# Nothing in the shell itself links GTK; the shell looks the helper up
+# as "galaxy-sni-menu" on PATH (or through the GALAXY_SNI_GTK_HELPER
+# override) and falls back to its own drawn DBusMenu when it is absent.
+#
+# ORDER MATTERS: this gate must be parsed BEFORE the tools: rule below.
+# Prerequisites expand the moment make reads the rule, so a GTK_TOOLS
+# defined under the rule stays empty exactly where it counts — make
+# then built the shell, quietly skipped the helper, and the tray menus
+# of nm-applet/pasystray fell back to being drawn by the shell even
+# with gtk+-3.0 installed.  Keep the gate above.
+HAVE_GTK3 ?= $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
+ifeq ($(HAVE_GTK3),1)
+GTK_TOOLS := Tools/galaxy-sni-menu
+GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0)
+else
+GTK_TOOLS :=
+endif
 
 tools: $(TOOLS) $(GTK_TOOLS)
 
@@ -221,19 +246,9 @@ Tools/sni-menu-test: Tests/sni-menu-test.o
 Tools/galaxyctl: Tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxyctl.o $(LIBS)
 
-# The native-GTK SNI menu helper (Tools/galaxy-sni-menu.c) is optional:
-# built and installed only when GTK3 development files are available.
-# Nothing in the shell itself links GTK; the shell looks the helper up
-# as "galaxy-sni-menu" on PATH (or through the GALAXY_SNI_GTK_HELPER
-# override) and falls back to its own drawn DBusMenu when it is absent.
-HAVE_GTK3 ?= $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
-ifeq ($(HAVE_GTK3),1)
-GTK_TOOLS := Tools/galaxy-sni-menu
-GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0)
-else
-GTK_TOOLS :=
-endif
-
+# The native-GTK SNI menu helper compile rule.  (The HAVE_GTK3 gate
+# lives above the tools rule — see the ORDER MATTERS note there;
+# GTK_FLAGS expands when the recipe runs.)
 Tools/galaxy-sni-menu: Tools/galaxy-sni-menu.c | check-deps
 	$(CC) $(CSTD) $(WARN) -o $@ $< $(GTK_FLAGS)
 
