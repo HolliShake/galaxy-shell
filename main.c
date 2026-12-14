@@ -65,6 +65,10 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             session_menu_button(&g->u.pointer);
             return true;
         }
+        if (polkit_is_window(g->window)) {       /* the polkit dialog */
+            polkit_button(&g->u.pointer);
+            return true;
+        }
         if (sni_menu_is_window(g->window)) {       /* a tray item's menu */
             sni_menu_button(&g->u.pointer, x->xbutton.time);
             return true;
@@ -144,6 +148,14 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
         return false;
 
     case GEV_KEY_PRESS:
+        /* the screen lock eats every key while it holds the grabs
+         * (the lock surface is the only thing that can unlock it) */
+        if (lock_screen_active()) {
+            lock_screen_key(&g->u.key);
+            return true;
+        }
+        if (polkit_key(&g->u.key))            /* the polkit dialog ate it */
+            return true;
         /* the open launcher and Settings GUI eat keys before the WM's
          * Super chords see them (the original wm_key() prefix) */
         if (launcher_is_open() && launcher_key(&g->u.key))
@@ -159,6 +171,14 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
     case GEV_EXPOSE:
         if (x->xexpose.count > 0)
             return true;                   /* wait for the last in the series */
+        if (lock_screen_is_window(g->window)) {
+            lock_screen_expose(g->window);
+            return true;
+        }
+        if (polkit_is_window(g->window)) {
+            polkit_expose(g->window);
+            return true;
+        }
         if (g->window == g_panel_win) {
             panel_expose(g->u.expose.x, g->u.expose.y,
                         g->u.expose.width, g->u.expose.height);
@@ -355,6 +375,9 @@ static void shutdown_shell(void)
     notifications_shutdown();
     ipc_shutdown();
     sni_shutdown();
+    upower_shutdown();                        /* feeds off the system bus */
+    polkit_shutdown();                       /* dismiss + drop the dialog */
+    logind_shutdown();                       /* release the sleep lock */
     /* libdbus keeps process-global caches until this; every private
      * connection (notifications, ipc, SNI — all closed and unref'd by
      * now) must be gone first.  It is what silences the last block of
@@ -367,6 +390,7 @@ static void shutdown_shell(void)
     taskbar_shutdown();
     launcher_shutdown();
     osd_shutdown();                          /* destroy bubbles/pill */
+    lock_screen_shutdown();                  /* tear the lock surface down */
     compositor_shutdown();
     wallpaper_shutdown();                    /* free the backdrop */
     icons_shutdown();                        /* free the icon cache */
@@ -422,6 +446,9 @@ int main(void)
     osd_init();                      /* bubbles, created later  */
     notifications_init();            /* session-bus notification endpoint */
     ipc_init();                      /* org.galaxyshell.Control + galaxyctl */
+    logind_init();                   /* session power + PrepareForSleep  */
+    upower_init();                   /* battery feed when UPower answers */
+    polkit_init();                   /* PolicyKit authentication agent */
     displays_enumerate();             /* RandR outputs + hotplug watch */
 
     osd_message("Welcome to " GALAXY_NAME,
@@ -452,6 +479,8 @@ int main(void)
         }
         notifications_dispatch(nullptr);
         ipc_dispatch(nullptr);
+        logind_dispatch(nullptr);          /* system-bus replies + signals */
+        polkit_dispatch(nullptr);
         if (g_reload_requested) {    /* SIGHUP: re-read galaxy.conf */
             g_reload_requested = false;
             config_load();
@@ -481,6 +510,9 @@ int main(void)
         int ipcfd = ipc_fill_fds(&fds);
         if (ipcfd > maxfd)
             maxfd = ipcfd;
+        int sbusfd = logind_fill_fds(&fds);   /* shared system bus */
+        if (sbusfd > maxfd)
+            maxfd = sbusfd;
         if (xfd > maxfd)
             maxfd = xfd;
 
@@ -488,6 +520,7 @@ int main(void)
         osd_tick();                            /* expire/fade notifications */
         sni_tick();                            /* SNI calls that timed out */
         sni_menu_tick();                       /* reload a changed tray menu */
+        upower_tick();                         /* battery push: re-read out of band */
         notifications_tick();
         taskbar_tick();                        /* intellihide + slide animation */
         panel_tick();                          /* applet glide + popover slide */
@@ -507,6 +540,7 @@ int main(void)
         if (now >= next_second) {
             tray_tick();                 /* also collects applet exits */
             displays_enumerate();        /* RandR hotplug watch        */
+            session_idle_tick(backend->idle_seconds());
             panel_update();
             next_second = now + 1000;
         }
@@ -553,6 +587,8 @@ int main(void)
             notifications_dispatch(&fds);
             sni_dispatch(&fds);                /* SNI watcher items      */
             ipc_dispatch(&fds);                /* galaxyctl remote control */
+            logind_dispatch(&fds);            /* system bus became readable */
+            polkit_dispatch(&fds);             /* agent replies + cancels */
         }
     }
 

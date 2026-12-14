@@ -5,7 +5,11 @@
  *   galaxyctl settings          open/close the Settings GUI
  *   galaxyctl ws N              switch to workspace N (1-based)
  *   galaxyctl dnd on|off        toggle do-not-disturb
- *   galaxyctl state             print "workspace 1 of 6, windows 3, dnd off"
+ *   galaxyctl lock              lock the screen now
+ *   galaxyctl suspend            suspend through logind
+ *   galaxyctl poweroff | reboot  power off / reboot through logind
+ *   galaxyctl logout             terminate the login session
+ *   galaxyctl state             print the shell state
  *   galaxyctl reload            reload galaxy.conf (same as SIGHUP)
  */
 #include <stdio.h>
@@ -64,13 +68,18 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr,
                 "usage: galaxyctl launcher|settings|ws N|dnd on|off|"
-                "state|reload\n");
+                "lock|suspend|poweroff|reboot|logout|state|reload\n");
         return 1;
     }
     if (strcmp(argv[1], "launcher") == 0)        call("OpenLauncher", 0, nullptr);
     else if (strcmp(argv[1], "settings") == 0)   call("OpenSettings", 0, nullptr);
     else if (strcmp(argv[1], "reload") == 0)     call("ReloadConfig", 0, nullptr);
     else if (strcmp(argv[1], "state") == 0)      call("GetState", 0, nullptr);
+    else if (strcmp(argv[1], "lock") == 0)       call("Lock", 0, nullptr);
+    else if (strcmp(argv[1], "suspend") == 0)    call("Suspend", 0, nullptr);
+    else if (strcmp(argv[1], "poweroff") == 0)   call("PowerOff", 0, nullptr);
+    else if (strcmp(argv[1], "reboot") == 0)     call("Reboot", 0, nullptr);
+    else if (strcmp(argv[1], "logout") == 0)     call("Logout", 0, nullptr);
     else if (strcmp(argv[1], "ws") == 0 && argc > 2)
         call("SwitchWorkspace", atoi(argv[2]), nullptr);
     else if (strcmp(argv[1], "dnd") == 0 && argc > 2)

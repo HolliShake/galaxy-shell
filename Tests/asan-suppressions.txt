@@ -1,0 +1,10 @@
+# LeakSanitizer suppressions for allocations that originate inside
+# third-party libraries the shell initializes once and never frees
+# (their caches outlive any practical teardown, or they have no
+# deallocator at all).  Everything the shell itself allocates must stay
+# reported: leaks in GalaxyShell's own frames are bugs.
+leak:libfontconfig
+leak:libGLX_mesa
+leak:libglapi
+leak:libdbus-1
+leak:libxcb

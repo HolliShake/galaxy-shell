@@ -507,21 +507,19 @@ void taskbar_shutdown(void)
 }
 
 /*
- * load_client_icon() — read the client's _NET_WM_ICON property once
- * and cache it as a premultiplied Cairo image surface.
+ * load_client_icon() — decode the client's _NET_WM_ICON property into a
+ * premultiplied Cairo image surface stored on the Client.  This is the
+ * (b) step of client_icon()'s resolution below; the read-at-most-once
+ * gate now lives there, so this may only be called through it.
  *
  * The property is a concatenation of [width, height, ARGB pixels...]
  * icons. Prefer the smallest image at least as large as the dock icon,
  * falling back to the largest available, then convert it to Cairo's
- * premultiplied BGRA layout. A missing property leaves the
- * letter-tile fallback in place.
+ * premultiplied BGRA layout. A missing property leaves the caller's
+ * later fallbacks in play.
  */
 static cairo_surface_t *load_client_icon(Client *c)
 {
-    if (c->icon_loaded)
-        return c->icon_surface;              /* read at most once */
-    c->icon_loaded = true;
-
     Atom type;
     int fmt;
     unsigned long nitems, bytes;
@@ -589,6 +587,74 @@ static cairo_surface_t *load_client_icon(Client *c)
         }
     }
     XFree(data);
+    return c->icon_surface;
+}
+
+/*
+ * client_icon() — resolve a client's icon once, in the order the dock
+ * and the window decorations must agree on:
+ *
+ *   (a) the desktop-entry themed icon through the launcher's app-id
+ *       machinery (StartupWMClass / WM_CLASS matching against the
+ *       scanned desktop entries) — the very source a dock button uses,
+ *       so a frame's title-bar icon and its dock icon can never differ;
+ *   (b) the client's own _NET_WM_ICON pixels (load_client_icon above);
+ *   (c) a themed-icon lookup by the client's WM_CLASS, as-is and then
+ *       lowercased, for clients that ship no icon property but whose
+ *       class names an installed theme icon;
+ *
+ * only when all three fail does the caller fall back to the colored
+ * letter tile. The result is cached on the Client and gated by
+ * icon_loaded, so hot paths like frame_draw() decode at most once per
+ * client; taskbar_icon_free() drops the cache and re-arms resolution
+ * when a fresh _NET_WM_ICON arrives or the client unmanages.
+ */
+static cairo_surface_t *client_icon(Client *c)
+{
+    if (c->icon_loaded)
+        return c->icon_surface;              /* resolved at most once */
+
+    char id[96];
+    if (launcher_app_id_for_client(c, id, sizeof id)) {
+        cairo_surface_t *themed =
+            launcher_app_icon_surface(id, taskbar_max_icon_size());
+        if (themed) {
+            c->icon_surface = themed;
+            c->icon_w = cairo_image_surface_get_width(themed);
+            c->icon_h = cairo_image_surface_get_height(themed);
+        }
+    }
+
+    if (!c->icon_surface)
+        load_client_icon(c);   /* (b): _NET_WM_ICON fills the fields */
+
+    if (!c->icon_surface) {                /* (c): theme by WM_CLASS */
+        XClassHint hint = {0};
+        if (XGetClassHint(dpy, c->win, &hint)) {
+            const char *names[2] = {hint.res_class, hint.res_name};
+            for (int i = 0; i < 2 && !c->icon_surface; i++) {
+                if (!names[i] || !*names[i])
+                    continue;
+                c->icon_surface = icon_surface(names[i],
+                                                taskbar_max_icon_size());
+                if (!c->icon_surface) {  /* theme names are lowercase */
+                    char lower[96];
+                    if (snprintf(lower, sizeof lower, "%s", names[i]) > 0) {
+                        for (char *p = lower; *p; p++)
+                            *p = (char)tolower((unsigned char)*p);
+                        c->icon_surface = icon_surface(lower,
+                                                        taskbar_max_icon_size());
+                    }
+                }
+            }
+            if (hint.res_name)
+                XFree(hint.res_name);
+            if (hint.res_class)
+                XFree(hint.res_class);
+        }
+    }
+
+    c->icon_loaded = true;                 /* negative results cache too */
     return c->icon_surface;
 }
 
@@ -744,7 +810,7 @@ static void taskbar_preview_show(int button)
             if (!s_preview_images[i]) {
                 s_preview_retry[i] = true;
                 cairo_surface_t *fallback =
-                    load_client_icon(s_preview_clients[i]);
+                    client_icon(s_preview_clients[i]);
                 if (!fallback)
                     fallback = s_btn[button].desktop_icon;
                 if (fallback) {
@@ -845,14 +911,18 @@ static void taskbar_stroke_rounded(cairo_t *cr, GalaxyColor color,
 }
 
 /*
- * taskbar_icon_draw() — draw a client's cached _NET_WM_ICON in a rounded
- * clip, preserving its aspect ratio.
+ * taskbar_icon_draw() — draw a client's resolved icon in a rounded
+ * clip, preserving its aspect ratio. Shared by the dock and the window
+ * decorations (frames.c calls it for the title-bar icon at both
+ * titlebar positions), so client_icon()'s desktop-entry →
+ * _NET_WM_ICON → WM_CLASS theme resolution keeps every consumer in
+ * agreement and caches the decode for repaints.
  */
 bool taskbar_icon_draw(Window w, Client *c, int x, int y, int size)
 {
     if (!c || size < 1)
         return false;
-    cairo_surface_t *surface = load_client_icon(c);
+    cairo_surface_t *surface = client_icon(c);
     if (!surface || c->icon_w < 1 || c->icon_h < 1)
         return false;
     GalaxyCairo canvas;
@@ -923,7 +993,7 @@ static void draw_button(Window w, Client *c, bool launcher,
     if (s_btn[index].pinned)
         image = s_btn[index].desktop_icon;
     if (!image && c)
-        image = load_client_icon(c);
+        image = client_icon(c);
     if (!image)
         image = s_btn[index].desktop_icon;
     bool drawn = image != nullptr;

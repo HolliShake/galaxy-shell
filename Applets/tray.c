@@ -336,6 +336,17 @@ static void tray_applet_exec(const char *name, bool private_bus)
         perror(GALAXY_NAME ": could not configure tray applet environment");
         _exit(126);
     }
+    /* The icon theme reaches the supervised applets primarily through
+     * the shell's XSETTINGS (Net/IconThemeName); GTK_THEME is only the
+     * fallback channel GTK also reads — belt and suspenders for a child
+     * whose XSETTINGS handshake did not land.  Set without overwrite, so
+     * a GTK_THEME the user already exported keeps the user's value. */
+    const char *gtk_theme = cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
+    if (gtk_theme && *gtk_theme &&
+            setenv("GTK_THEME", gtk_theme, 0) != 0) {
+        perror(GALAXY_NAME ": could not export GTK_THEME for tray applet");
+        _exit(126);
+    }
     int devnull = open("/dev/null", O_RDWR);
     if (devnull < 0) {
         perror(GALAXY_NAME ": could not open /dev/null for tray applet");

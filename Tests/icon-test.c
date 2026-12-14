@@ -8,7 +8,9 @@
  * each hop; a theme flip must drop the per-name picture cache (no
  * stale entries) and bump icon_theme_generation(); absolute Icon=
  * paths load directly; unknown names resolve to nothing (callers show
- * their generic fallback).
+ * their generic fallback).  SNI clients publish bare IconNames the
+ * theme ships with a "-panel" suffix, so the suffixed spelling must
+ * resolve through the same lookup while the bare name stays null.
  *
  * Needs an X display (Xvfb is fine).  Run via `make check-icon`.
  */
@@ -18,6 +20,12 @@
 #include <errno.h>
 
 static int checks = 0, failures = 0;
+
+/* Defined in Common/icontheme.c (the prototype stays local because
+ * galaxy.h is owned by the build and no shell code needs it): the
+ * picture cache's generation, bumped when the configured theme flips
+ * and the cache is dropped with it. */
+unsigned icon_theme_generation(void);
 
 static void check(int ok, const char *what)
 {
@@ -177,6 +185,10 @@ int main(void)
     write_xpm(path, "#00ff00");                /* hicolor-only          */
     snprintf(path, sizeof path, "%s/data/pixmaps/onlypixmaps.xpm", base);
     write_xpm(path, "#ffff00");                /* pixmaps: YELLOW       */
+    snprintf(path, sizeof path,
+             "%s/data/icons/FixMain/16x16/apps/audio-volume-muted-panel.xpm",
+             base);
+    write_xpm(path, "#ff00ff");        /* pasystray's -panel spelling */
 
     /* ---- environment: only the fixture is searched -------------- */
     char env[2200];
@@ -240,7 +252,20 @@ int main(void)
     if (s)
         cairo_surface_destroy(s);
 
-    /* 7. a theme flip bumps the generation and drops the picture
+    /* 7. SNI name variants: pasystray publishes the bare IconName
+     * "audio-volume-muted" while the theme ships the "-panel"
+     * spelling — the SNI host probes the suffixed names through this
+     * same lookup, and the bare name must stay null (no accidental
+     * hit that would mask the variant logic) */
+    s = icon_surface("audio-volume-muted", 16);
+    check(s == nullptr, "sni: bare pasystray IconName resolves to null");
+    if (s)
+        cairo_surface_destroy(s);
+    s = icon_surface("audio-volume-muted-panel", 16);
+    check(color_is(s, "ff00ff"), "sni: -panel variant resolves in the theme");
+    cairo_surface_destroy(s);
+
+    /* 8. a theme flip bumps the generation and drops the picture
      * cache: the same name must decode to the new theme's picture,
      * not the stale entry from the previous theme */
     unsigned gen_before = icon_theme_generation();

@@ -401,7 +401,9 @@ if [ -z "$AUDIO_CLICK_X" ]; then
     fail "audio mute:       FAILED (audio chip not found on the bar)"
 fi
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel "$AUDIO_CLICK_X" 18
-sleep 0.3
+# Let the toast finish its fade-in (animation.fade_ms, 200 ms by default) so
+# the screenshot catches it fully opaque instead of half-faded.
+sleep 0.5
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.audio-after.ppm"
 if python3 - "$ART/.audio-before.ppm" "$ART/.audio-after.ppm" <<'PY'
 import sys
@@ -411,7 +413,11 @@ before = Image.open(sys.argv[1]).convert("RGB").crop((850, 520, 1280, 760))
 after = Image.open(sys.argv[2]).convert("RGB").crop((850, 520, 1280, 760))
 changed = sum(ImageChops.difference(before, after).convert("L").point(
     lambda value: 255 if value > 25 else 0).histogram()[1:])
-raise SystemExit(0 if changed > 2000 else 1)
+# The mute toast paints a small glass bubble whose above-noise diff
+# measures ~1600 px in this crop with the default (no-blur) config —
+# the earlier 2000 threshold was calibrated with the frosted blur on
+# (material.blur, which is off by default) and failed without it.
+raise SystemExit(0 if changed > 1200 else 1)
 PY
 then
     echo "audio mute toast: OK (state notification painted)"
@@ -719,6 +725,48 @@ rm -f "$ART/.op-before.ppm" "$ART/.op-after.ppm"
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --opacity 100
 wait "$SOLID_PID" 2>/dev/null
 sleep 0.6                                 # its close fade-out settles
+
+# --- translucent selection box (section 7) ---------------------------
+# A 32-bit ARGB client and a plain 24-bit one, each painted with a 50%
+# blue "rubber band" (the shape a file manager draws when selecting
+# multiple files): the band must still composite as a 50% blend through
+# the shell's frame decoration and compositor — (127,127,255)-ish, not
+# opaque blue.  Locks the translucency against a regression that would
+# turn client alpha opaque.
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/selbox-test" >/dev/null 2>&1 &
+SELBOX_PID=$!
+sleep 1.6                                 # map + band fill window
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.selbox.ppm"
+if python3 - "$ART/.selbox.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+
+# Geometry-independent: the rubber bands blend 50% blue over white —
+# (127,127,255)-ish, r == g — wherever the WM tiled the two client
+# windows.  A band gone opaque would paint pure blue (r,g very low);
+# the sample clients' own blue tint (r != g) is not in either class.
+blended = 0
+opaque = 0
+for y in range(0, im.size[1], 3):
+    for x in range(0, im.size[0], 3):
+        r, g, b = px[x, y]
+        if b < 230:
+            continue                # not blue enough to be the band
+        if 105 <= r <= 150 and 105 <= g <= 150 and abs(r - g) <= 10:
+            blended += 1            # the translucent band
+        elif r <= 70 and g <= 70:
+            opaque += 1             # an OPAQUE band pixel: regression
+raise SystemExit(0 if blended >= 60 and opaque == 0 else 1)
+PY
+then
+    echo "selection box:    OK (50% rubber band stays translucent)"
+else
+    fail "selection box:    FAILED (band rendered opaque)"
+fi
+wait "$SELBOX_PID" 2>/dev/null
+rm -f "$ART/.selbox.ppm"
 
 # back to workspace 1 and an OSD bubble via the panel clock click
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0

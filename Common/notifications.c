@@ -504,10 +504,17 @@ static DBusMessage *handle_notify(DBusMessage *message)
         } while (notification_find(n->id));
     }
 
-    /* per-urgency default timeouts; explicit positive timeouts win,
-     * critical ones never expire on their own */
+    /* Per-urgency default timeouts; explicit positive timeouts win.
+     * Per the freedesktop spec expire_timeout == -1 asks for the
+     * server's default, not "no deadline": resolve it (as before for
+     * 0 and other junk) per urgency — low 2.5 s, normal 4 s, critical
+     * keeping "never expires on its own" (a critical bubble with no
+     * explicit timeout still waits for the user's dismissal).  The
+     * resolved value flows into osd_notification(), whose
+     * expire_timeout_ms >= 0 test then arms the bubble's
+     * has_deadline, so osd_tick() retires it. */
     int timeout = expire_timeout;
-    if (timeout == 0 || timeout < -1)
+    if (timeout <= 0)
         timeout = urgency == 0 ? NOTIFICATION_LOW_TIMEOUT
                  : urgency == 2 ? -1 : NOTIFICATION_DEFAULT_TIMEOUT;
 
@@ -541,14 +548,15 @@ static DBusMessage *handle_notify(DBusMessage *message)
     history_push(app_name, title, body, urgency);
 
     if (notifications_dnd()) {
-        /* suppressed: still recorded, still closes as "expired" at
-         * its deadline (or immediately when it never expires) */
+        /* suppressed: the bubble will never be shown, so the record
+         * closes as "expired" right away instead of lingering — a
+         * suppressed no-deadline notification would otherwise stay
+         * active forever, and one with a resolved default deadline
+         * would keep a slot busy for seconds the user never sees. */
         if (icon)
             cairo_surface_destroy(icon);
-        if (!n->has_deadline) {
-            n->active = false;
-            notification_closed(n->id, CLOSED_EXPIRED);
-        }
+        n->active = false;
+        notification_closed(n->id, CLOSED_EXPIRED);
     } else {
         const char *akeys[NOTIFICATION_MAX_ACTIONS];
         const char *alabels[NOTIFICATION_MAX_ACTIONS];

@@ -17,4 +17,10 @@
 # Downloaded visual assets
 /Icons/gruvbox-cursors/
 /Icons/gruvbox-macos-tahoe-icons/
-/Themes/gruvbox-theme-lite/
+/Themes/gruvbox-theme-lite//Tools/mock-systembus
+/Tools/mock-polkit
+/Tools/selbox-test
+/Tests/artifacts-session/
+/Tests/xsettings-test
+/Tests/anim-test
+/Tests/dirty-test

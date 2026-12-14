@@ -105,6 +105,7 @@ static IconEntry icons[ICON_CACHE];
 static int n_icons = 0;                    /* entries in use          */
 static char icon_theme[64] = "hicolor";    /* configured theme name   */
 static int  icon_cfg_size = 24;            /* configured icon size px  */
+static unsigned icon_gen;                  /* bumps on a theme flip    */
 
 /* The spec's icon search paths, assembled by icons_init(). */
 static char search_paths[8][1024];
@@ -656,8 +657,14 @@ static bool try_file(const char *base, const char *dir, const char *name,
  *
  * Phase 1 (spec order): the theme's Directories in their listed
  * order, first directory whose rules match the size and that contains
- * the file wins.  Phase 2 (spec fallback): the closest nominal size
- * among all directories.  Returns false when the theme has nothing.
+ * the file wins.  SVG is allowed in phase 1 as well: the spec's type
+ * preference is a SHOULD, not a MUST, and without an SVG rasterizer
+ * fallback an SVG-only theme (the bundled MacTahoe-gruvbox ships its
+ * 22px status icons only as .svg) would never resolve at its exact
+ * size — only through the closest-size fallback below, which is not
+ * the directory the spec's algorithm picks.  Phase 2 (spec fallback):
+ * the closest nominal size among all directories.  Returns false
+ * when the theme has nothing.
  */
 static bool try_theme(const char *base, const char *theme, const char *name,
                       int size, bool exact, char *out, size_t outsz,
@@ -692,8 +699,8 @@ static bool try_theme(const char *base, const char *theme, const char *name,
         for (int i = 0; i < ti.n_dirs; i++) {  /* phase 1: in order */
             if (!dir_matches(&ti.dirs[i], size))
                 continue;
-            if (try_file(base, ti.dirs[i].dir, name, false, out, outsz))
-                return true;
+            if (try_file(base, ti.dirs[i].dir, name, true, out, outsz))
+                return true;                  /* svg ok: see above */
         }
     } else {
         /* phase 2: closest nominal size; svg allowed as last resort */
@@ -884,8 +891,21 @@ static bool pixbuf_load(const char *path, int size, uint8_t **bgra,
 {
     if (!pixbuf_tried) {
         pixbuf_tried = true;
-        void *pixbuf = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY | RTLD_GLOBAL);
-        void *gobject = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_GLOBAL);
+        /* Distros ship either or both of the versioned (.so.0) and
+         * unversioned (.so) sonames; try the versioned first, then
+         * the plain name, so an SVG-capable loader is found wherever
+         * only one form is installed. */
+        static const char *pixbuf_sos[] = {
+            "libgdk_pixbuf-2.0.so.0", "libgdk_pixbuf-2.0.so",
+        };
+        static const char *gobject_sos[] = {
+            "libgobject-2.0.so.0", "libgobject-2.0.so",
+        };
+        void *pixbuf = nullptr, *gobject = nullptr;
+        for (int i = 0; i < 2 && !pixbuf; i++)
+            pixbuf = dlopen(pixbuf_sos[i], RTLD_LAZY | RTLD_GLOBAL);
+        for (int i = 0; i < 2 && !gobject; i++)
+            gobject = dlopen(gobject_sos[i], RTLD_LAZY | RTLD_GLOBAL);
         if (pixbuf && gobject) {
             f_pixbuf_from_file_at_scale =
                 (FN_PixbufFromFileAtScale)dlsym(pixbuf, "gdk_pixbuf_new_from_file_at_scale");
@@ -901,6 +921,16 @@ static bool pixbuf_load(const char *path, int size, uint8_t **bgra,
                 (FN_PixbufPixels)dlsym(pixbuf, "gdk_pixbuf_get_pixels");
             f_object_unref = (FN_ObjectUnref)dlsym(gobject, "g_object_unref");
         }
+        /* one line, once: without GdkPixbuf every non-PNG/XPM icon —
+         * all bundled SVGs among them — is undecodable, which is
+         * exactly the "only the fallback icon shows" state worth
+         * being able to diagnose from the log */
+        if (!f_pixbuf_from_file_at_scale || !f_pixbuf_width ||
+                !f_pixbuf_height || !f_pixbuf_channels || !f_pixbuf_rowstride ||
+                !f_pixbuf_pixels || !f_object_unref)
+            fprintf(stderr,
+                    "%s: GdkPixbuf unavailable; SVG and other non-PNG/XPM icons will not decode\n",
+                    GALAXY_NAME);
     }
     if (!f_pixbuf_from_file_at_scale || !f_pixbuf_width || !f_pixbuf_height ||
             !f_pixbuf_channels || !f_pixbuf_rowstride || !f_pixbuf_pixels ||
@@ -989,6 +1019,19 @@ static Picture icon_fit_picture(Picture source, int w, int h, int size)
 }
 
 /*
+ * icon_theme_generation() — the picture cache's generation.  It moves
+ * exactly when the configured theme moved and the cache was dropped
+ * with it, so a caller can tell "same theme, cached pictures are
+ * valid" from "the theme flipped, re-resolve" — which is what the
+ * icon tests assert.  The prototype lives here rather than in
+ * galaxy.h because only test and tooling consumers need it.
+ */
+unsigned icon_theme_generation(void)
+{
+    return icon_gen;
+}
+
+/*
  * icon_get() — fetch an icon by name at <size> as a composite-ready
  * square picture. Returns None when no file
  * exists, nothing decodes, or the name is empty.  Results are cached
@@ -998,6 +1041,25 @@ Picture icon_get(const char *name, int size)
 {
     if (!name || !*name)
         return None;
+
+    /* The theme can be reconfigured under a live shell (a rewritten
+     * galaxy.conf or the Settings GUI): compare what the config says
+     * now against what the cache was built with and, when it moved,
+     * re-read it and drop the whole cache — every cached picture is a
+     * decode of the old theme's file and would otherwise stay on the
+     * screen until evicted by traffic.  This is the same
+     * cached-readers-honor-config_generation() pattern the rest of
+     * the shell uses for live config. */
+    const char *session = getenv("GALAXY_SESSION");
+    const char *t = session && strcmp(session, "1") == 0
+                    ? DEFAULT_CONFIG_ICONS_THEME
+                    : cfg_str("icons.theme", DEFAULT_CONFIG_ICONS_THEME);
+    if (strcmp(t, icon_theme) != 0) {
+        snprintf(icon_theme, sizeof icon_theme, "%s", t);
+        while (n_icons > 0)
+            icon_forget(n_icons - 1);
+        icon_gen++;
+    }
 
     /* cache hit? */
     for (int i = 0; i < n_icons; i++)

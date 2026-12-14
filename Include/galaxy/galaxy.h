@@ -252,11 +252,104 @@ void syspoll_dispatch(fd_set *set);          /* drain readable pipes    */
 void syspoll_shutdown(void);                 /* abort at shell exit      */
 
 /* org.galaxyshell.Control — the scriptable remote control
- * (Common/ipc.c); galaxyctl talks to it.  SIGHUP reloads too. */
+ * (Common/ipc.c); galaxyctl talks to it.  SIGHUP reloads too.  The
+ * libdbus types are forward-declared here (again, for the sections
+ * below) so the rest of the shell needs none of its headers. */
+typedef struct DBusConnection DBusConnection;
+typedef struct DBusMessage DBusMessage;
+typedef struct DBusPendingCall DBusPendingCall;
+
 void ipc_init(void);
 int  ipc_fill_fds(fd_set *set);
 void ipc_dispatch(fd_set *readable);
 void ipc_shutdown(void);
+
+/* Event signals on org.galaxyshell.Control (section 9): external
+ * bars and scripts subscribe and see workspace switches, lock-state
+ * changes and shell events live, instead of polling GetState. */
+void ipc_emit_workspace(int index);          /* WorkspaceChanged */
+void ipc_emit_lock(bool locked);              /* LockChanged       */
+void ipc_emit_event(const char *name);        /* generic ShellEvent*/
+
+/* Shared SYSTEM bus connection (Common/systembus.c, section 4): one
+ * private connection for the logind and UPower clients.  Register a
+ * message consumer with sbus_add_handler(); the main select() loop
+ * watches the single descriptor through sbus_fill_fds/dispatch.
+ * Optional on purpose: without a system bus every caller falls back
+ * to its legacy path (systemctl / sysfs). */
+typedef bool (*SystemBusHandler)(DBusMessage *message, void *user);
+bool          sbus_connected(void);
+DBusConnection *sbus_connection(void);
+bool          sbus_add_handler(SystemBusHandler handler, void *user);
+void          sbus_init(void);
+int           sbus_fill_fds(fd_set *set);
+void          sbus_dispatch(fd_set *readable);
+void          sbus_shutdown(void);
+
+/* logind — org.freedesktop.login1 client (Common/logind.c, section 4).
+ * Session power actions over D-Bus with the legacy systemctl commands
+ * as the transparent fallback when login1 is not reachable; the
+ * PrepareForSleep signal locks the screen while a delay inhibitor is
+ * held (see OSD/lock.c).  <done> receives the async result: ok and the
+ * error text to show through the OSD when it failed. */
+typedef void (*LogindDone)(void *user, bool ok, const char *message);
+bool  logind_available(void);
+void  logind_init(void);
+int   logind_fill_fds(fd_set *set);           /* the system-bus fd  */
+void  logind_dispatch(fd_set *readable);
+void  logind_shutdown(void);                  /* drop the inhibitor */
+void  logind_suspend(LogindDone done, void *user);
+void  logind_poweroff(LogindDone done, void *user);
+void  logind_reboot(LogindDone done, void *user);
+void  logind_hibernate(LogindDone done, void *user);
+void  logind_logout(LogindDone done, void *user);
+
+/* UPower — org.freedesktop.UPower battery feed (Common/upower.c,
+ * section 4): the aggregated DisplayDevice through D-Bus with
+ * PropertiesChanged pushes, sysfs polling stays the fallback. */
+bool  upower_available(void);
+bool  upower_battery(int *capacity, bool *charging, bool *full,
+                     long *seconds_left);       /* false: use sysfs   */
+void  upower_refresh(void);
+void  upower_init(void);
+void  upower_tick(void);           /* drain a PropertiesChanged push */
+void  upower_shutdown(void);
+
+/* Screen lock + idle timers (OSD/lock.c, section 4): one fullscreen
+ * surface with keyboard/pointer grabs held until authentication
+ * succeeds (PAM's unix_chkpwd, or the GALAXY_LOCK_HELPER override the
+ * tests use).  Shown by the idle timer, the [keys] lock binding, the
+ * Control.Lock method and logind's PrepareForSleep. */
+void lock_screen_show(void);
+void lock_screen_hide(void);
+bool lock_screen_active(void);
+bool lock_screen_is_window(GWindow w);
+void lock_screen_expose(GWindow w);
+bool lock_screen_key(const GalaxyKeyEvent *e);
+void lock_screen_shutdown(void);
+/* Once a second with the user's idle time (main.c feeds
+ * backend->idle_seconds()): [session] lock/blank minute timers. */
+void session_idle_tick(unsigned idle_seconds);
+
+/* Polkit authentication agent (Common/polkit.c, section 4):
+ * org.freedesktop.PolicyKit1.AuthenticationAgent on the shared system
+ * bus — registered with the authority over sbus_* exactly like the
+ * logind/UPower clients, dormant when no authority answers.  Its
+ * BeginAuthentication method (deferred until the interaction ends)
+ * shows one modal themed password dialog (the OSD/lock.c pattern,
+ * keyboard+pointer grabs); the password goes to the setuid root
+ * polkit-agent-helper-1, or the GALAXY_POLKIT_HELPER override the
+ * tests use, with the cookie and the password on stdin.  The main
+ * loop routes the dialog's events: polkit_key()/polkit_button() while
+ * it is open, polkit_expose() for repaints. */
+void polkit_init(void);
+int  polkit_fill_fds(fd_set *set);          /* the system-bus fd    */
+void polkit_dispatch(fd_set *readable);
+void polkit_shutdown(void);                 /* dismiss + drop surface */
+bool polkit_is_window(GWindow w);
+void polkit_button(const GalaxyPointerEvent *e);
+bool polkit_key(const GalaxyKeyEvent *e);   /* true: the dialog ate it */
+void polkit_expose(GWindow w);
 
 /* Freedesktop Notifications service (Common/notifications.c). */
 void notifications_init(void);
@@ -611,6 +704,29 @@ void panel_release(const GalaxyPointerEvent *b); /* press feedback ends     */
 void panel_expose(int x, int y, int w, int h); /* dirty-region repaint       */
 void panel_refresh_fps(void);                  /* repaint only the FPS cell  */
 
+/* Mark the named applet's data as changed (battery pushed by UPower,
+ * audio state, tray layout): the next panel pass repaints it. */
+void panel_applet_touch(const char *name);
+
+/* Bounded dirty-rectangle set (Common/dirty.c) for partial repaints:
+ * callers accumulate the rectangles that actually changed (a moved
+ * applet's old and new spans, a repainted clock chip), then clip one
+ * repaint pass to exactly those pixels.  Rectangles that overlap or
+ * nearly touch merge into their covering rectangle; adding past the
+ * capacity degrades to a full repaint instead of dropping damage. */
+#define GALAXY_DIRTY_MAX 8
+typedef struct {
+    GalaxyRect rects[GALAXY_DIRTY_MAX];
+    int  count;
+    bool full;
+} GalaxyDirty;
+void dirty_reset(GalaxyDirty *d, bool full);
+void dirty_full(GalaxyDirty *d);
+bool dirty_is_full(const GalaxyDirty *d);
+int  dirty_count(const GalaxyDirty *d);
+const GalaxyRect *dirty_rect(const GalaxyDirty *d, int i);
+void dirty_add(GalaxyDirty *d, int x, int y, int width, int height);
+
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i);
 
@@ -718,12 +834,8 @@ int  tray_sni_zone_x(void);               /* screen x of the first SNI slot */
 /* StatusNotifierItem host (Applets/sni.c) — the modern tray protocol
  * (Electron, Qt6, GNOME apps).  Owns org.kde.StatusNotifierWatcher on
  * the session bus and merges its icons into the XEmbed tray module.
- * Only this module and the menu include <dbus/dbus.h>; the libdbus
- * types are forward-declared here so the rest of the shell needs none
- * of its headers. */
-typedef struct DBusConnection DBusConnection;
-typedef struct DBusMessage DBusMessage;
-typedef struct DBusPendingCall DBusPendingCall;
+ * Only this module and the menu include <dbus/dbus.h> — the libdbus
+ * types are forward-declared near the top of this header. */
 void sni_init(void);
 int  sni_fill_fds(fd_set *set);
 void sni_dispatch(fd_set *readable);

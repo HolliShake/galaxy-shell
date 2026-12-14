@@ -328,6 +328,22 @@ void logind_reboot(LogindDone done, void *user)
     if (!fallback_run("systemctl reboot", done, user) && done)
         done(user, false, "Could not start the reboot request");
 }
+/*
+ * logind_hibernate() — Hibernate for the machines that support it; the
+ * fallback shells out to systemctl like the other actions (the command
+ * fails cleanly on systems without swap-to-disk).
+ */
+void logind_hibernate(LogindDone done, void *user)
+{
+    if (logind_available()) {
+        dbus_bool_t interactive = FALSE;
+        manager_call("Hibernate", DBUS_TYPE_BOOLEAN, &interactive,
+                     done, user);
+        return;
+    }
+    if (!fallback_run("systemctl hibernate", done, user) && done)
+        done(user, false, "Could not start the hibernate request");
+}
 
 void logind_logout(LogindDone done, void *user)
 {
@@ -336,12 +352,13 @@ void logind_logout(LogindDone done, void *user)
         char path[128];
         snprintf(path, sizeof path,
                  "/org/freedesktop/login1/session/%s", session_id);
+        const char *object_path = path;  /* append_args wants char ** */
         DBusMessage *call = dbus_message_new_method_call(
             LOGIN1_DEST, LOGIN1_PATH, LOGIN1_IFACE, "TerminateSession");
         if (call) {
             /* TerminateSession takes the session's object path */
-            dbus_message_append_args(call, DBUS_TYPE_OBJECT_PATH, &path,
-                                     DBUS_TYPE_INVALID);
+            dbus_message_append_args(call, DBUS_TYPE_OBJECT_PATH,
+                                     &object_path, DBUS_TYPE_INVALID);
             PowerCall *ctx = xmalloc(sizeof *ctx);
             ctx->done = done;
             ctx->user = user;

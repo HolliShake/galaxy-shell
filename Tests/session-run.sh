@@ -43,7 +43,7 @@ fi
 printf 'batt 80 0\n' >&3
 sleep 0.8
 STATE=$("$CTL" state 2>/dev/null)
-if printf '%s' "$STATE" | grep -q "battery 80%"; then
+if printf '%s' "$STATE" | grep -q "battery discharging 80%"; then
     ok "upower push" "PropertiesChanged -> 80% discharging"
 else
     bad "upower push" "got: $STATE"

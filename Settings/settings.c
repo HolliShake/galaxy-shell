@@ -33,6 +33,7 @@
 #define HEAD_H       26                /* one section header          */
 #define TOP_H        56                /* title strip                 */
 #define BOTTOM_H     74                /* footer buttons + hint       */
+#define LABEL_GUTTER 120               /* min px a row label keeps    */
 
 /* ------------------------------------------------------------------ */
 /* Row table                                                            */
@@ -161,6 +162,22 @@ static const SettingRow s_rows[] = {
     { .kind = SET_CHOICE,  .label = "Time format", .key = "clock.time_format",
       .labels = c_clock_labels, .values = c_clock_values,
       .n_choices = 2, .on_change = hook_generic },
+
+    /* Idle & power — the OSD lock module polls session.lock_minutes and
+     * session.blank_minutes every second, so the generic cfg_touch hook
+     * is enough; 0 on the steppers means "off".  session.confirm is read
+     * by the panel session menu on every click (Panel/session_menu.c). */
+    { .kind = SET_STEPPER, .label = "Lock after idle",
+      .key = "session.lock_minutes",
+      .def = DEFAULT_CONFIG_SESSION_LOCK_MINUTES, .lo = 0, .hi = 240,
+      .step = 5, .unit = " min", .on_change = hook_generic },
+    { .kind = SET_STEPPER, .label = "Blank after idle",
+      .key = "session.blank_minutes",
+      .def = DEFAULT_CONFIG_SESSION_BLANK_MINUTES, .lo = 0, .hi = 240,
+      .step = 5, .unit = " min", .on_change = hook_generic },
+    { .kind = SET_TOGGLE,  .label = "Confirm session actions",
+      .key = "session.confirm",
+      .def_bool = true, .on_change = hook_generic },
 };
 
 /* Section headers: title + the row index the group starts at. */
@@ -175,6 +192,7 @@ static const SectionHead s_heads[] = {
     { "Notifications", 17 },
     { "Panel applets", 18 },
     { "Clock", 22 },
+    { "Idle & power", 23 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -339,8 +357,26 @@ static void compute_layout(void)
     int content_h = content_left > content_right
                   ? content_left : content_right;
     set_h = TOP_H + content_h + BOTTOM_H;
-    if (set_h > available_h)
+    if (set_h > available_h) {
+        /* REGRESSION FIX (labels hidden under the footer buttons): the
+         * old code clamped set_h to available_h WITHOUT re-shrinking the
+         * rows, so once the 18px/14px floors bound, the bottom rows of
+         * column 2 kept their too-tall layout and were painted straight
+         * into the BOTTOM_H footer band — where Save/Reset, drawn last,
+         * covered them.  Re-derive the row/head heights from the final
+         * (clamped) dialog height so the content genuinely fits; when
+         * even the floors cannot fit (absurdly short screens) the paint
+         * loop clips rows at the footer boundary instead of overrunning. */
         set_h = available_h;
+        int final_content = set_h - TOP_H - BOTTOM_H;
+        if (final_content > 0 && final_content < content_h) {
+            int rescale = final_content * 100 / content_h;
+            s_row_h_used = s_row_h_used * rescale / 100;
+            s_head_h_used = s_head_h_used * rescale / 100;
+            if (s_row_h_used < 18) s_row_h_used = 18;
+            if (s_head_h_used < 14) s_head_h_used = 14;
+        }
+    }
     set_w = SET_WIDTH;
     if (set_w > sw - 40)
         set_w = sw - 40;
@@ -613,13 +649,20 @@ void settings_paint(void)
         int limit = pass == 0 ? split : N_ROWS;
         int y = TOP_H;
         while (row_i < limit || (pass == 1 && row_i < N_ROWS)) {
+            /* REGRESSION FIX (labels hidden under the footer buttons):
+             * if even the 18px row floor cannot fit the clamped height,
+             * stop painting at the BOTTOM_H footer boundary so no header
+             * or row is drawn under the Save/Reset buttons; clipped rows
+             * are parked below so hit tests cannot reach them either. */
+            if (y + s_row_h_used > set_h - BOTTOM_H)
+                break;
             /* header due? */
             if (head_i < N_HEADS && s_heads[head_i].first_row == row_i) {
                 s_head_y[head_i] = y;
                 draw_text(w, font_get(FONT_PANEL_BOLD), x,
                           y + (s_head_h_used + 6) / 2,
                           s_heads[head_i].title, pal(PAL_PRIMARY));
-                win_fill(w, pal_alpha(PAL_FRAME, 0x80), x,
+                win_fill(w, pal(PAL_FRAME), x,
                          y + s_head_h_used - 4, col_w - 44, 1);
                 y += s_head_h_used;
                 head_i++;
@@ -660,6 +703,16 @@ void settings_paint(void)
                             ": could not lay out settings stepper for %s\n",
                             r->key);
                     control_left = right;
+                } else if (s_steppers[row_i].x < x + LABEL_GUTTER) {
+                    /* REGRESSION FIX (label covered by its control):
+                     * steppers size themselves to the value and are
+                     * right-anchored; on a narrow column they could
+                     * start left of the label origin and paint over it.
+                     * Keep a minimum LABEL_GUTTER for the label and drop
+                     * the control this paint (zeroed so it can't be
+                     * hit-tested either). */
+                    s_steppers[row_i] = (GalaxyStepper){0};
+                    control_left = x + LABEL_GUTTER;
                 } else {
                     galaxy_stepper_draw(w, &s_steppers[row_i]);
                     control_left = s_steppers[row_i].x;
@@ -673,6 +726,12 @@ void settings_paint(void)
                             ": could not lay out settings choices for %s\n",
                             r->key);
                     control_left = right;
+                } else if (s_choices[row_i].x < x + LABEL_GUTTER) {
+                    /* same gutter guard as steppers above: choice chips
+                     * are wide and right-anchored, so drop the group
+                     * instead of painting over the label */
+                    s_choices[row_i] = (GalaxyChoiceGroup){0};
+                    control_left = x + LABEL_GUTTER;
                 } else {
                     galaxy_choice_group_draw(w, &s_choices[row_i]);
                     control_left = s_choices[row_i].x;
@@ -691,6 +750,10 @@ void settings_paint(void)
                 head_i++;
         }
     }
+    /* rows the footer clip above skipped: park them past the dialog so
+     * the click handler can never match an unpainted (stale) row */
+    for (; row_i < N_ROWS; row_i++)
+        s_row_y[row_i] = 1 << 30;
 
     /* footer: Save + Reset to defaults + hint */
     int button_y = set_h - BOTTOM_H + 20;

@@ -1,9 +1,11 @@
 /*
  * battery.c — the battery applet (Applets/).
  *
- * Reads the BAT* supply's uevent directly (no upower, no
- * D-Bus, no subprocess): capacity, charging state, and — when the
- * kernel exports it — the time to empty/full. The battery icon is a
+ * Prefers the UPower DisplayDevice feed through D-Bus (Common/
+ * upower.c, section 4) and reads the BAT* supply's uevent directly
+ * as the fallback (no upower, no D-Bus, no subprocess): capacity,
+ * charging state, and — when the kernel exports it — the time to
+ * empty/full. The battery icon is a
  * reusable outline capsule with fill proportional to capacity and a nub on
  * the right; the fill color encodes state — charging TERTIARY (amber),
  * low (<20%) DANGER, otherwise TEXT.
@@ -83,14 +85,19 @@ static void scan_battery(void)
 }
 
 /*
- * measure() - refresh the battery snapshot (time-gated) and compute
- * the capsule group width.  Returns 0 when there is no battery.
- * Shared by the width hook and draw().
+ * measure() - refresh the battery snapshot and compute the capsule
+ * group width.  The UPower DisplayDevice feed (Common/upower.c, sec 4)
+ * wins when it answered — PropertiesChanged pushes land in upower.c
+ * and call panel_applet_touch("battery") — and the sysfs scan below
+ * stays the fallback for machines without a system bus.  Returns 0
+ * when there is no battery.  Shared by the width hook and draw().
  */
 static int measure(char *pct, size_t n)
 {
     unsigned long now = now_ms();
-    if (!bat.taken_ms || now - bat.taken_ms >= 1000) {
+    bool fed = upower_battery(&bat.capacity, &bat.charging, &bat.full,
+                               &bat.seconds_left);
+    if (!fed && (!bat.taken_ms || now - bat.taken_ms >= 1000)) {
         scan_battery();
         bat.taken_ms = now;
     }

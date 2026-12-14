@@ -47,7 +47,10 @@
 
 #define SNI_MAX_ITEMS        16
 #define SNI_ICON_SIZE        22      /* matches TRAY_ICON_SIZE */
-#define SNI_PIXMAP_MAX     (64 * 64 * 4 + 16)
+/* appindicator clients (pasystray, nm-applet through libappindicator)
+ * publish wire pixmaps well past 64x64; accept up to 128x128-worth of
+ * pixels plus slack, and still reject anything larger. */
+#define SNI_PIXMAP_MAX   (128 * 128 * 4 + 16)
 #define SNI_CALL_TIMEOUT   1000      /* ms to answer a call before we drop it */
 #define SNI_GIVE_UP           3     /* unanswered property reads, then drop */
 #define SNI_INTERFACE "org.kde.StatusNotifierItem"
@@ -457,8 +460,13 @@ static bool sni_apply_property(SniItem *item, const char *key,
  * first: an application that ships its own icons points at its private
  * directory, which no theme lookup knows about.  An IconName that is
  * an absolute path is a file; anything else goes through the theme
- * search.  Nothing found leaves <icon> null and the wire pixmap (or the
- * placeholder) is painted instead.
+ * search.  GThemedIcon-style suffix variants follow: appindicator
+ * clients (pasystray, nm-applet) publish the bare name —
+ * "audio-volume-muted" — while the installed theme ships the "-panel"
+ * and "-symbolic" spellings of the same icon, so when the bare name
+ * misses, the conventional suffixes are probed in order through the
+ * same theme lookup.  Nothing found leaves <icon> null and the wire
+ * pixmap (or the placeholder) is painted instead.
  */
 static void sni_resolve_icon(SniItem *item)
 {
@@ -471,6 +479,17 @@ static void sni_resolve_icon(SniItem *item)
                                         SNI_ICON_SIZE);
         if (!named)
             named = icon_surface(item->icon_name, SNI_ICON_SIZE);
+        /* bare name missed: probe the themed spellings, most specific
+         * first — exactly the fallbacks GThemedIcon clients expect */
+        static const char *variants[] = {
+            "-panel", "-symbolic", "-fallback", nullptr
+        };
+        char probe[160];               /* icon_name is 128 bytes */
+        for (int i = 0; !named && variants[i]; i++) {
+            snprintf(probe, sizeof probe, "%s%s",
+                     item->icon_name, variants[i]);
+            named = icon_surface(probe, SNI_ICON_SIZE);
+        }
     }
     if (item->icon)
         cairo_surface_destroy(item->icon);

@@ -152,7 +152,7 @@ factory values.
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
 | `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
 | `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
-| `[panel] height` / `fullscreen_show` | `36` / `true` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden) |
+| `[panel] height` / `fullscreen_show` / `alpha` | `36` / `true` / `0` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden); glass-bar background translucency 0..100 % (0 = opaque bar; frosted by the compositor when `[material] blur` is on) |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
@@ -164,6 +164,7 @@ factory values.
 | `[keys]` | *(built-ins)* | rebind or disable supported shortcuts in `galaxy.conf` |
 | `[notifications] dnd` | `false` | suppress notification popups while continuing to record history |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
+| `[session] lock_minutes` / `blank_minutes` | `10` / `15` | idle lock / blank timeouts in minutes (0 = off); the lock itself needs PAM (`unix_chkpwd`) |
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
 | `[workspaces] names` / `tiling` | *(built-ins)* | comma lists: six names, per-workspace tiling defaults |
@@ -258,10 +259,35 @@ skips, damage events and per-section timings.
 
 ## Features
 
+- **Session services over D-Bus**: power and session actions
+  (suspend, hibernate, power-off, reboot, log out) go through logind's
+  `org.freedesktop.login1.Manager` with the async systemctl commands as
+  the transparent fallback; the battery applet prefers UPower's
+  DisplayDevice feed (PropertiesChanged pushes) with the sysfs scan as
+  fallback. A fullscreen screen lock (PAM via `unix_chkpwd`) holds the
+  keyboard and pointer grabs until authentication succeeds — shown by
+  the `[keys] lock` binding, the idle timer (`[session] lock_minutes` /
+  `blank_minutes`), `galaxyctl lock`, and logind's `PrepareForSleep`
+  (lock-on-suspend, with a delay sleep inhibitor). A native polkit
+  authentication agent (`Common/polkit.c`) registers
+  `org.freedesktop.PolicyKit1.AuthenticationAgent` and answers
+  `BeginAuthentication` with a themed password card fed to
+  `polkit-agent-helper-1`.
+- **Scriptable remote control with events**: `org.galaxyshell.Control`
+  on the session bus (galaxyctl) opens the launcher and Settings,
+  switches workspaces, locks, suspends, powers off, toggles DND, reads
+  the state (workspace, windows, DND, locked, battery) and reloads the
+  config; external bars and scripts subscribe to its
+  `WorkspaceChanged`, `LockChanged` and `ShellChanged` signals instead
+  of polling.
 - **Gruvbox theme and Material surfaces**: fixed Gruvbox dark shell
   palettes, configurable fonts, rounded corners, and coordinated surface and
-  text colors. Panel and window decorations are solid and opaque; the dock
-  and launcher blur their backdrops in composited mode.
+  text colors. Panel and window decorations are solid and opaque by
+  default; the dock and launcher blur their backdrops in composited
+  mode, and `[panel] alpha` turns the top bar itself into a translucent
+  glass gradient that the compositor can frost. The panel repaints
+  only its changed regions (bounded dirty-rectangle clipping), not the
+  whole bar, on every second's data tick.
 - **macOS-style window decorations**: shell-owned rounded frames with a
   matching solid background and edge, centered title, and a persistent app
   icon. The titlebar can be placed at the top or along the left edge; left

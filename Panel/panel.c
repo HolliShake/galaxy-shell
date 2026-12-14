@@ -112,6 +112,35 @@ static bool   s_pressed[MAX_APPLETS];
  * hover glow paints.  Refreshed by every region registration. */
 static int s_rect_x0[MAX_APPLETS], s_rect_x1[MAX_APPLETS];
 
+/* ------------------------------------------------------------------ */
+/* Dirty-rectangle repaints (GalaxyDirty, Common/dirty.c)              */
+/* ------------------------------------------------------------------ */
+
+/* The layout widths (want[]) of the last pass: a width change reshapes
+ * an applet's painted span, so both its old and new span are damaged. */
+static int s_want[MAX_APPLETS];
+
+/* The dirty-rectangle set accumulated by panel_update() — what the
+ * next paint() is clipped to.  Degrades to `full` (repaint the whole
+ * bar) whenever damage overflows the bounded set, never dropping it. */
+static GalaxyDirty s_repaint;
+
+/* panel_update()'s heuristic clock: the time of the previous call.  The
+ * main loop calls panel_update() once per second for the clock tick; a
+ * call that lands on that cadence repaints only the applets whose
+ * content actually changes every second — see panel_update(). */
+static unsigned long s_last_update_ms;
+
+/* The geometry and config generation the last full paint rendered at:
+ * either changing (panel resize, display hotplug, live settings/theme
+ * reapply) invalidates the whole persistent buffer. */
+static int s_painted_sw, s_painted_h;
+static unsigned s_painted_gen;
+
+/* Set by panel_resize(): the buffer was reallocated, so the next
+ * panel_update() must repaint everything whatever the heuristic says. */
+static bool s_force_full;
+
 /*
  * panel_region_begin() — start a paint on window <w>: forget the
  * regions that window's previous paint registered and make it the
@@ -402,6 +431,7 @@ static void layout(void)
     /* Commit: remember which applets overflow and seed animation. */
     for (int i = 0; i < n && i < MAX_APPLETS; i++) {
         s_over[i] = over[i];
+        s_want[i] = want[i];         /* span shape, for dirty tracking */
         s_rect_x0[i] = 0;                   /* reseeded by regions     */
         s_rect_x1[i] = 0;
         bool shown = want[i] && !over[i];
@@ -446,10 +476,11 @@ static void draw_chevron(Window w, int x, bool point_left)
 
 /*
  * paint() — repaint the bar at the CURRENT (animated) positions into
- * its Cairo double buffer and blit once: opaque background, every
- * visible applet at its cursor, hover glow / press feedback, and the
- * overflow chevrons.  Callers may gdraw_clip_push() a dirty rectangle
- * first — everything outside it keeps the previous frame's pixels.
+ * its Cairo double buffer and blit once: the backdrop (solid, or the
+ * glass gradient when [panel] alpha is set), every visible applet at
+ * its cursor, hover glow / press feedback, and the overflow chevrons.
+ * Callers may gdraw_clip_push() a dirty rectangle first — everything
+ * outside it keeps the previous frame's pixels.
  */
 static void paint(void)
 {
@@ -458,11 +489,38 @@ static void paint(void)
     Window w = g_panel_win;
     int H = panel_height();
 
-    /* Solid surface prevents content behind the panel showing through.
-     * The bar is deliberately square and full-bleed: no rounded corners,
-     * no side margins — any elevation comes from the compositor's
-     * minimal Material shadow, not from the bar's own shape. */
-    gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, sw, H);
+    /* The bar's backdrop.  Default ([panel] alpha 0): the classic opaque
+     * solid fill — a solid surface prevents content behind the panel
+     * showing through, and the bar stays deliberately square and
+     * full-bleed: no rounded corners, no side margins — any elevation
+     * comes from the compositor's minimal Material shadow, not from the
+     * bar's own shape.
+     *
+     * Glass bar ([panel] alpha > 0): a vertical gradient from a
+     * slightly lighter tint of the panel colour at the top to the panel
+     * colour itself at the bottom — the subtle sheen a Material app bar
+     * has — with BOTH stops at the configured alpha so the compositor's
+     * optional frosted-blur backdrop shows through the window.  The
+     * buffer is reset first: gdraw_gradient() composites OVER, so
+     * without the reset every repaint would stack another translucent
+     * background onto the previous frame's and darken toward opaque.
+     * The canvas flattens translucent colours on the non-composited
+     * path, so a glass bar stays an opaque solid there. */
+    int glass = cfg_int("panel.alpha", 0, 0, 100);
+    if (glass > 0) {
+        int a8 = glass * 255 / 100;        /* 100% -> 0xff, straight alpha */
+        GalaxyColor base = theme_color_alpha(PAL_PANEL, a8);
+        GalaxyColor lite = {               /* top stop: base lifted ~16%  */
+            base.r + (1.0 - base.r) * 0.16,
+            base.g + (1.0 - base.g) * 0.16,
+            base.b + (1.0 - base.b) * 0.16,
+            base.a,
+        };
+        gdraw_clear(w);
+        gdraw_gradient(w, 0, 0, sw, H, lite, base, false);
+    } else {
+        gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, sw, H);
+    }
 
     /* applets at their animated positions; each draw hook registers
      * its clickable rectangles into the shared hit-region table */
@@ -501,34 +559,82 @@ static void paint(void)
 }
 
 /*
+ * span_of() — one applet's painted horizontal span, as (x0, x1):
+ * its registered region span (the brackets the draw hooks report,
+ * which cover every pixel the applet paints) when a paint has seeded
+ * it, otherwise its laid-out position plus width.  Returns false when
+ * the applet has no on-bar pixels right now.
+ */
+static bool span_of(int i, int *x0, int *x1)
+{
+    if (i < 0 || i >= napplets() || s_over[i])
+        return false;
+    if (s_rect_x1[i] > s_rect_x0[i]) {
+        *x0 = s_rect_x0[i];
+        *x1 = s_rect_x1[i];
+        return true;
+    }
+    if (s_want[i] > 0) {
+        *x0 = s_target[i];
+        *x1 = s_target[i] + s_want[i];
+        return true;
+    }
+    return false;
+}
+
+/*
+ * span_damage() — mark one applet's span damaged, padded by a couple of
+ * pixels for the antialiasing that bleeds past text and chip outlines.
+ */
+static void span_damage(GalaxyDirty *d, int i)
+{
+    int x0, x1;
+    if (!span_of(i, &x0, &x1))
+        return;
+    dirty_add(d, x0 - 3, 0, x1 - x0 + 6, panel_height());
+}
+
+/*
+ * repaint_dirty() — ONE clipped-paint path: clip the canvas to the union
+ * of the dirty set's rectangles (gdraw_clip_rects), run the normal
+ * paint() — the persistent double buffer keeps every pixel outside the
+ * clip exactly as the previous frame painted it — and drop the clip.
+ * A `full` set (or the capacity fallback inside dirty_add) repaints
+ * the whole bar instead; an empty set repaints nothing.
+ */
+static void repaint_dirty(const GalaxyDirty *d)
+{
+    if (!g_panel_win)
+        return;
+    if (dirty_is_full(d)) {
+        paint();
+        return;
+    }
+    int n = dirty_count(d);
+    if (n < 1)
+        return;
+    gdraw_clip_rects(g_panel_win, dirty_rect(d, 0), n);
+    paint();
+    gdraw_clip_pop(g_panel_win);
+}
+
+/*
  * paint_dirty() — repaint only the union of the given applets' (and
- * optionally the pointer's) rectangles: clip the canvas, run the
- * normal paint (the persistent buffer keeps every other pixel), blit.
- * This is what hover transitions and press feedback use so the rest
- * of the bar is never repainted.
+ * optionally the pointer's) rectangles, through the same dirty-set
+ * machinery panel_update() uses: hover transitions, press feedback and
+ * panel_refresh_fps() all land here, so the rest of the bar is never
+ * repainted.
  */
 static void paint_dirty(int a, int b)
 {
     if (!g_panel_win)
         return;
-    int x0 = sw, x1 = 0;
+    GalaxyDirty d;
+    dirty_reset(&d, false);
     int idx[2] = { a, b };
-    for (int k = 0; k < 2; k++) {
-        int i = idx[k];
-        if (i < 0 || i >= napplets() || s_over[i])
-            continue;
-        if (s_rect_x1[i] <= s_rect_x0[i])
-            continue;
-        if (s_rect_x0[i] < x0)
-            x0 = s_rect_x0[i];
-        if (s_rect_x1[i] > x1)
-            x1 = s_rect_x1[i];
-    }
-    if (x1 <= x0)
-        return;
-    gdraw_clip_push(g_panel_win, x0, 0, x1 - x0, panel_height());
-    paint();
-    gdraw_clip_pop(g_panel_win);
+    for (int k = 0; k < 2; k++)
+        span_damage(&d, idx[k]);
+    repaint_dirty(&d);
 }
 
 /* ------------------------------------------------------------------ */
@@ -542,8 +648,9 @@ static void paint_dirty(int a, int b)
  * override-redirect (unmanaged — we position and restack it
  * ourselves) glass surface we paint every pixel of.  When the
  * compositor runs and a 32-bit visual exists it is an ARGB window;
- * the panel surface itself stays opaque.  Otherwise it inherits the
- * parent visual and also renders opaque.
+ * with [panel] alpha > 0 the bar paints its backdrop translucently
+ * (see paint()) and the compositor frosts the backdrop behind it.
+ * Otherwise it inherits the parent visual and renders opaque.
  */
 void panel_init(void)
 {
@@ -574,7 +681,27 @@ void panel_resize(void)
                       (unsigned)panel_height());
     gdraw_resize(g_panel_win, sw, panel_height());
     tray_panel_update();                 /* the tray host follows suit */
+    s_force_full = true;      /* the Cairo buffer was resized: repaint all */
     panel_update();
+}
+
+/*
+ * content_tick_applet() — does this applet's painted content change on
+ * the main loop's once-per-second cadence (clock, sysmon, fps), or
+ * through a panel_update() call whose layout is otherwise unchanged?
+ * The title, audio and battery can have a same-width text change —
+ * which the layout diff in panel_update() cannot see — pushed by an
+ * event that the time heuristic cannot tell apart from the clock
+ * tick, so their spans are always included in a tick pass too:
+ * repainting a handful of small chips still costs a fraction of the
+ * full bar.
+ */
+static bool content_tick_applet(int i)
+{
+    const char *n = g_panel_applets[i].name;
+    return strcmp(n, "clock") == 0 || strcmp(n, "sysmon") == 0 ||
+           strcmp(n, "fps") == 0 || strcmp(n, "title") == 0 ||
+           strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0;
 }
 
 /*
@@ -583,13 +710,115 @@ void panel_resize(void)
  * the layout is recomputed from scratch, so the bar always reflects
  * the applets' current widths, and open popovers follow the new
  * layout.
+ *
+ * The repaint is DIRTY-LIMITED: the persistent double buffer keeps
+ * every pixel a pass does not touch, so the one paint() below is
+ * clipped (gdraw_clip_rects) to the rectangles that actually changed:
+ *
+ *   - a MOVED or RESHAPED applet damages its old span (snapshotted
+ *     before the relayout) and its new one — workspace switch, tray
+ *     docking, title resize, applets re-homed into the popover;
+ *   - the per-second applets' spans are damaged on the clock-tick
+ *     call, where only their content changed;
+ *   - anything else — the first layout, a config generation change
+ *     (fonts / theme / Settings), a bar or screen geometry change, a
+ *     resize that reallocated the buffer, or a call that is NOT on the
+ *     once-per-second cadence — repaints the whole bar.
+ *
+ * The tick heuristic (main.c must stay untouched, so the reason is
+ * derived from time): the main loop's clock tick calls panel_update()
+ * at a steady ~1000 ms cadence, event-driven calls do not.  A call
+ * whose gap since the previous one lands in [900, 1600] ms — the
+ * second cadence plus the loop's wakeup jitter — is treated as the
+ * clock tick; anything faster (event bursts) repaints fully, and an
+ * isolated event that slips into the window costs at most one frame
+ * of slightly-stale pixels that heals on the next non-cadence call —
+ * geometry changes are always caught by the layout diff, and
+ * same-width content changes of the event-driven applets are covered
+ * by always including their spans in a tick pass (see
+ * content_tick_applet()).
  */
 void panel_update(void)
 {
     if (!g_panel_win)
         return;                              /* not created yet */
+
+    unsigned long now = now_ms();
+    bool first = !s_laid_out;
+
+    /* Snapshot the painted state BEFORE relayout: the old spans are
+     * the pixels a moved applet leaves behind, and the old targets and
+     * widths are the layout diff that forces a full repaint.  layout()
+     * resets the region-derived spans, so they must be saved first. */
+    int old_x0[MAX_APPLETS], old_x1[MAX_APPLETS];
+    int old_target[MAX_APPLETS], old_want[MAX_APPLETS];
+    bool old_over[MAX_APPLETS];
+    int old_chev[2] = { s_chev_x[0], s_chev_x[1] };
+    for (int i = 0; i < napplets(); i++) {
+        old_x0[i] = s_rect_x0[i];
+        old_x1[i] = s_rect_x1[i];
+        old_target[i] = s_target[i];
+        old_want[i] = s_want[i];
+        old_over[i] = s_over[i];
+    }
+
     layout();
-    paint();
+
+    unsigned long gap = s_last_update_ms ? now - s_last_update_ms : 0;
+    s_last_update_ms = now;
+    bool clock_tick = !first && gap >= 900 && gap <= 1600;
+
+    GalaxyDirty *d = &s_repaint;
+    dirty_reset(d, false);
+
+    /* --- accumulate what actually changed -------------------------- */
+    if (!clock_tick || first || s_force_full ||
+            config_generation() != s_painted_gen ||
+            sw != s_painted_sw || panel_height() != s_painted_h)
+        dirty_full(d);
+    s_force_full = false;
+
+    if (!dirty_is_full(d))
+        for (int i = 0; i < napplets(); i++)
+            if (content_tick_applet(i))
+                span_damage(d, i);
+
+    /* layout diff: moved / reshaped / re-homed applets damage BOTH
+     * their old and new spans (the region brackets the last paint
+     * registered, else the old target + width) */
+    for (int i = 0; i < napplets(); i++) {
+        if (s_target[i] == old_target[i] && s_want[i] == old_want[i] &&
+                s_over[i] == old_over[i])
+            continue;
+        int x0, x1;
+        if (old_x1[i] > old_x0[i]) {
+            x0 = old_x0[i];
+            x1 = old_x1[i];
+        } else if (old_want[i] > 0 && !old_over[i]) {
+            x0 = old_target[i];
+            x1 = old_target[i] + old_want[i];
+        } else {
+            x0 = x1 = 0;                    /* was hidden or off-bar */
+        }
+        if (x1 > x0)
+            dirty_add(d, x0 - 3, 0, x1 - x0 + 6, panel_height());
+        span_damage(d, i);                   /* the new span           */
+    }
+    for (int k = 0; k < 2; k++) {           /* chevrons moved likewise */
+        if (s_chev_x[k] == old_chev[k])
+            continue;
+        if (old_chev[k] >= 0)
+            dirty_add(d, old_chev[k] - 3, 0, CHEVRON_W + 6,
+                      panel_height());
+        if (s_chev_x[k] >= 0)
+            dirty_add(d, s_chev_x[k] - 3, 0, CHEVRON_W + 6,
+                      panel_height());
+    }
+
+    repaint_dirty(d);
+    s_painted_sw = sw;
+    s_painted_h = panel_height();
+    s_painted_gen = config_generation();
     popover_panel_changed();
 }
 
@@ -606,6 +835,29 @@ void panel_expose(int x, int y, int w, int h)
     gdraw_clip_push(g_panel_win, x, y, w, h);
     paint();
     gdraw_clip_pop(g_panel_win);
+}
+
+/*
+ * panel_applet_touch() — the named applet's data changed out of band
+ * (UPower pushed a battery percentage, the audio state flipped): when
+ * its laid-out span is known, repaint exactly that chip — the data
+ * refresh hooks re-measure through the canvas on the next full pass —
+ * and leave the rest of the bar alone.  Unknown applet or no span yet:
+ * a full pass (the width may have changed either way).
+ */
+void panel_applet_touch(const char *name)
+{
+    if (!g_panel_win || !name)
+        return;
+    for (int i = 0; i < napplets(); i++)
+        if (strcmp(g_panel_applets[i].name, name) == 0) {
+            if (s_rect_x1[i] > s_rect_x0[i])
+                paint_dirty(i, i);
+            else
+                panel_update();
+            return;
+        }
+    panel_update();
 }
 
 void panel_refresh_fps(void)

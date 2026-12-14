@@ -54,6 +54,10 @@
 #define DEFAULT_CONFIG_APPLETS_AUDIO true
 #define DEFAULT_CONFIG_APPLETS_BATTERY true
 
+/* [session] — idle lock/blank timeouts in minutes (0 = off) */
+#define DEFAULT_CONFIG_SESSION_LOCK_MINUTES 10
+#define DEFAULT_CONFIG_SESSION_BLANK_MINUTES 15
+
 /* [audio] */
 #define DEFAULT_CONFIG_AUDIO_STEP 5
 

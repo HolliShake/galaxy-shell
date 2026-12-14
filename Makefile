@@ -44,6 +44,11 @@ GALAXY_SRC  := main.c \
              Common/syspoll.c \
              Common/notifications.c \
              Common/ipc.c \
+             Common/systembus.c \
+             Common/logind.c \
+             Common/upower.c \
+             Common/polkit.c \
+             Common/dirty.c \
              Common/display.c \
              Backend/backend_x11.c \
              Icons/internal/vector.icon.c \
@@ -89,7 +94,8 @@ GALAXY_SRC  := main.c \
              Components/choice_group.c \
              Components/select.c \
              Components/combobox.c \
-             OSD/osd.c
+             OSD/osd.c \
+             OSD/lock.c
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
@@ -100,11 +106,14 @@ GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 # (the same with a DBusMenu, as pasystray publishes one).
 TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
                Tools/galaxy-screenshot \
-               Tools/sni-test Tools/sni-menu-test Tools/galaxyctl
+               Tools/sni-test Tools/sni-menu-test Tools/galaxyctl \
+               Tools/mock-systembus Tools/mock-polkit \
+               Tools/selbox-test
 TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
                Tools/galaxy-screenshot.c Tools/galaxyctl.c \
                Tests/galaxy-test.c Tests/sni-test.c \
-               Tests/sni-menu-test.c
+               Tests/sni-menu-test.c Tests/mock-systembus.c \
+               Tests/mock-polkit.c Tests/selbox-test.c
 
 all: fetch-assets check-deps galaxy tools
 
@@ -231,10 +240,11 @@ Components/%.o: Components/%.c Components/components_internal.h \
 # the tree ready for a normal build again.  Use: make asan
 asan:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
+	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools Tests/xsettings-test
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0 \
+	LSAN_OPTIONS=suppressions=$(CURDIR)/Tests/asan-suppressions.txt \
 	UBSAN_OPTIONS=print_stacktrace=1 \
-	./Tests/smoke.sh
+	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
 	@echo "asan: clean (no leaks, no UB, all assertions passed)"
 	$(MAKE) clean
 
@@ -243,6 +253,8 @@ asan:
 test: galaxy tools Tests/xsettings-test
 	bash ./Tests/session-environment.sh
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
+	bash ./Tests/session-test.sh
+	bash ./Tests/polkit-test.sh
 
 Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
 	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< $(LIBS)
@@ -318,6 +330,25 @@ check-anim: Tests/anim-test.c Common/anim.c Include/galaxy/galaxy.h | check-deps
 	    Tests/anim-test.c Common/anim.c $(LIBS)
 	Tests/anim-test
 	rm -f Tests/anim-test
+
+# --- Dirty-rectangle set check -----------------------------------------
+# Numerical checks of Common/dirty.c — the merging, capacity and full-
+# fallback rules behind partial panel repaints.  Needs no display;
+# a failed check prints FAIL and fails the target.  Use: make check-dirty
+check-dirty: Tests/dirty-test.c Common/dirty.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/dirty-test \
+	    Tests/dirty-test.c Common/dirty.c $(LIBS)
+	Tests/dirty-test
+	rm -f Tests/dirty-test
+
+Tools/mock-systembus: Tests/mock-systembus.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CFLAGS) -o $@ Tests/mock-systembus.c $(LIBS)
+
+Tools/mock-polkit: Tests/mock-polkit.c Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CFLAGS) -o $@ Tests/mock-polkit.c $(LIBS)
+
+Tools/selbox-test: Tests/selbox-test.c | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ Tests/selbox-test.c $(LIBS)
 
 # --- Cairo-only lint for panel surfaces -------------------------------
 # Section 0 of Settings/TODO.md: no Panel/, Applets/ or panel-icon code

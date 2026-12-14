@@ -339,6 +339,18 @@ static void insert_osd(Osd *o, unsigned events)
         if (msgs[i])
             list[n++] = msgs[i];
     if (n == OSD_MAX_MSGS) {
+        /* Slot pressure: retire the oldest bubble.  A real
+         * notification goes through osd_notification_close() first —
+         * the same path a natural expiry takes — so the service side
+         * sees its close, instead of the window vanishing behind its
+         * back through a raw osd_destroy() (which left the
+         * Notification record active forever, waiting for a user
+         * who could never dismiss a bubble that no longer exists).
+         * Internal bubbles (id 0) have no service-side record and
+         * are simply destroyed. */
+        Osd *oldest = msgs[0];
+        if (oldest->notification_id)
+            osd_notification_close(oldest->notification_id);
         osd_destroy(&msgs[0]);
         n = 0;
         for (int i = 0; i < OSD_MAX_MSGS; i++)
@@ -473,16 +485,33 @@ void osd_notification(uint32_t id, const char *title, const char *body_markup,
     insert_osd(o, GEM_PRESS);
 }
 
+/*
+ * osd_dismiss() — begin one bubble's (or the pill's) fade-out: mark
+ * it dying, arm the destroy deadline and hand the compositor a
+ * single continuous fade to zero, exactly once.  A bubble that is
+ * already dying keeps its original t_die: a CloseNotification (or a
+ * second dismissal) arriving mid-fade must not re-arm the deadline
+ * and stretch the destroy delay, nor restart the alpha animation — a
+ * restarted fade would leave the frosted blur visible long after
+ * the bubble itself is gone.
+ */
+static void osd_dismiss(Osd *o)
+{
+    if (o->dying)
+        return;
+    o->dying = true;
+    o->t_die = now_ms();
+    o->has_deadline = true;
+    compositor_set_alpha(o->w, 0.0, true);
+}
+
 void osd_notification_close(uint32_t id)
 {
     for (int i = 0; i < OSD_MAX_MSGS; i++) {
         Osd *o = msgs[i];
         if (!o || o->notification_id != id)
             continue;
-        o->dying = true;
-        o->t_die = now_ms();
-        o->has_deadline = true;
-        compositor_set_alpha(o->w, 0.0, true);
+        osd_dismiss(o);
         return;
     }
 }
@@ -493,6 +522,11 @@ void osd_notification_close(uint32_t id)
  * fires its key through the callback; a press anywhere else on a
  * notification bubble is a user dismissal (null key).  Internal
  * messages (no callback) just dismiss.
+ *
+ * The dismissal targets the bubble by window, not by notification
+ * id: internal bubbles all share id 0, so an id-based lookup would
+ * close the first id-0 bubble in the stack — possibly a different
+ * one than the window the user clicked.
  */
 void osd_button(const GalaxyPointerEvent *ev)
 {
@@ -507,7 +541,7 @@ void osd_button(const GalaxyPointerEvent *ev)
                 key = o->actions[a].key;
         if (o->on_action && o->notification_id)
             o->on_action(o->on_action_user, o->notification_id, key);
-        osd_notification_close(o->notification_id);
+        osd_dismiss(o);
         return;
     }
 }
@@ -621,10 +655,26 @@ void osd_shutdown(void)
 }
 
 /*
+ * osd_fade_grace_ms() — how long osd_tick() lets a dying bubble's
+ * fade-out run before the window is destroyed: the configured
+ * [animation] fade_ms (the same key the compositor animates the
+ * fade with) plus a small epsilon for the last frame.  The old
+ * hard-coded 700 ms kept a fully faded bubble — and its frosted blur
+ * — on screen as an invisible window for ~500 ms past the fade.
+ */
+static unsigned long osd_fade_grace_ms(void)
+{
+    int ms = cfg_int("animation.fade_ms", DEFAULT_CONFIG_ANIMATION_FADE_MS,
+                     60, 600);
+    return (unsigned long)ms + 50;
+}
+
+/*
  * osd_tick() — run the OSD clocks once per loop iteration:
  * start the fade-out when a bubble/pill passes its expiry, and
- * destroy it 700 ms later (the fade takes that long), or immediately
- * when there is no compositor to animate the fade.
+ * destroy it one configured fade later (animation.fade_ms plus a
+ * small epsilon), or immediately when there is no compositor to
+ * animate the fade.
  */
 void osd_tick(void)
 {
@@ -635,6 +685,7 @@ void osd_tick(void)
         elapsed = 100;
     bool restack = false;
     double dt = (double)elapsed / 1000.0;
+    unsigned long fade_grace = osd_fade_grace_ms();
 
     for (int i = 0; i < OSD_MAX_MSGS; i++) {   /* every live bubble */
         Osd *o = msgs[i];
@@ -653,11 +704,9 @@ void osd_tick(void)
             o->y = y;
             backend_surface_move(o->w, x, y);
         }
-        if (!o->dying && o->has_deadline && now > o->t_die) {
-            o->dying = true;
-            compositor_set_alpha(o->w, 0.0, true);
-        }
-        if (o->dying && (now > o->t_die + 700 || !g_composite)) {
+        if (!o->dying && o->has_deadline && now > o->t_die)
+            osd_dismiss(o);                 /* begin the fade-out */
+        if (o->dying && (now > o->t_die + fade_grace || !g_composite)) {
             osd_destroy(&msgs[i]);             /* faded: remove */
             restack = true;
         }
@@ -666,11 +715,9 @@ void osd_tick(void)
         restack_msgs();
 
     if (pill) {                                /* same for the pill */
-        if (!pill->dying && pill->has_deadline && now > pill->t_die) {
-            pill->dying = true;
-            compositor_set_alpha(pill->w, 0.0, true);
-        }
-        if (pill->dying && (now > pill->t_die + 700 || !g_composite))
+        if (!pill->dying && pill->has_deadline && now > pill->t_die)
+            osd_dismiss(pill);
+        if (pill->dying && (now > pill->t_die + fade_grace || !g_composite))
             osd_destroy(&pill);
     }
 }

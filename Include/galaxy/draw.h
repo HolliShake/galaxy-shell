@@ -92,6 +92,14 @@ void gdraw_flush(Window w);
 void gdraw_clip_push(Window w, int x, int y, int wd, int ht);
 void gdraw_clip_pop(Window w);
 
+/* Clip to the union of N rectangles in one save — the entry point the
+ * bounded dirty-rectangle set (GalaxyDirty, Common/dirty.c) uses for
+ * partial repaints: everything outside the union keeps the previous
+ * frame's pixels.  Pair with gdraw_clip_pop(); n <= 0 (or all
+ * degenerate rectangles) clips everything out, like the degenerate
+ * gdraw_clip_push() case. */
+void gdraw_clip_rects(Window w, const GalaxyRect *rects, int n);
+
 /* ------------------------------------------------------------------ */
 /* Primitives (all window-relative, drawing into the off-screen buffer)*/
 /* ------------------------------------------------------------------ */
