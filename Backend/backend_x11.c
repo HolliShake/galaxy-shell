@@ -39,6 +39,7 @@
 #include <X11/keysym.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
+#include <X11/extensions/sync.h>
 
 #ifndef GALAXY_DATA_DIR
 #define GALAXY_DATA_DIR "/usr/local/share"
@@ -273,11 +274,6 @@ static void xs_string(XsBuf *b, const char *name, const char *value)
     xs_bytes_padded(b, value, n);
 }
 
-static void xs_int(XsBuf *b, const char *name, int32_t value)
-{
-    xs_setting_header(b, 0, name);
-    xs_u32(b, (uint32_t)value);
-}
 
 static bool xs_finish(XsBuf *b)
 {
@@ -298,6 +294,22 @@ static Time x11_server_time(Window w)
     XWindowEvent(dpy, w, PropertyChangeMask, &ev);
     XSelectInput(dpy, w, NoEventMask);
     return ev.xproperty.time;
+}
+
+/*
+ * backend_x11_timestamp() — public wrapper: a fresh server timestamp
+ * for input-focus and grab-adjacent requests from other modules (the
+ * lock screen sets the input focus when it engages).  Never fails
+ * worse than CurrentTime.
+ */
+GalaxyTime backend_x11_timestamp(void)
+{
+    static Window stamp_window = None;
+    if (stamp_window == None)
+        stamp_window = XCreateSimpleWindow(dpy, root, -1, -1, 1, 1, 0, 0, 0);
+    if (stamp_window == None)
+        return CurrentTime;
+    return x11_server_time(stamp_window);
 }
 
 static void xsettings_publish(void);      /* defined right below init */
@@ -375,9 +387,6 @@ static void xsettings_publish(void)
     xs_string(&buf, "Net/ThemeName", gtk_theme);
     xs_string(&buf, "Net/IconThemeName", icons_theme);
     xs_string(&buf, "Gtk/CursorThemeName", DEFAULT_CONFIG_CURSOR_THEME);
-#ifdef GALAXY_CURSOR_SIZE
-    xs_int(&buf, "Gtk/CursorThemeSize", GALAXY_CURSOR_SIZE);
-#endif
     if (!xs_finish(&buf)) {
         warn("could not build XSETTINGS data", nullptr, nullptr);
         free(buf.data);
@@ -562,12 +571,14 @@ static unsigned modmask_for_keysym(KeySym sym, const XModifierKeymap *map)
     return 0;
 }
 
+static void x11_lock_init(void);
+static void x11_idle_init(void);
+
 static void x11_lock_init(void)
 {
     XModifierKeymap *map = XGetModifierMapping(dpy);
     unsigned candidates[3] = {
-        LockMask,
-        modmask_for_keysym(XK_Num_Lock, map),
+        LockMask,        modmask_for_keysym(XK_Num_Lock, map),
         modmask_for_keysym(XK_Scroll_Lock, map),
     };
     if (map)
@@ -611,6 +622,7 @@ static bool x11_connect(void)
     sw = DisplayWidth(dpy, nscreen);
     sh = DisplayHeight(dpy, nscreen);
     x11_lock_init();
+    x11_idle_init();      /* IDLETIME first; XScreenSaver fallback */
     /* the XSETTINGS manager claim also moved to backend_x11_theme_init():
      * its publication carries the configured [gtk]/[icons] themes, and
      * the config is only read after the display is open */
@@ -1000,10 +1012,36 @@ static void x11_ungrab_key(unsigned mods, uint32_t keysym)
         ungrab_key_all_locks(kc, mods);
 }
 
+/*
+ * x11_grab_timestamp() — a fresh server timestamp for grab requests.
+ *
+ * CurrentTime (0) in XGrabKeyboard/XGrabPointer means "the last event
+ * the connection saw" — which on an idle connection can predate the
+ * grab by minutes, and on some servers makes the grab itself fail
+ * (GrabInvalidTime) or be outranked by another client's grab taken
+ * with a newer timestamp.  That was the intermittent "polkit dialog
+ * / lock screen never appeared or ate no input" family: the grab
+ * request succeeded-or-failed depending on what the connection
+ * happened to have seen last.  A zero-length property append forces a
+ * PropertyNotify carrying a current server time (the same trick
+ * x11_server_time() uses for selection ownership).
+ */
+static Time x11_grab_timestamp(void)
+{
+    return backend_x11_timestamp();
+}
+
 static bool x11_grab_keyboard(void)
 {
-    return XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync,
-                         CurrentTime) == GrabSuccess;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync,
+                          x11_grab_timestamp()) == GrabSuccess)
+            return true;
+        /* the attempt may collide with another client's grab change
+         * mid-flight; a brief backoff and a fresh timestamp retry */
+        usleep(20000);
+    }
+    return false;
 }
 
 static void x11_ungrab_keyboard(void)
@@ -1023,11 +1061,16 @@ static bool x11_grab_pointer(GWindow window, unsigned events)
     if (events & GEM_PRESS)   mask |= ButtonPressMask;
     if (events & GEM_RELEASE) mask |= ButtonReleaseMask;
     if (events & GEM_MOTION)  mask |= PointerMotionMask;
-    return XGrabPointer(dpy, window ? (Window)window : root, False,
-                        mask ? mask : (ButtonPressMask | ButtonReleaseMask |
-                                      PointerMotionMask),
-                        GrabModeAsync, GrabModeAsync, None, None,
-                        CurrentTime) == GrabSuccess;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (XGrabPointer(dpy, window ? (Window)window : root, False,
+                         mask ? mask : (ButtonPressMask | ButtonReleaseMask |
+                                       PointerMotionMask),
+                         GrabModeAsync, GrabModeAsync, None, None,
+                         x11_grab_timestamp()) == GrabSuccess)
+            return true;
+        usleep(20000);
+    }
+    return false;
 }
 
 static void x11_ungrab_pointer(void)
@@ -1086,8 +1129,27 @@ static bool x11_switch_workspace(int index)
 }
 
 /* ------------------------------------------------------------------ */
-/* Idle (XScreenSaver via runtime dlopen — the compositor's pattern)    */
+/* Idle (XSync IDLETIME first, XScreenSaver fallback)                  */
 /* ------------------------------------------------------------------ */
+
+/*
+ * The user-idle source behind session_idle_tick().
+ *
+ * PRIMARY: the XSync extension's IDLETIME system counter.  It counts
+ * milliseconds since the last bit of *user input of any kind* — key,
+ * button AND pure pointer motion — which is exactly the "is the user
+ * active" question an idle lock wants to ask.  The XScreenSaver idle
+ * counter below is the fallback: on several servers it only resets on
+ * key/button events, NOT on pointer motion, so a user quietly moving
+ * the mouse for minutes appeared fully idle and the shell locked the
+ * screen under a moving cursor — the "unexpected lock during mouse
+ * use" bug.  IDLETIME also has finer resolution (ms since input, not
+ * since the last screensaver state change).
+ *
+ * libXext (XSync) is a linked dependency of the shell already, so
+ * the counter is resolved once at connect; libXss stays a runtime
+ * dlopen exactly as before (compositor's libXcomposite pattern).
+ */
 
 /* The XScreenSaverInfo layout (only the fields we read) — declared
  * locally so libxss stays a runtime-only dependency, exactly like the
@@ -1107,7 +1169,69 @@ static struct {
     Bool (*query_info)(Display *, Drawable, XssInfo *);
 } xss;
 
-static unsigned x11_idle_seconds(void)
+static struct {
+    bool tried;
+    bool ok;
+    XSyncCounter counter;           /* the IDLETIME system counter */
+} sync_idle;
+
+/*
+ * x11_idle_init() — from x11_connect(): probe the SYNC extension and
+ * resolve its IDLETIME system counter once.  Failure leaves sync_idle
+ * alone and the XScreenSaver fallback below takes over.
+ */
+static void x11_idle_init(void)
+{
+    if (sync_idle.tried)
+        return;
+    sync_idle.tried = true;
+    int ev = 0, err = 0;
+    if (!XSyncQueryExtension(dpy, &ev, &err))
+        return;
+    /* XSyncInitialize also verifies the protocol version is usable */
+    int major = 0, minor = 0;
+    if (!XSyncInitialize(dpy, &major, &minor))
+        return;
+    int ncounters = 0;
+    XSyncSystemCounter *counters = XSyncListSystemCounters(dpy, &ncounters);
+    if (!counters)
+        return;
+    for (int i = 0; i < ncounters; i++) {
+        if (strcmp(counters[i].name, "IDLETIME") == 0) {
+            sync_idle.counter = counters[i].counter;
+            sync_idle.ok = true;
+            break;
+        }
+    }
+    XSyncFreeSystemCounterList(counters);
+}
+
+/*
+ * x11_sync_idle_ms() — IDLETIME in milliseconds, or (unsigned)-1 when
+ * the counter cannot be read this call.  XSyncValue is a 64-bit split
+ * int; IDLETIME is monotonic non-negative, so the join cannot wrap.
+ */
+static unsigned x11_sync_idle_ms(void)
+{
+    XSyncValue v;
+    if (!sync_idle.ok || !XSyncQueryCounter(dpy, sync_idle.counter, &v))
+        return (unsigned)-1;
+    long long ms = (long long)XSyncValueHigh32(v) * 4294967296LL +
+                   (long long)XSyncValueLow32(v);
+    if (ms < 0)
+        return 0;
+    if (ms > 0x7fffffffLL)
+        return (unsigned)0x7fffffff;
+    return (unsigned)ms;
+}
+
+/*
+ * x11_xss_idle_ms() — the old XScreenSaver idle counter, dlopened at
+ * runtime.  Kept as the fallback: it is the source of record on
+ * servers without a SYNC extension (and its ms field shares the
+ * resolution needed here).
+ */
+static unsigned x11_xss_idle_ms(void)
 {
     if (!xss.tried) {               /* resolve once, tolerate absence */
         xss.tried = true;
@@ -1122,11 +1246,21 @@ static unsigned x11_idle_seconds(void)
         }
     }
     if (!xss.query_info)
-        return 0;
+        return (unsigned)-1;
     XssInfo info = { 0 };
     if (!xss.query_info(dpy, root, &info))
+        return (unsigned)-1;
+    return (unsigned)info.idle;
+}
+
+static unsigned x11_idle_seconds(void)
+{
+    unsigned ms = x11_sync_idle_ms();
+    if (ms == (unsigned)-1)
+        ms = x11_xss_idle_ms();
+    if (ms == (unsigned)-1)
         return 0;
-    return (unsigned)(info.idle / 1000);
+    return ms / 1000;
 }
 
 /* ------------------------------------------------------------------ */

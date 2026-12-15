@@ -248,8 +248,13 @@ void lock_screen_show(void)
                     "(install libpam-modules-bin)");        return;
     }
     if (!s_window) {
+        /* GEM_PRESS too: with the pointer grab the press events name
+         * the lock window, and a click on the card (the way a user
+         * "wakes" a locked screen) repaints it instead of leaking to
+         * whatever sits underneath when a grab attempt failed. */
         GalaxySurfaceDesc desc = surface_desc(0, 0, sw, sh,
-                                              GEM_EXPOSE, true, true);
+                                              GEM_EXPOSE | GEM_PRESS,
+                                              true, true);
         s_window = backend_surface_create(&desc);
     }
     if (!s_window)
@@ -262,6 +267,12 @@ void lock_screen_show(void)
     gdraw_resize(s_window, sw, sh);
     backend_surface_map(s_window);
     backend_surface_raise(s_window);
+    /* Input-focus belt and braces besides the grabs: with the focus on
+     * the lock window, keys reach this surface even on the odd server
+     * that rejected a grab — the "locked but nothing responds" state
+     * (keys eaten by the WM, unlock impossible without a VT switch)
+     * needs BOTH the grab and the focus to fail before it can happen. */
+    XSetInputFocus(dpy, s_window, RevertToPointerRoot, backend_x11_timestamp());
     if (!backend->grab_keyboard())
         fprintf(stderr, GALAXY_NAME
                 ": lock could not grab the keyboard\n");

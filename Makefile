@@ -289,6 +289,13 @@ test: galaxy tools Tests/xsettings-test
 	bash ./Tests/session-test.sh
 	bash ./Tests/polkit-test.sh
 
+# --- Stress tests (production readiness) -------------------------------
+# Lock retry storms, SNI registration floods, config reload bursts
+# and notification storms against a live shell in Xvfb.
+# Use: make stress
+stress: galaxy tools Tests/xsettings-test
+	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/stress.sh
+
 Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
 	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o $@ $< $(LIBS)
 
@@ -491,4 +498,4 @@ check-runtime:
 	done
 	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
 
-.PHONY: all clean tools test asan install check-cairo check-anim check-deps check-gtktheme check-runtime fetch-assets
+.PHONY: all clean tools test stress asan install check-cairo check-anim check-deps check-gtktheme check-runtime fetch-assets

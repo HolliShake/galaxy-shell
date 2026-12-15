@@ -37,6 +37,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+/* Time: the X server's unsigned-long event timestamp (from X11);
+ * declared here so the timestamp helpers below need no Xlib pull-in. */
+typedef unsigned long GalaxyTime;
 
 /* ------------------------------------------------------------------ */
 /* Handles                                                             */
@@ -285,6 +288,10 @@ void backend_x11_theme_init(void);
  * config generation moved; no-op when nothing changed or when another
  * manager owns the selection.  Called once per second from the loop. */
 void backend_x11_xsettings_refresh(void);
+
+/* A fresh X server timestamp (PropertyNotify trick) for input-focus
+ * and similar requests from shell modules; CurrentTime on failure. */
+GalaxyTime backend_x11_timestamp(void);
 
 /* Convenience initializer of a GalaxySurfaceDesc (all-flags form). */
 static inline GalaxySurfaceDesc surface_desc(int x, int y, int wd, int ht,
