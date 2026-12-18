@@ -43,6 +43,7 @@
 #define TRAY_ICON_GAP   4
 #define TRAY_PAD_LEFT  10
 #define TRAY_PAD_RIGHT  6
+#define TRAY_POWERLINE_PAD 12
 #define TRAY_MAX_ICONS 32
 
 /* The tray never overflows into the popover — it is the "system tray"
@@ -132,12 +133,12 @@ static TrayIcon *tray_find_icon(Window w);
 
 static int tray_pad_left(void)
 {
-    return applet_status_powerline() ? applet_status_pad() : TRAY_PAD_LEFT;
+    return applet_status_powerline() ? TRAY_POWERLINE_PAD : TRAY_PAD_LEFT;
 }
 
 static int tray_pad_right(void)
 {
-    return applet_status_powerline() ? applet_status_pad() : TRAY_PAD_RIGHT;
+    return applet_status_powerline() ? TRAY_POWERLINE_PAD : TRAY_PAD_RIGHT;
 }
 
 /* ------------------------------------------------------------------ */
