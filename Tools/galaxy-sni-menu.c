@@ -383,6 +383,29 @@ static void on_selection_done(GtkMenuShell *menu)
     (void)menu;
 }
 
+/*
+ * on_menu_unmapped() — the dismissal backstop.  A menu unmapping is
+ * the one signal every dismissal path produces; selection-done is the
+ * polite one, but the activating-release race could unmap the menu
+ * without it (a helper that stayed alive held its bus connections and
+ * X resources for the full safety-net minute).  Give the regular path
+ * a short grace to run first, then quit if the menu really is down.
+ */
+static gboolean quit_if_unmapped(gpointer user)
+{
+    GtkWidget *menu = user;
+    if (!gtk_widget_get_mapped(menu))
+        gtk_main_quit();
+    else
+        g_timeout_add(200, quit_if_unmapped, menu);   /* remapped: watch again */
+    return FALSE;
+}
+
+static void on_menu_unmapped(GtkWidget *menu)
+{
+    g_timeout_add(200, quit_if_unmapped, menu);
+}
+
 /* safety net: no popover may outlive its menu by minutes */
 static gboolean timeout_quit(gpointer user)
 {
@@ -508,9 +531,26 @@ int main(int argc, char **argv)
                         gdk_screen_get_default());
     g_signal_connect(menu, "selection-done",
                      G_CALLBACK(on_selection_done), NULL);
+    /* a dismissed menu must not leave a zombie helper behind: the
+     * activating-release race below can unmap the menu through a path
+     * that never reaches selection-done, and a helper that stays alive
+     * holds its DBusMenu connections and X resources until the 60 s
+     * safety net.  The menu itself unmapping is the reliable signal. */
+    g_signal_connect(menu, "unmap",
+                     G_CALLBACK(on_menu_unmapped), NULL);
     g_timeout_add(60000, timeout_quit, NULL);          /* the safety net */
 
     send_event(0, "opened", time);
+    /* THE ACTIVATING-RELEASE RACE — fixed on the shell side (see
+     * Applets/sni.c): the shell now opens this helper on the RELEASE
+     * of the click, never on the press, so by the time this process
+     * starts the initiating button is already up — no pending release
+     * can ever land on the freshly grabbed menu and dismiss it (the
+     * "clicking the tray icon does nothing" report on real hardware;
+     * synthesized test clicks that never released the button could
+     * not reproduce it).  Popping with the REAL <button> is therefore
+     * safe again and gives the native GTK menu semantics: press an
+     * item, drag, release to select. */
     gtk_menu_popup(GTK_MENU(menu), NULL, NULL, position_menu, &pos,
                    button, time);
     /* readiness: the claim then the byte go out once the menu is

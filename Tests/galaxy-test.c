@@ -664,6 +664,12 @@ int main(int argc, char **argv)
         ev.button = (unsigned)button;
         ev.state = 0;
         XSendEvent(d, target, False, ButtonPressMask, (XEvent *)&ev);
+        /* the tray click protocol (Applets/tray.c): the press ARMS the
+         * action, the release fires it — a press without its release
+         * opens nothing.  A full click is press, then release. */
+        XButtonEvent rel = ev;
+        rel.type = ButtonRelease;
+        XSendEvent(d, target, False, ButtonReleaseMask, (XEvent *)&rel);
         XFlush(d);
         XCloseDisplay(d);
         return 0;
@@ -709,6 +715,11 @@ int main(int argc, char **argv)
             ? (unsigned)atoi(argv[4]) : Button1;
         ev.state = 0;
         XSendEvent(d, strip, False, ButtonPressMask, (XEvent *)&ev);
+        /* the tray click protocol: press arms, release fires — send
+         * the release too or nothing opens (see Applets/tray.c) */
+        XButtonEvent rel = ev;
+        rel.type = ButtonRelease;
+        XSendEvent(d, strip, False, ButtonReleaseMask, (XEvent *)&rel);
         XFlush(d);
         XCloseDisplay(d);
         return 0;
