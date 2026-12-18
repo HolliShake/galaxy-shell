@@ -3,13 +3,12 @@
  *
  * This table is the single source of truth for what sits on the top
  * panel: which segment each applet belongs to and the order inside
- * that segment.  Panel/panel.c measures every applet, packs the three
- * segments (left / center / right) into non-overlapping boxes and
- * moves anything that does not fit into the overflow popover.
+ * that segment.  Panel/panel.c measures every applet, packs the two
+ * segments (left / right) into non-overlapping boxes and moves
+ * anything that does not fit into the overflow popover.
  *
  *   left    logo   the shared 3x3 launcher button
  *           pills  one workspace pill per desktop
- *   center  title  the focused window's title (display only)
  *   right   sysmon    CPU/RAM readout          (status modules)
  *           audio     volume glyph + percent, wheel-adjustable
  *           battery   battery capsule + percent
@@ -33,8 +32,6 @@ const PanelApplet g_panel_applets[] = {
       applet_logo_click,      nullptr             },
     { "pills", SEG_LEFT, false, false, applet_pills_width,     applet_pills_draw,
       applet_pills_click,     nullptr             },
-    { "title", SEG_CENTER, false, false, applet_title_width,     applet_title_draw,
-      nullptr,                nullptr             },
     { "sysmon",    SEG_RIGHT,  false, true, applet_sysmon_width,    applet_sysmon_draw,
       applet_sysmon_click,    nullptr             },
     { "audio",     SEG_RIGHT,  false, true, applet_audio_width,     applet_audio_draw,

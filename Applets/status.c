@@ -156,19 +156,41 @@ int applet_status_baseline(GFont *font, int y, int height)
 
 /*
  * applet_status_gap() — the packed gap between two consecutive
- * applets inside a segment, from the panel layout's point of view:
- * zero between powerline status applets and the tray chevron, whose
- * independent host window interlocks with its neighbours; the normal
- * 8 px otherwise.  <a> and <b> are registry indices; either may be -1
- * (a boundary), in which case the normal gap applies.
+ * applets inside a segment, from the panel layout's point of view.
+ *
+ * Zero between two powerline status applets: the layout packs them
+ * flat-edge to flat-edge and every boundary is one shared chevron.
+ *
+ * NEGATIVE (‑chevron depth) between the powerline TRAY and the status
+ * applet that FOLLOWS it: the tray is a real X window that cannot
+ * paint past its own right edge, so its self-contained chevron head
+ * ends flush AT the window edge — the following status segment must
+ * start depth px INSIDE the tray window for the same one-shared-
+ * chevron interlock (the segment's tail notch is exactly the tray's
+ * head slant; the tray window, stacked above the panel, covers it).
+ * Without the overlap the boundary showed a depth-wide wedge of bare
+ * panel background at EVERY row — the "powerline is not aligned"
+ * report.  <a> is the tray, <b> the status applet after it.
+ *
+ * The status applet BEFORE the tray keeps gap 0: its head slant
+ * paints depth px past its flat edge on the panel window, which shows
+ * through the transparent notch cut in the tray window's left side —
+ * one shared chevron again, no overlap needed there.
+ *
+ * <a> and <b> are registry indices; either may be -1 (a boundary), in
+ * which case the normal 8 px gap applies.
  */
 int applet_status_gap(int a, int b)
 {
     if (!applet_status_powerline() || a < 0 || b < 0)
         return 8;
-    bool a_joiner = g_panel_applets[a].status_applet ||
-                    strcmp(g_panel_applets[a].name, "tray") == 0;
+    bool a_tray = strcmp(g_panel_applets[a].name, "tray") == 0;
+    bool a_joiner = g_panel_applets[a].status_applet || a_tray;
     bool b_joiner = g_panel_applets[b].status_applet ||
                     strcmp(g_panel_applets[b].name, "tray") == 0;
+    if (a_tray && g_panel_applets[b].status_applet)
+        return -applet_status_chevron_depth();   /* overlap: the tray's
+                                                 * head fills the next
+                                                 * segment's notch */
     return a_joiner && b_joiner ? 0 : 8;
 }

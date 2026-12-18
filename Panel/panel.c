@@ -1,5 +1,5 @@
 /*
- * panel.c — the top panel bar and its three-segment layout (Panel/).
+ * panel.c — the top panel bar and its two-segment layout (Panel/).
  *
  * The panel is a full-width, panel_height() tall override-redirect
  * strip at the top of the screen.  This file owns the bar itself and
@@ -7,21 +7,19 @@
  *
  *   1. Measure: every applet's width() hook reports its desired
  *      width (0 = hidden).
- *   2. Pack: the applets belong to three segments — left (logo,
- *      workspace pills), center (the focused-window title), right
- *      (the status group, tray, clock).  Each segment is packed into
- *      its own box and the three boxes are separated by SEG_GAP, so
- *      segments can never collide.
- *   3. Shed: when the three boxes do not fit the screen the title
- *      shrinks first (it truncates), then hides; after that the
- *      innermost applets of the wider side move into the overflow
- *      popover (Panel/popover.c) — a system-tray-style popup that
- *      slides out below the bar — until everything fits.  Pinned
- *      applets (the tray) never move.
+ *   2. Pack: the applets belong to two segments — left (logo,
+ *      workspace pills) and right (the status group, tray, clock).
+ *      Each segment is packed into its own box and the two boxes are
+ *      separated by SEG_GAP, so segments can never collide.
+ *   3. Shed: when the two boxes do not fit the screen, the innermost
+ *      applets of the wider side move into the overflow popover
+ *      (Panel/popover.c) — a system-tray-style popup that slides out
+ *      below the bar — until everything fits.  Pinned applets (the
+ *      tray) never move.
  *   4. Glide: applet positions are animated toward their layout
  *      targets by panel_tick() (shared exp-approach easing), so when
- *      a tray icon docks, a pill widens or the title changes, the
- *      whole bar reshuffles smoothly instead of snapping.
+ *      a tray icon docks or a pill widens, the whole bar reshuffles
+ *      smoothly instead of snapping.
  *
  * Content lives in Applets/ and is composed through the
  * g_panel_applets registry in Applets/applets.c.
@@ -44,7 +42,6 @@
 #define APPLET_GAP   8     /* gap between applets inside a segment     */
 #define SEG_GAP     24     /* guaranteed gap between segment boxes     */
 #define CHEVRON_W   26     /* the overflow chevron chip                */
-#define TITLE_MIN   64     /* the center box's floor before it hides   */
 #define MAX_APPLETS 16     /* registry capacity for layout state       */
 
 /* Per-applet layout state, indexed like g_panel_applets. */
@@ -64,9 +61,6 @@ static int napplets(void)
     return g_panel_applet_count < MAX_APPLETS
         ? g_panel_applet_count : MAX_APPLETS;
 }
-
-/* The center segment's box (the title applet centers inside it). */
-static int s_center_x, s_center_w;
 
 /* Overflow chevron per side segment: x position, -1 when absent. */
 static int s_chev_x[2];
@@ -368,7 +362,7 @@ static int pick_shed(const int *want, const bool *over, bool *from_left)
 }
 
 /*
- * layout() — measure every applet, pack the three segments into
+ * layout() — measure every applet, pack the two segments into
  * non-overlapping boxes, decide what overflows, and assign each
  * visible applet its target x.  Runs on every panel_update(); cheap
  * (the applets' measurements are time-gated snapshots).
@@ -383,58 +377,27 @@ static void layout(void)
     for (int i = 0; i < n && i < MAX_APPLETS; i++)
         want[i] = A[i].width ? A[i].width() : 0;
 
-    /* the center segment is the (single) title; its box is flexible */
-    int cw = 0;
-    for (int i = 0; i < n; i++)
-        if (A[i].segment == SEG_CENTER)
-            cw += want[i];
-
     /*
-     * Shed loop.  Order of last resort: shrink the title to TITLE_MIN,
-     * hide it entirely, then move the innermost applets of the wider
-     * side into the popover until the three boxes fit.
+     * Shed loop.  Order of last resort: move the innermost applets
+     * of the wider side into the popover until the two boxes fit.
      */
     for (;;) {
         int lw = seg_content(SEG_LEFT, want, over);
         int rw = seg_content(SEG_RIGHT, want, over);
-        int avail = sw - 2 * PANEL_EDGE - 2 * SEG_GAP;
-        if (lw + cw + rw <= avail)
+        int avail = sw - 2 * PANEL_EDGE - SEG_GAP;
+        if (lw + rw <= avail)
             break;                          /* everything fits */
 
-        if (cw > TITLE_MIN) {
-            cw = TITLE_MIN;                 /* 1st: truncate the title */
-            continue;
-        }
-        if (cw > 0) {
-            cw = 0;                         /* 2nd: hide the title    */
-            continue;
-        }
         bool from_left;
         int i = pick_shed(want, over, &from_left);
         if (i < 0)
             break;      /* pathological (tiny screen): nothing left   */
-        over[i] = true;                     /* 3rd: into the popover  */
+        over[i] = true;                     /* into the popover  */
     }
 
     /* Side boxes: left grows from the left edge, right from the right. */
     int lw = seg_content(SEG_LEFT, want, over);
     int rw = seg_content(SEG_RIGHT, want, over);
-
-    /* Center box: centered, then clamped away from the side boxes.
-     * By construction of the shed loop these clamps are no-ops for
-     * any sane screen; they keep the segments from colliding even on
-     * pathological ones. */
-    s_center_w = cw;
-    s_center_x = sw / 2 - cw / 2;
-    int left_end = PANEL_EDGE + lw + SEG_GAP;
-    int right_start = sw - PANEL_EDGE - rw - SEG_GAP;
-    if (s_center_x < left_end)
-        s_center_x = left_end;
-    if (s_center_x + s_center_w > right_start) {
-        s_center_w = right_start - s_center_x;
-        if (s_center_w < 0)
-            s_center_w = 0;
-    }
 
     /* Assign target positions. */
     s_chev_x[0] = s_chev_x[1] = -1;
@@ -619,9 +582,7 @@ static void paint(void)
                 : gcolor(255, 255, 255, (int)(0x38 * glow));
             applet_status_chevron_overlay(w, (int)(s_cur[i] + 0.5),
                     s_want[i], tint, s_status_first[i], s_status_last[i]);
-        } else if (strcmp(g_panel_applets[i].name, "pills") != 0 ||
-                   strcmp(cfg_str("panel.ws_style", "pill"),
-                          "powerline") != 0) {
+        } else {
             GalaxyColor tint = s_pressed[i]
                 ? gcolor(0, 0, 0, (int)(0x50 * glow))
                 : gcolor(255, 255, 255, (int)(0x20 * glow));
@@ -772,7 +733,7 @@ void panel_resize(void)
  * content_tick_applet() — does this applet's painted content change on
  * the main loop's once-per-second cadence (clock, sysmon, fps), or
  * through a panel_update() call whose layout is otherwise unchanged?
- * The title, audio and battery can have a same-width text change —
+ * The audio and battery can have a same-width text change —
  * which the layout diff in panel_update() cannot see — pushed by an
  * event that the time heuristic cannot tell apart from the clock
  * tick, so their spans are always included in a tick pass too:
@@ -783,7 +744,7 @@ static bool content_tick_applet(int i)
 {
     const char *n = g_panel_applets[i].name;
     return strcmp(n, "clock") == 0 || strcmp(n, "sysmon") == 0 ||
-           strcmp(n, "fps") == 0 || strcmp(n, "title") == 0 ||
+           strcmp(n, "fps") == 0 ||
            strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0 ||
            strcmp(n, "kbd") == 0 || strcmp(n, "notify") == 0;
 }
@@ -801,7 +762,7 @@ static bool content_tick_applet(int i)
  *
  *   - a MOVED or RESHAPED applet damages its old span (snapshotted
  *     before the relayout) and its new one — workspace switch, tray
- *     docking, title resize, applets re-homed into the popover;
+ *     docking, applets re-homed into the popover;
  *   - the per-second applets' spans are damaged on the clock-tick
  *     call, where only their content changed;
  *   - anything else — the first layout, a config generation change
@@ -1015,13 +976,6 @@ void panel_tick(void)
     popover_tick();
 }
 
-/* The center segment's current box (panel-local x + width). */
-void panel_center_box(int *x, int *w)
-{
-    *x = s_center_x;
-    *w = s_center_w;
-}
-
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i)
 {
@@ -1098,11 +1052,6 @@ void panel_motion(const GalaxyPointerEvent *ev)
     const HitRegion *r = region_find(g_panel_win, ev->x, ev->y);
     int target = (r && r->applet >= 0) ? r->applet : -1;
     int action = target >= 0 ? r->action : -1;
-    if (target >= 0 && strcmp(g_panel_applets[target].name, "pills") == 0 &&
-            strcmp(cfg_str("panel.ws_style", "pill"), "powerline") != 0) {
-        target = -1;
-        action = -1;
-    }
 
     int previous = -1;
     for (int i = 0; i < napplets(); i++) {

@@ -102,11 +102,19 @@ static void menu_release(void)
 }
 
 /* How long the shell waits for the helper's readiness status before it
- * gives up and draws the menu itself.  Generous: real GTK takes its
- * time to come up the first time (fontconfig cache, theme parse), and
- * a slow-but-working helper is exactly the good case worth waiting
- * for — the drawn fallback still appears in well under a second. */
-#define HELPER_READY_TIMEOUT_MS 900
+ * gives up and draws the menu itself.  EOF/exit falls back IMMEDIATELY
+ * (the helper is gone, nothing is coming); only a helper that is still
+ * ALIVE AND STARTING gets this full window.  A real GTK program's
+ * first spawn on a production machine can pay fontconfig cache
+ * generation, the theme parse and cold page cache well past a second —
+ * falling back at 900 ms made exactly those machines draw the menu
+ * themselves ("the shell manually draws the popup menu") even though
+ * a perfectly good native popover was a moment away.  2.5 s keeps the
+ * drawn fallback appearing in well under the 60 s helper safety net
+ * while every warm spawn (the common case, ~150-400 ms) is untouched.
+ * The timeout still kills the helper — a late menu can never double
+ * with the drawn fallback. */
+#define HELPER_READY_TIMEOUT_MS 2500
 
 /* ------------------------------------------------------------------ */
 /* Helper lookup                                                       */

@@ -28,10 +28,6 @@ int  applet_pills_width(void);
 int  applet_pills_draw(Window w, int x);
 void applet_pills_click(void);
 
-/* Applets/title.c — centered focused-window title (display only). */
-int  applet_title_width(void);
-int  applet_title_draw(Window w, int x);
-
 /* Applets/tray.c — XEmbed system-tray host. */
 int  applet_tray_width(void);
 int  applet_tray_draw(Window w, int x);

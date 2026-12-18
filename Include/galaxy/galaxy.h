@@ -770,14 +770,13 @@ void wallpaper_shutdown(void);                 /* free the backdrop        */
 /* Panel (Panel/panel.c + Panel/popover.c)                               */
 /* ------------------------------------------------------------------ */
 
-/* The bar is divided into three segments — left, center, right — that
- * are guaranteed never to collide: the layout engine measures every
+/* The bar is divided into two segments — left and right — that are
+ * guaranteed never to collide: the layout engine measures every
  * applet, packs each segment into its own box, and moves anything a
  * segment cannot fit into the overflow popover (Panel/popover.c), a
  * system-tray-style popup that slides out below the bar. */
 typedef enum {
     SEG_LEFT = 0,                            /* logo, workspace pills      */
-    SEG_CENTER,                              /* focused-window title        */
     SEG_RIGHT,                               /* status group, tray, clock   */
 } PanelSegment;
 
@@ -847,10 +846,6 @@ int  panel_pressed_action(void);
 /* Which applet's region on window <w> contains (x, y)?  Shared by the
  * bar's routing and the popover's (the one table, two windows). */
 bool panel_region_lookup(Window w, int x, int y, int *applet, int *action);
-
-/* The center segment's current box (panel-local x + width); the title
- * applet centers and truncates itself inside it. */
-void panel_center_box(int *x, int *w);
 
 /* Screen x under which the popover should appear (the overflowing
  * segment's chevron), or -1 when nothing overflows. */
@@ -1083,7 +1078,7 @@ void sni_gtk_warmup(void);
  * table the draw hooks filled. */
 typedef struct PanelApplet {
     const char *name;                       /* applet id, for Docs/debug  */
-    PanelSegment segment;                    /* which third of the bar     */
+    PanelSegment segment;                    /* which side of the bar       */
     bool pinned;                             /* never moves to the popover */
     bool status_applet;                      /* powerline-restylable mod.  */
     int  (*width)(void);                     /* desired width; 0 = hidden  */

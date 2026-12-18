@@ -134,7 +134,7 @@ void gdraw_text(Window w, GFont *f, int x, int y, const char *utf8,
                 GalaxyColor c);
 
 /* Same, but ellipsize ("…") the tail so it never exceeds <max_w> —
- * the title applet's truncation rule without the byte-trim loop. */
+ * end-ellipsis without the byte-trim loop. */
 void gdraw_text_ellipsis(Window w, GFont *f, int x, int y, int max_w,
                          const char *utf8, GalaxyColor c);
 

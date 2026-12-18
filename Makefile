@@ -77,7 +77,6 @@ GALAXY_SRC  := main.c \
 	     Applets/applets.c \
 	     Applets/logo.c \
 	     Applets/pills.c \
-	     Applets/title.c \
 	     Applets/tray.c \
 	     Applets/sni.c \
 	     Applets/sni_menu.c \

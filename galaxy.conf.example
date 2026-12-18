@@ -34,11 +34,11 @@ height = 36
 # fullscreen window, like i3's bar. false = a fullscreen window covers
 # the panel completely and skips composition (lower GPU use).
 fullscreen_show = true
-# Workspace indicator style on the left of the panel:
-#   pill      one rounded chip per workspace; the active one widens
-#             to carry its name
-#   powerline classic chevron segments; the active one solid accent
-ws_style = pill
+# The workspace indicator on the left of the panel is always pills
+# (one rounded chip per workspace; the active one widens to carry its
+# name).  The former ws_style = powerline option was removed — the
+# chevron look belongs to the right segment's status modules:
+#
 # Status module style on the right of the panel (CPU/RAM, volume,
 # battery, FPS, clock, ...):
 #   module    compact rounded chips with an accent rail (default)

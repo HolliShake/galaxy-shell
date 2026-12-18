@@ -43,7 +43,6 @@
 #define TRAY_ICON_GAP   4
 #define TRAY_PAD_LEFT  10
 #define TRAY_PAD_RIGHT  6
-#define TRAY_POWERLINE_PAD 12
 #define TRAY_MAX_ICONS 32
 
 /* The tray never overflows into the popover — it is the "system tray"
@@ -133,12 +132,24 @@ static TrayIcon *tray_find_icon(Window w);
 
 static int tray_pad_left(void)
 {
-    return applet_status_powerline() ? TRAY_POWERLINE_PAD : TRAY_PAD_LEFT;
+    /* Powerline: the chevron container's tail notch cuts
+     * applet_status_chevron_depth() px into the window's left edge at
+     * mid-height (filled by the previous status segment's head slant
+     * through the transparent host), so the icons need at least that
+     * much padding to clear it — the old fixed 12 undershot the up to
+     * 16 px notch on tall panels and the first icon clipped into the
+     * wedge. */
+    return applet_status_powerline()
+        ? applet_status_chevron_depth() : TRAY_PAD_LEFT;
 }
 
 static int tray_pad_right(void)
 {
-    return applet_status_powerline() ? TRAY_POWERLINE_PAD : TRAY_PAD_RIGHT;
+    /* Same for the head slant at the right edge: the fill reaches the
+     * window edge only at mid-height, so the last icon needs depth px
+     * to stay clear of the slant at every row. */
+    return applet_status_powerline()
+        ? applet_status_chevron_depth() : TRAY_PAD_RIGHT;
 }
 
 /* ------------------------------------------------------------------ */

@@ -50,13 +50,29 @@ bad() { echo "$1: FAILED ($2)"; FAILURES=$((FAILURES + 1)); }
 # (built against the system GTK), which crashes on the version
 # mismatch.  PATH wrappers hand the applets their lib path instead.
 DEPSROOT=/home/z/my-project/deps/root
+# Sandbox notes (the no-root dependency tree from the stabilization
+# campaign): Debian's pasystray hardcodes /usr/share/pasystray for its
+# glade file, which we cannot write without root — a byte-length
+# patched copy (deps/root/usr/bin/pasystray-patched, glade redirected
+# to /tmp/galaxy-pasystra, built by scripts/setup-deps.sh) takes its
+# place; nm-applet aborts without its compiled gsettings schema, so
+# its wrapper points GSETTINGS_SCHEMA_DIR at the copy under deps.
 if [ -d "$DEPSROOT" ]; then
-    mkdir -p "$ART/bin"
-    for app in nm-applet pasystray; do
+    mkdir -p "$ART/bin" /tmp/galaxy-pasystra
+    if [ -x "$DEPSROOT/usr/bin/pasystray-patched" ]; then
+        cp "$DEPSROOT/usr/share/pasystray/pasystray.gtk3.glade" \
+           /tmp/galaxy-pasystra/pasystray.gtk3.glade 2>/dev/null || true
+    fi
+    for app in nm-applet pasystray xdotool xwininfo xprop; do
         real="$DEPSROOT/usr/bin/$app"
+        [ "$app" = pasystray ] && [ -x "$DEPSROOT/usr/libexec-galaxy/pasystray" ] \
+            && real="$DEPSROOT/usr/libexec-galaxy/pasystray"
         [ -x "$real" ] || continue
-        printf '#!/usr/bin/env bash\nexport LD_LIBRARY_PATH="%s/usr/lib/x86_64-linux-gnu"\nexport GSETTINGS_SCHEMA_DIR="%s/usr/share/glib-2.0/schemas"\nexec -a %s "%s" "$@"\n' \
-            "$DEPSROOT" "$DEPSROOT" "$app" "$real" > "$ART/bin/$app"
+        extra=""
+        [ "$app" = nm-applet ] && [ -d /home/z/my-project/deps/gschemas ] \
+            && extra='export GSETTINGS_SCHEMA_DIR="/home/z/my-project/deps/gschemas"'
+        printf '#!/usr/bin/env bash\nexport LD_LIBRARY_PATH="%s/usr/lib/x86_64-linux-gnu"\n%s\nexec -a %s "%s" "$@"\n' \
+            "$DEPSROOT" "$extra" "$app" "$real" > "$ART/bin/$app"
         chmod +x "$ART/bin/$app"
     done
     export PATH="$ART/bin:$DEPSROOT/usr/bin:$PATH"

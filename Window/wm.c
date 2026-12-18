@@ -825,7 +825,7 @@ void wm_unmanage(Client *c, bool destroyed)
         XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
         ewmh_update_active();
     }
-    panel_update();                           /* the title applet changed */
+    panel_update();                           /* bar content changed        */
     taskbar_update();                         /* a button left the bar */
     wm_arrange();                             /* fill the gap in the tile */
     ewmh_struts_recheck();   /* a panel leaving may free reserved edges */
@@ -986,7 +986,7 @@ void wm_focus(Client *c)
     frame_draw(c);                            /* repaint in active colors */
     ewmh_update_active();
     ewmh_set_client_states(c);
-    panel_update();                           /* title applet shows the name */
+    panel_update();                           /* the bar follows the focus  */
     taskbar_update();                         /* the active button moved */
 }
 
@@ -1198,8 +1198,7 @@ void wm_switch_ws(int target, bool show_osd)
  * A window on the target desktop: hide it from the old one (iconic),
  * retag it, then show it and take focus if the target is the visible
  * desktop.  When it left the visible desktop, focus falls to the next
- * survivor here.  The panel refreshes (its title applet may lose the
- * focused window's name).
+ * survivor here.  The panel refreshes with the new focus.
  */
 void wm_send_to_ws(Client *c, int target)
 {

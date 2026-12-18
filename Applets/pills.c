@@ -6,53 +6,45 @@
  * others are compact rounded-square chips showing just their number. Clicking a
  * pill switches to that workspace (with the usual workspace OSD).
  *
- * [panel] ws_style = "powerline" swaps the whole group for the
- * classic powerline bar: chevron segments fanning out to the right,
- * the active one solid accent with its name, the rest quiet frame
- * chips — same hit rectangles, same click behaviour.
+ * The workspace indicator is ALWAYS pills — the powerline restyling
+ * option was removed (the chevron look stays available for the RIGHT
+ * segment's status modules via [panel] status_style, where it belongs).
+ *
+ * Spacing: the gap between two pills is PILL_GAP, and PILL_GAP equals
+ * the layout engine's inter-applet gap (the 8 px applet_status_gap()
+ * default that separates the logo from this group), so the whole left
+ * segment reads as one evenly spaced rhythm — no tighter inner gap.
  */
 #include "applets.h"
 
-/* Chevron depth: how far each segment's slanted tail reaches left and
- * its head reaches right.  Half the pill height reads best. */
-#define CHEVRON 12
+/* The gap between consecutive pills.  Must equal the panel layout's
+ * inter-applet gap (applet_status_gap()'s non-powerline default, 8 px
+ * in Panel/panel.c) so logo→pills and pill→pill spacing are equal. */
+#define PILL_GAP 8
 
 /*
  * pill_widths() — measure every pill and return the group's total
  * width.  Shared by the width hook and draw() so measurement and
  * painting can never disagree.  Measured through Pango
- * (gfont_text_width) so the three-segment layout engine keeps working
+ * (gfont_text_width) so the two-segment layout engine keeps working
  * on the Cairo canvas.
  *
- * Pill mode: the active pill fits its label, the others stay square,
- * 6 px gaps between them.  Powerline mode: every segment carries its
- * full label (name or number) and the chevron notch is the separator,
- * so there are no gaps — each segment's advance is its flat width
- * plus one chevron, and consecutive segments interlock.
+ * The active pill fits its label, the others stay square chips;
+ * PILL_GAP between them, no trailing gap.
  */
 static int pill_widths(int pw[])
 {
     GFont *f = gfont_get(FONT_PANEL_BOLD);
-    bool powerline = strcmp(cfg_str("panel.ws_style", "pill"), "powerline") == 0;
     int total = 0;
 
     for (int i = 0; i < ws_count; i++) {
-        if (powerline) {
-            int inner = 12 + gfont_text_width(f, ws_names[i]);
-            if (inner < 34)                        /* number-only floor */
-                inner = 34;
-            pw[i] = inner + 2 * CHEVRON;           /* tail notch + head */
-            total += pw[i];
-        } else {
-            pw[i] = (i == ws_current) ? 20 + gfont_text_width(f, ws_names[i])
-                                      : 28;
-            if (pw[i] < 28)
-                pw[i] = 28;
-            total += pw[i] + 6;
-        }
+        pw[i] = (i == ws_current) ? 20 + gfont_text_width(f, ws_names[i])
+                                  : 28;
+        if (pw[i] < 28)
+            pw[i] = 28;
+        total += pw[i] + PILL_GAP;
     }
-    if (!powerline)
-        total -= 6;                                /* no trailing gap   */
+    total -= PILL_GAP;                         /* no trailing gap   */
     return total;
 }
 
@@ -60,87 +52,6 @@ int applet_pills_width(void)
 {
     int pw[GALAXY_WS_MAX];
     return pill_widths(pw);
-}
-
-/*
- * draw_powerline() — the chevron bar.  Each segment is a hexagon:
- * left tip, slanted up to the top edge, flat across, slanted head
- * down to the right tip, and back.  Segment i advances by
- * (flat + CHEVRON) but the next segment's left tip starts at the
- * previous flat edge, so neighbours interlock by one chevron and
- * every colour boundary draws as a single chevron — the classic
- * powerline look.  Active = solid primary container with the name;
- * inactive = quiet frame fill.  The first segment has a flush left
- * edge (no tail notch) so the group starts cleanly at its box.
- */
-static int draw_powerline(Window w, int x, const int pw[])
-{
-    int H = panel_height();
-    int ph = H - 12;                               /* breathing room   */
-    if (ph < 16)
-        ph = 16;
-    int py = (H - ph) / 2;
-    GFont *f = gfont_get(FONT_PANEL_BOLD);
-    int hover_action = panel_hover_action();
-    double hover = panel_hover_amount();
-    int pressed_action = panel_pressed_action();
-
-    for (int i = 0; i < ws_count; i++) {
-        bool active = (i == ws_current);
-        int flat = pw[i] - 2 * CHEVRON;            /* label area width */
-        /* the usable label strip sits between the tail notch and the
-         * head slant: [x + CHEVRON, x + CHEVRON + flat] */
-        int label_x = x + CHEVRON;
-        int label_w = flat;
-
-        GalaxyColor fill = active
-            ? theme_color(PAL_PRIMARY_CONTAINER)
-            : theme_color_alpha(PAL_FRAME, 0x60);
-
-        GalaxyPoint pts[6];
-        int npts;
-        if (i == 0) {
-            /* flush left edge, head only */
-            GalaxyPoint first_pts[5] = {
-                { x, py },
-                { x + CHEVRON + flat, py },
-                { x + pw[i], py + ph / 2 },
-                { x + CHEVRON + flat, py + ph },
-                { x, py + ph },
-            };
-            memcpy(pts, first_pts, sizeof first_pts);
-            npts = 5;
-        } else {
-            GalaxyPoint segment_pts[6] = {
-                { x, py + ph / 2 },                /* tail tip (notch) */
-                { x + CHEVRON, py },
-                { x + CHEVRON + flat, py },
-                { x + pw[i], py + ph / 2 },        /* head tip          */
-                { x + CHEVRON + flat, py + ph },
-                { x + CHEVRON, py + ph },
-            };
-            memcpy(pts, segment_pts, sizeof segment_pts);
-            npts = 6;
-        }
-        gdraw_polygon(w, pts, npts, fill);
-        if (hover_action == i && hover > 0.01)
-            gdraw_polygon(w, pts, npts,
-                          gcolor(255, 255, 255, (int)(0x48 * hover)));
-        if (pressed_action == i)
-            gdraw_polygon(w, pts, npts, gcolor(0, 0, 0, 0x50));
-
-        const char *label = ws_names[i];
-        gdraw_text(w, f, label_x + (label_w - gfont_text_width(f, label)) / 2,
-                   applet_status_baseline(f, py, ph), label,
-                   active ? theme_color(PAL_ON_PRIMARY)
-                          : theme_color(PAL_TEXT_DIM));
-
-        /* hit rectangle: the visible body (skip half the interlocked
-         * chevron on each side so overlaps hit the later segment) */
-        panel_region_add(x + CHEVRON / 2, pw[i] - CHEVRON, i);
-        x += pw[i];
-    }
-    return x;
 }
 
 /*
@@ -156,9 +67,6 @@ int applet_pills_draw(Window w, int x)
 {
     int pw[GALAXY_WS_MAX];
     (void)pill_widths(pw);                   /* widths match the measure */
-
-    if (strcmp(cfg_str("panel.ws_style", "pill"), "powerline") == 0)
-        return draw_powerline(w, x, pw);
 
     int H = panel_height();                  /* panel height, for centering */
 
@@ -192,9 +100,9 @@ int applet_pills_draw(Window w, int x)
         /* register the pill's hit rectangle (action = workspace) and
          * advance to the next one */
         panel_region_add(x, width, i);
-        x += width + 6;                      /* 6 px chip gap */
+        x += width + PILL_GAP;               /* the shared left-segment gap */
     }
-    return x - 6;                            /* no trailing gap */
+    return x - PILL_GAP;                     /* no trailing gap */
 }
 
 /*

@@ -165,8 +165,7 @@ factory values.
 | `[keys]` | *(built-ins)* | rebind or disable supported shortcuts in `galaxy.conf` |
 | `[notifications] dnd` | `false` | suppress notification popups while continuing to record history |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
-| `[panel] ws_style` | `pill` | workspace indicator: `pill` chips or `powerline` chevron segments |
-| `[panel] status_style` | `module` | right-segment status modules: `module` chips or `powerline` chevron segments |
+| `[panel] status_style` | `module` | right-segment status modules: `module` chips or `powerline` chevron segments (the workspace indicator is always pills) |
 | `[clock] calendar` | `true` | clock click opens the month calendar (false: the full-date popup) |
 | `[wallpaper] image` / `fit` | — / `cover` | `mode = image` user picture + `cover`/`contain`/`fill`/`tile` |
 | `[notifications] show_applet` / `dnd` | `true` / `false` | notification-center chip visibility / do-not-disturb |
@@ -388,14 +387,14 @@ skips, damage events and per-section timings.
   running windows use `_NET_WM_ICON` with the matched desktop-entry icon as
   fallback. Window matching uses `StartupWMClass` and WM_CLASS, not the
   mutable title.
-- **Top panel — three segments, no collisions**: the bar is laid out as
-  left (launcher button, workspace pills — rounded chips or
-  powerline chevron segments via `[panel] ws_style`), center (focused-window title)
-  and right (status group) segments, each packed into its own box with a
+- **Top panel — two segments, no collisions**: the bar is laid out as
+  left (launcher button, workspace pills — always rounded chips, evenly
+  spaced at the same 8 px gap the layout uses between applets) and
+  right (status group) segments, each packed into its own box with a
   guaranteed gap between boxes.  The layout engine measures every applet
   first and then assigns positions, so segments can never overlap no
-  matter how wide the content grows.  When the three boxes do not fit the
-  screen the title truncates, then hides, and finally the innermost
+  matter how wide the content grows.  When the two boxes do not fit the
+  screen, the innermost
   applets of the wider side collapse into a **system-tray-style overflow
   popover** — a glass strip that slides out below the bar with eased
   (frame-rate independent) animation, fully interactive (clicks and the

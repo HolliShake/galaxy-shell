@@ -111,23 +111,27 @@ int applet_notify_draw(Window w, int x)
     GalaxyNotificationHistoryEntry h[1];
     int unread = notifications_history(h, 0);   /* count only */
 
+    /* Both styles occupy exactly the width applet_notify_width()
+     * reported — the layout packs the next applet (the clock) at
+     * x + wd, so a wider paint here would collide with it. */
+    int wd = 2 * applet_status_pad() + 16;
+
     if (applet_status_powerline()) {
-        int wd = 2 * applet_status_pad() + 16;
         applet_status_chevron(w, x, wd, dnd ? PAL_FRAME : PAL_PRIMARY,
                               true, true);
         /* the bell is drawn in ink on the bright fill (a helper hook
          * below re-colors it), DND keeps the struck bell */
         draw_bell(w, x + applet_status_pad(), (H - 16) / 2, 16, dnd,
                   unread, true);
-        panel_region_add(x, wd, 0);
-        return x + wd;
+    } else {
+        gdraw_panel_module(w, x, (H - 24) / 2, wd, 24,
+                           dnd ? PAL_TEXT_DIM : PAL_PRIMARY);
+        /* the bell centered in the chip */
+        draw_bell(w, x + (wd - 16) / 2, (H - 16) / 2, 16, dnd, unread,
+                  false);
     }
-
-    gdraw_panel_module(w, x, (H - 24) / 2, 56, 24,
-                       dnd ? PAL_TEXT_DIM : PAL_PRIMARY);
-    draw_bell(w, x + 20, (H - 16) / 2, 16, dnd, unread, false);
-    panel_region_add(x, 56, 0);
-    return x + 56;
+    panel_region_add(x, wd, 0);
+    return x + wd;
 }
 
 void applet_notify_click(void)
