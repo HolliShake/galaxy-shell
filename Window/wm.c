@@ -551,7 +551,19 @@ void wm_manage(Window w)
     memset(c, 0, sizeof *c);                 /* zero = every flag false */
     c->win  = w;
     c->ws   = ws_current;                     /* born on the visible desktop */
+    /* A window that is VIEWABLE here was adopted by the startup scan
+     * (windows that existed before the shell became the WM) — it is
+     * mapped at reparent time, and XReparentWindow then generates
+     * real UnmapNotify events for it (one per event channel the WM
+     * listens on).  Those unmaps are the reparent's own doing, not a
+     * withdrawal (ICCCM 4.1.4): remember the request's serial so the
+     * dispatch can drop exactly those events and keep the client. */
+    c->reparent_unmap_serial = wa.map_state == IsViewable ? 1 : 0;
     c->dock = ewmh_is_dock(w);
+    /* a dock may reserve screen edges through struts; a toplevel may
+     * map asking to be left out of taskbars — both read before the
+     * state property is rewritten below. */
+    c->skip_taskbar = !c->dock && ewmh_mapped_skip_taskbar(w);
 
     /* Listen for the client's lifecycle and property changes BEFORE any
      * property is read: a change racing the read would otherwise be lost
@@ -585,6 +597,9 @@ void wm_manage(Window w)
     /* ICCCM size hints */
     client_read_size_hints(c);
 
+    /* EWMH struts of a dock client (_NET_WM_STRUT_PARTIAL / legacy) */
+    ewmh_read_struts(c);
+
     /* CSD content insets — read AFTER the PropertyChangeMask select
      * above, so an update that lands mid-manage still arrives as a
      * PropertyNotify.  frame_create() wraps the CONTENT, not the
@@ -617,6 +632,7 @@ void wm_manage(Window w)
     if (ws_tiling[c->ws] && !c->floating)    /* layout makes it master   */
         wm_arrange();
     taskbar_update();                        /* a new button joins the bar */
+    ewmh_struts_recheck();     /* a docking panel may have reserved edges */
     if (wants_fullscreen)                    /* honor the state it mapped with */
         wm_set_fullscreen(c, true);
 }
@@ -716,6 +732,7 @@ void wm_unmanage(Client *c, bool destroyed)
     panel_update();                           /* the title applet changed */
     taskbar_update();                         /* a button left the bar */
     wm_arrange();                             /* fill the gap in the tile */
+    ewmh_struts_recheck();   /* a panel leaving may free reserved edges */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1070,6 +1087,7 @@ void wm_switch_ws(int target, bool show_osd)
         ewmh_update_active();
     }
     ewmh_update_current_desktop();
+    ewmh_update_hidden_states();   /* HIDDEN: windows left the view */
     ipc_emit_workspace(ws_current);       /* Sec 9: subscribed bars */
     panel_update();                           /* pills: the active one moved */
     taskbar_update();                         /* buttons: new desktop's set */
@@ -1169,15 +1187,18 @@ void wm_set_maximized(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;
         c->save_w = c->w; c->save_h = c->h;
         c->maximized = true;
-        /* The frame fills the screen below the panel.  It may extend
-         * under the dock: the taskbar is z-above every window (see
-         * wm_restack_panel and the compositor's chrome-last paint
-         * order), so overlap is a visual layering question, not a
-         * geometry one.  Only a dock that reserves work area (the
-         * opt-in [taskbar] reserve_area config) keeps windows
-         * clear of the strip. */
-        frame_set_geometry(c, 0, panel_height(), sw,
-                           sh - panel_height() - taskbar_workarea_height());
+        /* The frame fills the work area (below the panel, clear of
+         * reserved dock and strut bands — ewmh_workarea combines the
+         * shell's own chrome with external _NET_WM_STRUT reservations).
+         * It may extend under the dock: the taskbar is z-above every
+         * window (see wm_restack_panel and the compositor's
+         * chrome-last paint order), so overlap is a visual layering
+         * question, not a geometry one.  Only a dock that reserves
+         * work area (the opt-in [taskbar] reserve_area config) keeps
+         * windows clear of the strip. */
+        int wx, wy, ww, wh;
+        ewmh_workarea(&wx, &wy, &ww, &wh);
+        frame_set_geometry(c, wx, wy, ww, wh);
         if (c->ws == ws_current && !c->hidden)
             XRaiseWindow(dpy, c->frame);      /* cover the tiled windows */
         wm_restack_panel();
@@ -1362,11 +1383,13 @@ void wm_snap(Client *c, int zone)
 
     int outer_gap = cfg_int("tiling.outer_gap",
                             DEFAULT_CONFIG_TILING_OUTER_GAP, 0, 40);
-    const int ax = outer_gap;
-    const int ay = panel_height() + outer_gap;
-    const int aw = sw - 2 * outer_gap;
-    const int ah = sh - panel_height() - taskbar_workarea_height() -
-                   2 * outer_gap;
+    /* snap targets fill the strut-aware work area */
+    int wx, wy, ww, wh;
+    ewmh_workarea(&wx, &wy, &ww, &wh);
+    const int ax = wx + outer_gap;
+    const int ay = wy + outer_gap;
+    const int aw = ww - 2 * outer_gap;
+    const int ah = wh - 2 * outer_gap;
     if (aw < 60 || ah < 60)
         return;
 
@@ -1612,8 +1635,17 @@ void wm_dispatch(XEvent *e)
         if (e->xunmap.send_event)
             break;
         Client *c = wm_find_client(e->xunmap.window);
-        if (c && !c->hidden && !c->minimized)
+        if (c && c->reparent_unmap_serial &&
+                e->xunmap.serial == c->reparent_unmap_serial) {
+            /* an unmap XReparentWindow generated for a window that was
+             * mapped at adoption time — not a withdrawal.  The request
+             * produces one such event per channel (root substructure +
+             * client structure), both with the reparent's serial. */
+            break;
+        }
+        if (c && !c->hidden && !c->minimized) {
             wm_unmanage(c, false);
+        }
         break;
     }
 
@@ -1629,8 +1661,9 @@ void wm_dispatch(XEvent *e)
         if (ev->window == root)
             break;                       /* X server startup noise */
         Client *c = wm_find_client(ev->window);
-        if (c && ev->parent != c->frame)
+        if (c && ev->parent != c->frame) {
             wm_unmanage(c, false);      /* someone took the client away */
+        }
         break;
     }
 
@@ -1723,6 +1756,12 @@ void wm_dispatch(XEvent *e)
         }
         else if (ev->atom == a_net_wm_window_opacity)
             apply_opacity(c);              /* transset-style tools changed it */
+        else if (ev->atom == a_net_wm_strut ||
+                 ev->atom == a_net_wm_strut_partial) {
+            /* a dock just reserved (or freed) screen edges */
+            ewmh_read_struts(c);
+            ewmh_struts_recheck();
+        }
         else if (ev->atom == a_gtk_frame_extents) {
             /* the CSD shadow margins changed (focus shadow, a maximized
              * GTK window dropping its shadow, ...).  The frame keeps the

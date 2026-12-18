@@ -333,6 +333,11 @@ void frame_create(Client *c, XWindowAttributes *wa)
     c->frame = f;
 
     frame_apply_shape(c);
+    /* adopted-mapped window: capture the reparent request's serial so
+     * wm_dispatch can drop the UnmapNotify events it generates (the
+     * sentinel was set by wm_manage for a viewable adoptee) */
+    if (c->reparent_unmap_serial)
+        c->reparent_unmap_serial = NextRequest(dpy);
     XReparentWindow(dpy, c->win, f, c->offx, c->offy);
     frame_sync_client(c);
 }

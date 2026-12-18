@@ -1091,7 +1091,7 @@ void taskbar_update(void)
             continue;
         n_pins++;
         for (Client *c = g_clients; c; c = c->next) {
-            if (c->ws != ws_current || c->dock || c->hidden)
+            if (c->ws != ws_current || c->dock || c->hidden || c->skip_taskbar)
                 continue;
             char id[96];
             if (taskbar_client_app_id(c, id, sizeof id) &&
@@ -1106,7 +1106,7 @@ void taskbar_update(void)
                                pinned_counts[i]);
     }
     for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next) {
-        if (c->ws != ws_current || c->dock || c->hidden)
+        if (c->ws != ws_current || c->dock || c->hidden || c->skip_taskbar)
             continue;
         char id[96] = "";
         bool has_id = taskbar_client_app_id(c, id, sizeof id);

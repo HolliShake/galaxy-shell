@@ -495,6 +495,10 @@ struct Client {
     bool     maximized;
     bool     hidden;             /* on a non-visible workspace             */
     bool     minimized;          /* iconified to the taskbar               */
+    bool     skip_taskbar;       /* _NET_WM_STATE_SKIP_TASKBAR              */
+    unsigned long reparent_unmap_serial; /* adoption-time reparent request */
+    bool     strut_valid;        /* dock has a valid edge reservation        */
+    int      strut_l, strut_r, strut_t, strut_b;
     int      hovered_control;   /* -1 none, 0 close, 1 minimize, 2 maximize */
     bool     urgent;
     bool     take_focus;         /* accepts WM_TAKE_FOCUS                   */
@@ -605,6 +609,12 @@ void ewmh_init(void);
 void ewmh_update_net_client_list(void);
 void ewmh_update_active(void);
 void ewmh_update_current_desktop(void);
+void ewmh_update_desktop_geometry(void);
+void ewmh_update_workarea(void);
+void ewmh_update_hidden_states(void);
+void ewmh_workarea(int *x, int *y, int *w, int *h);
+void ewmh_read_struts(Client *c);
+void ewmh_struts_recheck(void);
 void ewmh_client_message(XClientMessageEvent *e);
 void ewmh_set_client_states(Client *c);
 void icccm_set_state(Client *c, int state);
@@ -619,12 +629,14 @@ void ewmh_set_frame_extents(Client *c);
 /* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
  * before ewmh_set_client_states() rewrites the property */
 bool ewmh_mapped_fullscreen(Window w);
+bool ewmh_mapped_skip_taskbar(Window w);
 
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
 extern Atom a_net_wm_moveresize;
 extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
+extern Atom a_net_wm_strut, a_net_wm_strut_partial;
 /* _GTK_FRAME_EXTENTS: advertised in _NET_SUPPORTED so GTK popup menus
  * map ARGB; deliberately never read as an undecoration request — the
  * shell forces its own window decoration (no CSD, non-overridable). */
@@ -963,6 +975,7 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
                         unsigned button, Time time);
 int  sni_gtk_watch_fds(fd_set *set);
 void sni_gtk_dispatch(fd_set *readable);
+void sni_gtk_warmup(void);
 void sni_gtk_shutdown(void);
 
 /* ------------------------------------------------------------------ */

@@ -164,6 +164,8 @@ static void displays_apply_done(void *user, const char *out)
         taskbar_update();
         wallpaper_reapply();
         frame_reconfigure_all();
+        ewmh_update_desktop_geometry();   /* EWMH desktop size moved */
+        ewmh_update_workarea();           /* ...and the work area with it */
     }
     displays_enumerate();
 }
@@ -322,7 +324,6 @@ void displays_dialog_open(void)
 
     char label[96];
     output_label(&s_outputs[s_new_index], label, sizeof label);
-    GFont *f = gfont_get(FONT_OSD_BODY);
     s_dlg_h = 76 + CHOICE_COUNT * DLG_ROW_H + DLG_PAD + 8;
 
     s_dlg_x = sw / 2 - DLG_W / 2;

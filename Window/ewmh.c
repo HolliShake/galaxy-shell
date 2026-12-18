@@ -40,6 +40,14 @@ Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (per-window) */
 Atom a_net_workarea;
 Atom a_net_supporting_wm_check;
 Atom a_net_frame_extents;     /* _NET_FRAME_EXTENTS (per-client) */
+/* EWMH conformance additions (Docs/FREEDESKTOP-CONFORMANCE.md):
+ * the desktop geometry/viewport hints a pager may read, the HIDDEN
+ * state every external taskbar relies on, and strut reservation. */
+Atom a_net_desktop_viewport, a_net_desktop_geometry;
+Atom a_net_wm_state_hidden, a_net_wm_state_skip_taskbar;
+Atom a_net_wm_strut, a_net_wm_strut_partial;
+Atom a_net_restack_window;
+Atom a_wm_change_state;        /* ICCCM 4.1.4 — client-side iconify */
 
 /* Private (non-EWMH) shell-control atom: root ClientMessages that
  * ask the shell to open its overlays.  Used by Tools/galaxy-settings
@@ -73,13 +81,17 @@ static void set_atoms(void)
 {
     static const char *names[] = {
         "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "WM_STATE",
-        "WM_TRANSIENT_FOR",
+        "WM_TRANSIENT_FOR", "WM_CHANGE_STATE",
         "_NET_SUPPORTED", "_NET_NUMBER_OF_DESKTOPS", "_NET_DESKTOP_NAMES",
         "_NET_CURRENT_DESKTOP", "_NET_ACTIVE_WINDOW", "_NET_CLIENT_LIST",
         "_NET_CLIENT_LIST_STACKING", "_NET_CLOSE_WINDOW",
+        "_NET_DESKTOP_VIEWPORT", "_NET_DESKTOP_GEOMETRY",
+        "_NET_RESTACK_WINDOW",
         "_NET_WM_NAME", "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
         "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
         "_NET_WM_STATE_DEMANDS_ATTENTION", "_NET_WM_STATE_SKIP_TASKBAR",
+        "_NET_WM_STATE_HIDDEN",
+        "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
         "_NET_WM_DESKTOP", "_NET_WM_WINDOW_TYPE",
         "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_WINDOW_TYPE_DIALOG",
         "_NET_WM_WINDOW_TYPE_UTILITY", "_NET_WM_WINDOW_TYPE_SPLASH",
@@ -106,7 +118,8 @@ static void set_atoms(void)
     a_wm_delete_window    = atoms[i++];
     a_wm_take_focus       = atoms[i++];
     a_wm_state            = atoms[i++];
-    a_wm_transient_for    = atoms[i++];
+    a_wm_transient_for   = atoms[i++];
+    a_wm_change_state     = atoms[i++];
     a_net_supported        = atoms[i++];
     a_net_number_of_desktops = atoms[i++];
     a_net_desktop_names   = atoms[i++];
@@ -115,6 +128,9 @@ static void set_atoms(void)
     a_net_client_list     = atoms[i++];
     a_net_client_list_stacking = atoms[i++];
     a_net_close_window    = atoms[i++];
+    a_net_desktop_viewport = atoms[i++];
+    a_net_desktop_geometry = atoms[i++];
+    a_net_restack_window  = atoms[i++];
     a_net_wm_name         = atoms[i++];
     a_net_wm_state        = atoms[i++];
     a_net_wm_state_fullscreen = atoms[i++];
@@ -122,6 +138,9 @@ static void set_atoms(void)
     a_net_wm_state_maximized_horz = atoms[i++];
     a_net_wm_state_demands_attention = atoms[i++];
     a_net_wm_state_skip_taskbar = atoms[i++];
+    a_net_wm_state_hidden = atoms[i++];
+    a_net_wm_strut        = atoms[i++];
+    a_net_wm_strut_partial = atoms[i++];
     a_net_wm_desktop      = atoms[i++];
     a_net_wm_window_type  = atoms[i++];
     a_net_wm_window_type_dock = atoms[i++];
@@ -166,6 +185,8 @@ void ewmh_init(void)
     supported[n++] = a_net_supported;
     supported[n++] = a_net_number_of_desktops;
     supported[n++] = a_net_desktop_names;
+    supported[n++] = a_net_desktop_viewport;
+    supported[n++] = a_net_desktop_geometry;
     supported[n++] = a_net_current_desktop;
     supported[n++] = a_net_active_window;
     supported[n++] = a_net_client_list;
@@ -176,12 +197,15 @@ void ewmh_init(void)
     supported[n++] = a_net_wm_state_fullscreen;
     supported[n++] = a_net_wm_state_maximized_vert;
     supported[n++] = a_net_wm_state_maximized_horz;
+    supported[n++] = a_net_wm_state_demands_attention;
+    supported[n++] = a_net_wm_state_hidden;
     supported[n++] = a_net_wm_desktop;
     supported[n++] = a_net_wm_window_type;
     supported[n++] = a_net_wm_allowed_actions;
     supported[n++] = a_net_workarea;
     supported[n++] = a_net_wm_icon;          /* we read taskbar icons */
     supported[n++] = a_net_wm_moveresize;
+    supported[n++] = a_net_restack_window;
     supported[n++] = a_net_supporting_wm_check;
     supported[n++] = a_net_frame_extents;
     /* GTK looks this up before it allows RGBA client-side decorations:
@@ -209,11 +233,29 @@ void ewmh_init(void)
                     XInternAtom(dpy, "UTF8_STRING", False), 8, PropModeReplace,
                     (unsigned char *)buf, len);
 
-    /* The panel and any reserved dock area are excluded from the work area. */
-    long workarea[4] = { 0, panel_height(), sw,
-                         sh - panel_height() - taskbar_workarea_height() };
-    XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32, PropModeReplace,
-                    (unsigned char *)workarea, 4);
+    /*
+     * _NET_DESKTOP_VIEWPORT: one x/y pair per desktop.  GalaxyShell has
+     * no viewports (each desktop is the whole screen), so every pair is
+     * (0,0) — exactly what the EWMH says a pager may assume for a WM
+     * without large-desktop support, and what it needs to find the
+     * property anyway.
+     */
+    long zeros[GALAXY_WS_MAX * 2];
+    for (int i = 0; i < ws_count * 2; i++)
+        zeros[i] = 0;
+    XChangeProperty(dpy, root, a_net_desktop_viewport, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)zeros, ws_count * 2);
+
+    /* _NET_DESKTOP_GEOMETRY: the current desktop is the whole screen. */
+    ewmh_update_desktop_geometry();
+
+    /*
+     * The panel and any reserved dock area are excluded from the work
+     * area, as are the struts of dock-type clients (_NET_WM_STRUT /
+     * _NET_WM_STRUT_PARTIAL).  Published as 4 values per desktop, per
+     * the EWMH format for _NET_WORKAREA.
+     */
+    ewmh_update_workarea();
 
     /*
      * _NET_SUPPORTING_WM_CHECK (EWMH 1.3): a shell-owned window that
@@ -247,6 +289,163 @@ void ewmh_update_current_desktop(void)
     long d = ws_current;
     XChangeProperty(dpy, root, a_net_current_desktop, XA_CARDINAL, 32,
                     PropModeReplace, (unsigned char *)&d, 1);
+}
+
+/*
+ * External strut reservations (_NET_WM_STRUT / _NET_WM_STRUT_PARTIAL):
+ * the per-edge space dock-type clients ask the shell to keep free —
+ * a third-party panel, a standalone dock.  The maxima over all managed
+ * dock clients are combined with the shell's own panel height and dock
+ * band into the published work area and the tiling region.
+ */
+static struct { int l, r, t, b; } s_struts = { 0, 0, 0, 0 };
+
+/*
+ * ewmh_workarea() — the usable work area {x,y,w,h}: the screen minus
+ * the shell's panel, the intellihide dock band and any external strut
+ * reservations.  Every layout decision (tiling, snapping, maximizing)
+ * draws its region through here, so struts move everything at once.
+ */
+void ewmh_workarea(int *x, int *y, int *w, int *h)
+{
+    if (x) *x = s_struts.l;
+    if (y) *y = panel_height() + s_struts.t;
+    if (w) *w = sw - s_struts.l - s_struts.r;
+    if (h) *h = sh - panel_height() - taskbar_workarea_height() -
+                s_struts.t - s_struts.b;
+}
+
+/*
+ * ewmh_update_workarea() — republish _NET_WORKAREA.  The EWMH format is
+ * 4 x/y/width/height values PER DESKTOP (all of ours share one screen,
+ * so one quadruple repeated ws_count times).
+ */
+void ewmh_update_workarea(void)
+{
+    long wa[GALAXY_WS_MAX * 4];
+    int x, y, w, h;
+    ewmh_workarea(&x, &y, &w, &h);
+    if (w < 1)
+        w = 1;
+    if (h < 1)
+        h = 1;
+    for (int i = 0; i < ws_count; i++) {
+        wa[i * 4 + 0] = x;
+        wa[i * 4 + 1] = y;
+        wa[i * 4 + 2] = w;
+        wa[i * 4 + 3] = h;
+    }
+    XChangeProperty(dpy, root, a_net_workarea, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)wa, ws_count * 4);
+}
+
+/*
+ * ewmh_update_desktop_geometry() — republish _NET_DESKTOP_GEOMETRY (the
+ * size of the current desktop; ours is always the whole screen).
+ */
+void ewmh_update_desktop_geometry(void)
+{
+    long geo[2] = { sw, sh };
+    XChangeProperty(dpy, root, a_net_desktop_geometry, XA_CARDINAL, 32,
+                    PropModeReplace, (unsigned char *)geo, 2);
+}
+
+/*
+ * ewmh_read_struts() — read one client's strut reservation into its
+ * Client slot.  _NET_WM_STRUT_PARTIAL (12 cardinals) wins over the
+ * legacy 4-cardinal _NET_WM_STRUT; the partial ranges along the edges
+ * are not intersected — real-world panels and docks reserve whole
+ * edges, and the edge widths are what the work area needs.  Only
+ * dock-typed clients count: a strut on a random application window
+ * must not be able to eat the screen.
+ */
+void ewmh_read_struts(Client *c)
+{
+    c->strut_valid = false;
+    c->strut_l = c->strut_r = c->strut_t = c->strut_b = 0;
+    if (!c->dock)
+        return;                         /* struts come from panels/docks */
+
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    long v[4] = { 0, 0, 0, 0 };
+    bool ok = false;
+    if (XGetWindowProperty(dpy, c->win, a_net_wm_strut_partial, 0, 12,
+                           False, XA_CARDINAL, &type, &fmt, &nitems,
+                           &bytes, &data) == Success && data) {
+        if (nitems >= 4 && fmt == 32) {
+            long *e = (long *)data;
+            for (int i = 0; i < 4; i++)
+                v[i] = e[i];
+            ok = true;
+        }
+        XFree(data);
+    }
+    if (!ok) {                      /* the legacy 4-cardinal form */
+        data = nullptr;
+        if (XGetWindowProperty(dpy, c->win, a_net_wm_strut, 0, 4, False,
+                                XA_CARDINAL, &type, &fmt, &nitems,
+                                &bytes, &data) == Success && data) {
+            if (nitems >= 4 && fmt == 32) {
+                long *e = (long *)data;
+                for (int i = 0; i < 4; i++)
+                    v[i] = e[i];
+                ok = true;
+            }
+            XFree(data);
+        }
+    }
+    if (!ok)
+        return;
+    /* a reservation wider/taller than the screen itself is garbage */
+    if (v[0] < 0 || v[0] > sw || v[1] < 0 || v[1] > sw ||
+            v[2] < 0 || v[2] > sh || v[3] < 0 || v[3] > sh)
+        return;
+    c->strut_l = (int)v[0];
+    c->strut_r = (int)v[1];
+    c->strut_t = (int)v[2];
+    c->strut_b = (int)v[3];
+    c->strut_valid = v[0] || v[1] || v[2] || v[3];
+}
+
+/*
+ * ewmh_struts_recheck() — recompute the global edge maxima from the
+ * managed clients and, when they moved, republish _NET_WORKAREA and
+ * re-tile.  Called whenever a client is managed or unmanaged or a strut
+ * property changes, so the work area tracks external docks live.
+ */
+void ewmh_struts_recheck(void)
+{
+    int l = 0, r = 0, t = 0, b = 0;
+    for (Client *c = g_clients; c; c = c->next) {
+        if (!c->strut_valid)
+            continue;
+        if (c->strut_l > l) l = c->strut_l;
+        if (c->strut_r > r) r = c->strut_r;
+        if (c->strut_t > t) t = c->strut_t;
+        if (c->strut_b > b) b = c->strut_b;
+    }
+    if (l == s_struts.l && r == s_struts.r &&
+            t == s_struts.t && b == s_struts.b)
+        return;                        /* nothing actually moved */
+    s_struts.l = l; s_struts.r = r; s_struts.t = t; s_struts.b = b;
+    ewmh_update_workarea();
+    wm_arrange();                      /* tiled windows leave the band */
+}
+
+/*
+ * ewmh_update_hidden_states() — refresh every client's _NET_WM_STATE
+ * HIDDEN atom.  The EWMH expects the WM to keep it updated for windows
+ * the user cannot see (minimized, or on a non-visible desktop) — that
+ * is what external taskbars use to grey out or drop buttons.  Our own
+ * dock tracks its own flags; this is for everyone else.
+ */
+void ewmh_update_hidden_states(void)
+{
+    for (Client *c = g_clients; c; c = c->next)
+        ewmh_set_client_states(c);
 }
 
 /*
@@ -318,6 +517,14 @@ static void set_client_props(Client *c)
     }
     if (c->urgent)
         states[n++] = a_net_wm_state_demands_attention;
+    /* HIDDEN: minimized, or out of sight on a non-visible desktop —
+     * the state every external taskbar keys its buttons on. */
+    if (c->minimized || c->hidden)
+        states[n++] = a_net_wm_state_hidden;
+    /* echo a skip-taskbar request the client mapped with (the shell's
+     * own dock honors it through Client.skip_taskbar) */
+    if (c->skip_taskbar)
+        states[n++] = a_net_wm_state_skip_taskbar;
     if (n)
         XChangeProperty(dpy, c->win, a_net_wm_state, XA_ATOM, 32,
                         PropModeReplace, (unsigned char *)states, n);
@@ -488,6 +695,31 @@ bool ewmh_mapped_fullscreen(Window w)
 }
 
 /*
+ * ewmh_mapped_skip_taskbar() — did <w> map asking to be left out of
+ * taskbars (_NET_WM_STATE_SKIP_TASKBAR already in its state list)?
+ * Read at manage time, before ewmh_set_client_states() rewrites the
+ * property, exactly like the mapped-fullscreen check.
+ */
+bool ewmh_mapped_skip_taskbar(Window w)
+{
+    Atom type;
+    int fmt;
+    unsigned long nitems, bytes;
+    unsigned char *data = nullptr;
+    bool skip = false;
+    if (XGetWindowProperty(dpy, w, a_net_wm_state, 0, 32, False, XA_ATOM,
+                          &type, &fmt, &nitems, &bytes, &data) == Success &&
+            data) {
+        Atom *states = (Atom *)data;
+        for (unsigned long i = 0; i < nitems; i++)
+            if (states[i] == a_net_wm_state_skip_taskbar)
+                skip = true;
+        XFree(data);
+    }
+    return skip;
+}
+
+/*
  * (_GTK_FRAME_EXTENTS is interned and advertised in _NET_SUPPORTED so
  * GTK popup menus map on 32-bit ARGB surfaces.  It is deliberately
  * NOT read as a decoration request: the shell forces its own internal
@@ -524,6 +756,10 @@ void ewmh_client_message(XClientMessageEvent *e)
             if (target >= 0 && target < ws_count)
                 wm_switch_ws(target, true);
         }
+        /* _NET_DESKTOP_VIEWPORT / _NET_DESKTOP_GEOMETRY requests are
+         * absorbed: the shell has no viewports (every pair stays 0,0)
+         * and does not resize desktops.  A pager probing a no-op is
+         * answered by the properties staying spec-correct. */
         return;
     }
 
@@ -535,6 +771,12 @@ void ewmh_client_message(XClientMessageEvent *e)
         wm_focus(c);
     } else if (e->message_type == a_net_close_window) {
         wm_close(c);
+    } else if (e->message_type == a_wm_change_state) {
+        /* ICCCM 4.1.4 — the client asks to be iconified (or restored) */
+        if (e->data.l[0] == IconicState && !c->minimized)
+            wm_minimize(c);
+        else if (e->data.l[0] == NormalState && c->minimized)
+            wm_restore(c);
     } else if (e->message_type == a_net_wm_desktop) {
         int target = (int)e->data.l[0];
         if (target >= 0 && target < ws_count)
@@ -542,6 +784,25 @@ void ewmh_client_message(XClientMessageEvent *e)
     } else if (e->message_type == a_net_wm_moveresize) {
         frame_begin_external_drag(c, (int)e->data.l[2],
                                   (int)e->data.l[0], (int)e->data.l[1]);
+    } else if (e->message_type == a_net_restack_window) {
+        /* data.l[1] = sibling window, data.l[2] = stack detail
+         * (Above/Below); e->window is the window to restack.  The
+         * frames are shell-owned, so the stacking request goes to the
+         * frame and the ConfigureNotify on it repaints the chrome. */
+        int detail = (int)e->data.l[2];
+        if (detail == Above || detail == Below) {
+            Client *sib = e->data.l[1] ? wm_find_client((Window)e->data.l[1])
+                                       : nullptr;
+            XWindowChanges wc = { 0 };
+            unsigned mask = CWStackMode;
+            wc.stack_mode = detail;
+            if (sib && sib != c) {
+                wc.sibling = sib->frame;
+                mask |= CWSibling;
+            }
+            XConfigureWindow(dpy, c->frame, mask, &wc);
+            ewmh_update_net_client_list();   /* _STACKING moved too */
+        }
     } else if (e->message_type == a_net_wm_state) {
         /* data.l[0]: _NET_WM_STATE_REMOVE 0 / ADD 1 / TOGGLE 2 */
         long action = e->data.l[0];
@@ -554,6 +815,23 @@ void ewmh_client_message(XClientMessageEvent *e)
                        e->data.l[i] == (long)a_net_wm_state_maximized_horz) {
                 on = action == 2 ? !c->maximized : action == 1;
                 wm_set_maximized(c, on);
+            } else if (e->data.l[i] == (long)a_net_wm_state_hidden) {
+                /* an external taskbar minimizes / restores a window */
+                on = action == 2 ? !c->minimized : action == 1;
+                if (on && !c->minimized)
+                    wm_minimize(c);
+                else if (!on && c->minimized)
+                    wm_restore(c);
+            } else if (e->data.l[i] ==
+                       (long)a_net_wm_state_demands_attention) {
+                /* a pager flags / clears urgency on a window */
+                on = action == 2 ? !c->urgent : action == 1;
+                if (on != c->urgent) {
+                    c->urgent = on;
+                    ewmh_set_client_states(c);
+                    frame_draw(c);          /* urgent title highlight */
+                    panel_update();
+                }
             }
         }
     }

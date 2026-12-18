@@ -50,12 +50,14 @@ void wm_arrange(void)
     int inner_gap = cfg_int("tiling.inner_gap",
                             DEFAULT_CONFIG_TILING_INNER_GAP, 0, 40);
 
-    /* The usable work area starts below the panel. */
-    const int ax = outer_gap;
-    const int ay = panel_height() + outer_gap;
-    const int aw = sw - 2 * outer_gap;
-    const int ah = sh - panel_height() - taskbar_workarea_height() -
-                   2 * outer_gap;
+    /* The usable work area: below the panel, clear of reserved dock and
+     * external strut bands (ewmh_workarea). */
+    int wx, wy, ww, wh;
+    ewmh_workarea(&wx, &wy, &ww, &wh);
+    const int ax = wx + outer_gap;
+    const int ay = wy + outer_gap;
+    const int aw = ww - 2 * outer_gap;
+    const int ah = wh - 2 * outer_gap;
     if (aw < 60 || ah < 60)              /* too small to bother */
         return;
     if (inner_gap >= aw)

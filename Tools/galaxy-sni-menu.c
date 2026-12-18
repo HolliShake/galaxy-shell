@@ -44,6 +44,8 @@
  * tells the shell to draw its own menu instead of leaving a dead click.
  */
 #include <gtk/gtk.h>
+#include <gdk/gdkx.h>
+#include <X11/Xlib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -326,18 +328,49 @@ static void position_menu(GtkMenu *menu, gint *x, gint *y,
 }
 
 /*
+ * claim_menu_selection() — take over the _GALAXY_SNI_MENU_S<n>
+ * selection on the menu's own window.  The spawning shell claimed it
+ * on its tray host when it forked us (the deterministic double-spawn
+ * guard: a click while the selection is owned spawns nothing); the
+ * transfer onto OUR window makes the ownership live exactly as long
+ * as this menu does — the X server releases it when we exit, so the
+ * moment the user dismisses the menu the slot is free again.  The
+ * shell also uses the ownership to tell protocol-aware helpers from
+ * old ones: it releases the slot itself if we never claimed it.
+ */
+static void claim_menu_selection(GtkWidget *menu)
+{
+    Display *xd = gdk_x11_get_default_xdisplay();
+    if (!xd)
+        return;
+    GdkWindow *win = gtk_widget_get_window(menu);
+    if (!win)
+        return;
+    char name[64];
+    snprintf(name, sizeof name, "_GALAXY_SNI_MENU_S%d",
+             DefaultScreen(xd));
+    Atom atom = XInternAtom(xd, name, False);
+    XSetSelectionOwner(xd, atom, gdk_x11_window_get_xid(win),
+                       CurrentTime);
+    XFlush(xd);
+}
+
+/*
  * announce_ready() — one byte on fd 3 once the menu is MAPPED: the
  * spawning shell (Applets/sni_gtk.c) waits for exactly this byte, and
  * falls back to drawing its own menu when it never comes (crash, no
  * bus, no display, empty layout).  fd 3 is the readiness pipe the
- * shell dup2'd before exec; nothing else sits there.  Write it late —
+ * shell dup2'd before exec; nothing else sits there.  The selection
+ * claim happens FIRST (see above), then the byte — write it late —
  * after gtk_menu_popup and the first map — so "ready" really means
- * "a menu is on screen the user can see".
+ * "a menu is on screen the user can see, and we own its slot".
  */
 static gboolean announce_ready(gpointer user)
 {
-    int fd = GPOINTER_TO_INT(user);
-    ssize_t ignored = write(fd, "R", 1);
+    GtkWidget *menu = user ? GTK_WIDGET(user) : NULL;
+    if (menu)
+        claim_menu_selection(menu);
+    ssize_t ignored = write(3, "R", 1);
     (void)ignored;                          /* the shell may be gone: fine */
     return FALSE;                           /* one-shot */
 }
@@ -359,10 +392,26 @@ static gboolean timeout_quit(gpointer user)
 
 int main(int argc, char **argv)
 {
+    /* --warmup: the shell spawns us once at startup so the FIRST real
+     * menu does not pay GTK's cold start (fontconfig cache
+     * generation, the theme parse) inside the shell's readiness
+     * window.  Initialize GTK, touch the CSS/font machinery, exit. */
+    if (argc == 2 && strcmp(argv[1], "--warmup") == 0) {
+        gtk_init(&argc, &argv);
+        GtkWidget *label = gtk_label_new("warmup");
+        GtkWidget *menu = gtk_menu_new();
+        (void)label; (void)menu;        /* their creation warms Pango +
+                                         * the CSS provider; nothing maps */
+        g_object_unref(menu);
+        g_object_unref(label);
+        return 0;
+    }
+
     if (argc != 7 || !*argv[1] || !*argv[2]) {
         fprintf(stderr, "usage: %s <bus name> <object path> <x> <y> "
-                        "<button> <time>\n",
-                argv[0]);
+                        "<button> <time>\n"
+                        "       %s --warmup\n",
+                argv[0], argv[0]);
         return 2;
     }
     PopupPos pos = { atoi(argv[3]), atoi(argv[4]) };
@@ -464,10 +513,11 @@ int main(int argc, char **argv)
     send_event(0, "opened", time);
     gtk_menu_popup(GTK_MENU(menu), NULL, NULL, position_menu, &pos,
                    button, time);
-    /* readiness: the byte goes out once the menu is actually mapped —
-     * an idle callback fires after the popup's first map/expose cycle,
-     * which is the first moment the popover is really on screen */
-    g_idle_add(announce_ready, GINT_TO_POINTER(3));
+    /* readiness: the claim then the byte go out once the menu is
+     * actually mapped — an idle callback fires after the popup's
+     * first map/expose cycle, which is the first moment the popover
+     * is really on screen */
+    g_idle_add(announce_ready, menu);
     gtk_main();
     return 0;
 }
