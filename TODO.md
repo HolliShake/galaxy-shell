@@ -161,6 +161,7 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 ## 7. Window manager and compositor (P2)
 
+- [ ] (PRIORITY) Ensure GPU-backed X11 sessions are DRI3-compatible; investigate `MESA-EGL: DRI3 error: Could not get DRI3 device` / `Failed to initialize` warnings reported by clients such as `transmission-gtk` and document any required X server or device configuration
 - [x] Track per-window XDamage to trigger compositor frames and refresh changed GLX textures
 - [x] Skip compositor frames when the scene is idle
 - [ ] Limit GLX scene rendering to damaged regions (the XRender path already clips to dirty rectangles)
