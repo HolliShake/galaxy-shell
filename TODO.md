@@ -78,6 +78,7 @@ Modern apps (Electron, Qt6, many GNOME apps) no longer use XEmbed, so they never
 - [x] Draw SNI icons and tooltips with Cairo (`IconPixmap` ARGB32 data -> `cairo_image_surface_create_for_data`)
 - [x] Smoke test: spawn SNI clients and assert the icon paints, left-click activation is preserved, right-click opens a published menu, menu-only items fall back when `Activate` is unimplemented, and a double click activates no menu row or session command
 - [x] Keep the tray applets alive and in the panel: `nm-applet` and `pasystray` are started under a supervisor, restarted after a growing delay (1 s, doubling to 30 s) when they die or fail to start, left alone when they exit cleanly after a stable run, and started with a clean descriptor table so they do not keep the shell's X and D-Bus sockets open
+- [ ] (PRIORITY) Fix intermittent `pasystray`/`nm-applet` popup failures and ensure their popup menus are rendered by GTK with the configured GTK theme, rather than sometimes being drawn by the shell
 
 ## 2. Backend and canvas abstraction (P0)
 
