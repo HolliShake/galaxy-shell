@@ -15,6 +15,7 @@
 #define CAL_POPUP_W 252
 #define CAL_CELL    30
 #define CAL_GRID_Y  58
+#define CAL_GRID_X  ((CAL_POPUP_W - 7 * CAL_CELL) / 2)
 
 static Window s_window;
 static bool   s_mapped;
@@ -133,9 +134,9 @@ static void calendar_paint(void)
     /* weekday headers, starting Monday (the strftime %u convention) */
     static const char *wd[] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
     for (int i = 0; i < 7; i++) {
-        int cx = 12 + i * CAL_CELL;
+        int cx = CAL_GRID_X + i * CAL_CELL;
         gdraw_text(s_window, body_font,
-                   cx + (CAL_CELL - 8 - gfont_text_width(body_font, wd[i])) / 2 + 4,
+                   cx + (CAL_CELL - gfont_text_width(body_font, wd[i])) / 2,
                    52, wd[i], theme_color(PAL_TEXT_DIM));
     }
 
@@ -156,9 +157,11 @@ static void calendar_paint(void)
 
     int prev_days = days_in(s_year, (s_month + 11) % 12);
     int dim = days_in(s_year, s_month);
+    int day_baseline_offset =
+        (CAL_CELL - gfont_height(body_font)) / 2 + gfont_ascent(body_font);
     for (int cell = 0; cell < 42; cell++) {
         int col = cell % 7, row = cell / 7;
-        int cx = 12 + col * CAL_CELL, cy = CAL_GRID_Y + row * CAL_CELL;
+        int cx = CAL_GRID_X + col * CAL_CELL, cy = CAL_GRID_Y + row * CAL_CELL;
         int day = cell - lead + 1;
         char label[16];
         GalaxyColor c;
@@ -175,15 +178,14 @@ static void calendar_paint(void)
                 gdraw_round_rect(s_window,
                                  theme_color(PAL_PRIMARY),
                                  (GalaxyColor){0},
-                                 cx + 1, cy + 1, CAL_CELL - 8,
+                                 cx + 3, cy + 3, CAL_CELL - 6,
                                  CAL_CELL - 6, 8);
                 c = theme_color(PAL_ON_PRIMARY);
             }
         }
         gdraw_text(s_window, body_font,
-                   cx + (CAL_CELL - 8 -
-                         gfont_text_width(body_font, label)) / 2 + 4,
-                   cy + 17, label, c);
+                   cx + (CAL_CELL - gfont_text_width(body_font, label)) / 2,
+                   cy + day_baseline_offset, label, c);
     }
     gdraw_flush(s_window);
 }
