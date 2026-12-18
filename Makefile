@@ -110,11 +110,13 @@ TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
 	       Tools/galaxy-screenshot \
 	       Tools/sni-test Tools/sni-menu-test Tools/galaxyctl \
 	       Tools/mock-systembus Tools/mock-polkit \
+	       Tools/mock-networkmanager \
 	       Tools/selbox-test
 TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
 	       Tools/galaxy-screenshot.c Tools/galaxyctl.c \
 	       Tests/galaxy-test.c Tests/sni-test.c \
 	       Tests/sni-menu-test.c Tests/mock-systembus.c \
+	       Tests/mock-networkmanager.c \
 	       Tests/mock-polkit.c Tests/selbox-test.c
 
 all: fetch-assets check-deps check-runtime galaxy tools
@@ -219,7 +221,8 @@ galaxy: check-runtime $(GALAXY_OBJ)
 HAVE_GTK3 ?= $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
 ifeq ($(HAVE_GTK3),1)
 GTK_TOOLS := Tools/galaxy-sni-menu
-GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0)
+GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0) \
+             $(shell $(PKG_CONFIG) --libs x11)
 else
 GTK_TOOLS :=
 endif
@@ -281,6 +284,15 @@ asan:
 	@echo "asan: clean (no leaks, no UB, all assertions passed)"
 	$(MAKE) clean
 
+# --- End-to-end stabilization suite -----------------------------------
+# The 100%-pass suite TODO section 11 asks for: real nm-applet +
+# pasystray popovers (GTK-rendered with the configured theme, not
+# shell-drawn), clicks on every tray item, logout/login cycles,
+# tiling/animation/polkit stress and 20 lock/unlock cycles.
+# Use: make stabilize
+stabilize: galaxy tools
+	bash ./Tests/stabilize.sh
+
 # --- End-to-end test ---------------------------------------------------
 # Builds everything, then drives the shell in Xvfb.
 test: galaxy tools Tests/xsettings-test
@@ -288,6 +300,25 @@ test: galaxy tools Tests/xsettings-test
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
 	bash ./Tests/session-test.sh
 	bash ./Tests/polkit-test.sh
+	bash ./Tests/fdconf-test.sh
+	bash ./Tests/dri3-test.sh
+
+# --- freedesktop.org conformance suite ---------------------------------
+# EWMH/ICCCM assertions against a live shell in Xvfb: root hints a pager
+# may read, the WM_CHANGE_STATE lifecycle, _NET_WM_STATE messages,
+# _NET_RESTACK_WINDOW and _NET_WM_STRUT_PARTIAL.  The audit itself is
+# Docs/FREEDESKTOP-CONFORMANCE.md.  Use: make check-fdconf
+check-fdconf: galaxy tools
+	bash ./Tests/fdconf-test.sh
+
+# --- transmission-gtk / DRI3 verification ------------------------------
+# Runs the REAL transmission-gtk under the galaxy-session environment
+# in a no-DRI3 (llvmpipe) session and asserts it maps, paints and
+# stays alive — the live reproduction the section-6 analysis called
+# for.  Skips cleanly when the app is not installed.
+# Use: make check-dri3
+check-dri3: galaxy tools
+	bash ./Tests/dri3-test.sh
 
 # --- Stress tests (production readiness) -------------------------------
 # Lock retry storms, SNI registration floods, config reload bursts
@@ -397,6 +428,10 @@ check-gtktheme: Tests/gtktheme-test.c Common/gtktheme.c \
 	Tests/gtktheme-test
 	rm -f Tests/gtktheme-test
 
+Tools/mock-networkmanager: Tests/mock-networkmanager.c \
+                    Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CFLAGS) -o $@ Tests/mock-networkmanager.c $(LIBS)
+
 Tools/mock-systembus: Tests/mock-systembus.c Include/galaxy/galaxy.h | check-deps
 	$(CC) $(CFLAGS) -o $@ Tests/mock-systembus.c $(LIBS)
 
@@ -498,4 +533,5 @@ check-runtime:
 	done
 	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
 
-.PHONY: all clean tools test stress asan install check-cairo check-anim check-deps check-gtktheme check-runtime fetch-assets
+.PHONY: all clean tools test stress stabilize asan install check-cairo check-anim \
+	check-deps check-gtktheme check-runtime check-fdconf check-dri3 fetch-assets

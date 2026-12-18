@@ -57,10 +57,51 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* One popover per click burst: the helper needs a moment to install its
- * grab, and a double click must not stack two menus.  A second click
- * inside the guard window is treated as handled (one menu is coming). */
-#define RESPAWN_GUARD_MS 400
+/* The double-spawn guard is OWNERSHIP, not a timer: the shell claims
+ * the _GALAXY_SNI_MENU_S<n> selection on the tray host window the
+ * moment it spawns the helper, and the helper transfers that ownership
+ * onto its own menu window once the menu is mapped (the X server
+ * releases it when the helper process exits, so a dismissed menu frees
+ * the slot at once).  A click while ANYONE owns the selection means a
+ * popover is up — or one is coming up: consume it, spawn nothing.  A
+ * time-based guard could not know that: its window sometimes
+ * swallowed the click that should have reopened a just-dismissed menu
+ * (the "intermittent popup failure"), and it never guarded the gap
+ * between spawn and first map. */
+#define MENU_SELECTION_FMT "_GALAXY_SNI_MENU_S%d"
+
+static Atom s_menu_selection;
+
+static Atom menu_selection_atom(void)
+{
+    if (!s_menu_selection) {
+        char name[64];
+        snprintf(name, sizeof name, MENU_SELECTION_FMT, nscreen);
+        s_menu_selection = XInternAtom(dpy, name, False);
+    }
+    return s_menu_selection;
+}
+
+/* a popover is up (the helper's menu) or one is in flight (tray host) */
+static bool menu_owned(void)
+{
+    return XGetSelectionOwner(dpy, menu_selection_atom()) != None;
+}
+
+/* the shell's proxy claim while the spawn is in flight; the helper
+ * takes it over onto its menu window when the menu maps */
+static void menu_claim(void)
+{
+    XSetSelectionOwner(dpy, menu_selection_atom(), tray_window(),
+                       CurrentTime);
+}
+
+/* nobody owns the popover slot: after a fallback, or for a helper that
+ * never spoke the ownership protocol */
+static void menu_release(void)
+{
+    XSetSelectionOwner(dpy, menu_selection_atom(), None, CurrentTime);
+}
 
 /* How long the shell waits for the helper's readiness byte before it
  * gives up and draws the menu itself.  Generous: real GTK takes its
@@ -68,8 +109,6 @@
  * a slow-but-working helper is exactly the good case worth waiting
  * for — the drawn fallback still appears in well under a second. */
 #define HELPER_READY_TIMEOUT_MS 900
-
-static unsigned long s_last_spawn_ms;
 
 /* ------------------------------------------------------------------ */
 /* Helper lookup                                                       */
@@ -198,6 +237,14 @@ static void watch_fail(const char *why)
     if (s_watch.warned)
         return;                            /* already fell back once */
     s_watch.warned = true;
+    /* the helper is not producing a popover: it must not produce a
+     * LATE one either — a timed-out spawn that still mapped its menu
+     * after the drawn fallback opened used to leave TWO menus on
+     * screen (the other "intermittent" popover report).  Kill it and
+     * free the ownership slot so the next click starts clean. */
+    if (s_watch.pid > 0)
+        kill(s_watch.pid, SIGTERM);
+    menu_release();
     fprintf(stderr, GALAXY_NAME ": native-GTK tray menu unavailable (%s)"
             " — drawing the shell's own menu instead\n", why);
     osd_message(GALAXY_NAME, why);
@@ -228,8 +275,17 @@ void sni_gtk_dispatch(fd_set *readable)
         char byte;
         ssize_t got = read(s_watch.fd, &byte, 1);
         watch_clear_fd();
-        if (got == 1)
-            return;                       /* the GtkMenu is mapped: done */
+        if (got == 1) {
+            /* the GtkMenu is mapped.  The helper claims the menu
+             * selection BEFORE writing this byte; a helper that did
+             * not (an older build) leaves our proxy claim in place,
+             * which would swallow every later click — release it so
+             * the slot reflects reality. */
+            if (XGetSelectionOwner(dpy, menu_selection_atom()) ==
+                    tray_window())
+                menu_release();
+            return;
+        }
         watch_fail("helper exited before showing the menu");
     } else if ((long)(now_ms() - s_watch.deadline_ms) >= 0) {
         watch_clear_fd();
@@ -324,10 +380,11 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
         return false;
     }
 
-    unsigned long now = now_ms();
-    if (s_last_spawn_ms && now - s_last_spawn_ms < RESPAWN_GUARD_MS)
-        return true;                        /* one popover is already up */
-    s_last_spawn_ms = now;
+    /* a popover is already up (helper's menu) or one was just spawned
+     * (our proxy claim on the tray host): consume the click — one
+     * menu is coming.  This is the deterministic double-spawn guard. */
+    if (menu_owned())
+        return true;
 
     /* the click position in root coordinates: where the helper pops up */
     int root_x = px, root_y = py;
@@ -380,6 +437,15 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
         if (setenv("GDK_BACKEND", "x11", 1) != 0 ||
                 unsetenv("WAYLAND_DISPLAY") != 0)
             _exit(127);
+        /* the CONFIGURED theme reaches the helper explicitly: XSETTINGS
+         * (Net/ThemeName, published from [gtk] theme) is the primary
+         * channel, GTK_THEME the fallback — with overwrite, so a stale
+         * inherited value cannot give the tray menus a different
+         * theme than everything else on the desktop. */
+        const char *gtk_theme =
+            cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
+        if (gtk_theme && *gtk_theme)
+            setenv("GTK_THEME", gtk_theme, 1);
         close_fds(3);
         setsid();                           /* detach from the shell */
         execv(helper, argv);                /* the environment stays:
@@ -389,6 +455,11 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
                                              * time the user clicks */
     }
     close(ready[1]);
+
+    /* claim the popover slot NOW, synchronously with the spawn: a
+     * second click inside the same millisecond already sees it owned
+     * (no spawn-to-ownership gap a timer would have to cover) */
+    menu_claim();
 
     /* the in-flight watch: on byte -> forget it, on EOF/timeout ->
      * draw the menu for the same item and say why */
@@ -401,4 +472,57 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
     s_watch.deadline_ms = now_ms() + HELPER_READY_TIMEOUT_MS;
     s_watch.warned = false;
     return true;
+}
+
+/*
+ * sni_gtk_warmup() — pre-warm the native-GTK helper at shell startup.
+ *
+ * The FIRST real spawn of a GTK program on a machine pays for
+ * fontconfig cache generation and the theme parse; on a slow disk that
+ * can exceed the readiness window above, and the shell would draw its
+ * own menu even though a perfectly good helper was coming — the
+ * "menus are sometimes drawn by the shell" half of the intermittent
+ * popup reports.  One throwaway run of the helper in --warmup mode at
+ * startup (before the user has anything to click) does that work
+ * ahead of time; every later spawn starts with the caches hot and
+ * lands well inside the window.  Fire and forget: no pipe, /dev/null
+ * everywhere, detached, nothing waits for it.
+ */
+void sni_gtk_warmup(void)
+{
+    static bool done = false;
+    if (done)
+        return;
+    done = true;
+
+    char helper[8192];
+    if (!helper_path(helper, sizeof helper))
+        return;                      /* no helper: nothing to pre-warm */
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        if (setenv("GDK_BACKEND", "x11", 1) != 0 ||
+                unsetenv("WAYLAND_DISPLAY") != 0)
+            _exit(127);
+        const char *gtk_theme =
+            cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
+        if (gtk_theme && *gtk_theme)
+            setenv("GTK_THEME", gtk_theme, 1);
+        close_fds(-1);               /* no readiness pipe this time */
+        setsid();
+        char *const argv[] = { helper, "--warmup", nullptr };
+        execv(helper, argv);
+        _exit(127);
+    }
+    /* the parent does not wait: the warm-up is a background nicety */
 }

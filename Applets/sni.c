@@ -1474,9 +1474,29 @@ static void sni_activate(SniItem *item, int slot, int px, int py,
 }
 
 /*
+ * The armed half of a click: the press stores what to do, the release
+ * does it.  <px, py> are the release's window-relative coordinates on
+ * the tray host; the item must still be under them (a drag onto another
+ * slot or off the tray disarms instead).
+ */
+static struct {
+    int      px, py;             /* the press position on the host     */
+    int      xembed_end;         /* the SNI zone start at press time   */
+    unsigned button;
+    Time     time;
+    bool     armed;
+} s_click = { .armed = false };
+
+/*
  * sni_button() — route a press on the tray host's SNI zone according to
  * the StatusNotifierItem click contract. Menu-only AppIndicators fall
  * back to their DBusMenu when Activate answers UnknownMethod.
+ *
+ * Buttons 1 and 3 do NOT act on the press: the press ARMS the action
+ * and sni_release() runs it when the button comes up (see the click
+ * comment there — the activating-release race).  Wheel and middle
+ * clicks still act immediately: they never open anything, so there is
+ * no popover to race.
  */
 void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
 {
@@ -1490,7 +1510,14 @@ void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
         DBusMessage *call = dbus_message_new_method_call(
             item->service, item->path, SNI_INTERFACE, "Scroll");
         if (call) {
-            sni_append_int32(call, button == Button4 ? 1 : -1);
+            /* delta sign: the SNI spec leaves it undefined, but the
+             * appindicator stack (libayatana-appindicator — what
+             * pasystray and most SNI tray apps are built on) maps
+             * NEGATIVE delta to "scroll up", matching the X11 content
+             * convention (wheel up moves content up).  Verified live:
+             * pasystray raises its sink volume on Scroll(-1).  Wheel
+             * up must raise the volume, so Button4 sends -1. */
+            sni_append_int32(call, button == Button4 ? -1 : 1);
             sni_append_string(call, "vertical");
             sni_send(call);
         }
@@ -1509,19 +1536,60 @@ void sni_button(int px, int py, int xembed_end, unsigned button, Time time)
                 "button=%u menu='%s' service='%s'\n", px, py, item - items,
                 button, item->menu, item->service);
 
+    /* arm: everything below runs on the release (sni_release) */
+    s_click.px = px;
+    s_click.py = py;
+    s_click.xembed_end = xembed_end;
+    s_click.button = button;
+    s_click.time = time;
+    s_click.armed = true;
+}
+
+/*
+ * sni_release() — the other half of the click, and why it exists:
+ * a physical click is press-hold-release, and the hold routinely
+ * outlasts the native popover helper's startup (a warm GTK helper maps
+ * its menu in ~150-400 ms — inside a 250 ms human click).  A menu that
+ * maps while the initiating button is STILL DOWN grabs the pointer,
+ * and the pending release lands on the fresh menu, which GTK treats
+ * as drag-to-select: the popover flashes and is gone before the
+ * finger is off the button — on real hardware the tray read as
+ * "clicking the icon does nothing".  Synthesized test clicks (a press
+ * with no release at all) can never show it.  Opening the menu on the
+ * RELEASE means the button is already up when the helper starts, so
+ * no pending release can ever dismiss its menu.
+ */
+void sni_release(int px, int py, unsigned button)
+{
+    if (!s_click.armed || button != s_click.button) {
+        s_click.armed = false;             /* a stray or foreign release */
+        return;
+    }
+    s_click.armed = false;
+    if (!bus)
+        return;
+    int slot_x = 0;
+    SniItem *item = sni_at_tray_x(px, s_click.xembed_end, &slot_x);
+    if (!item)
+        return;                    /* released over no SNI item */
+    item->hover_since = 0;
+
     int slot = (int)(item - items);
     if (button == Button1) {
         if (item->menu[0] && item->item_is_menu) {
-            int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
-            sni_open_menu(slot, px, py, fallback_x, button, time);
+            int fallback_x = tray_sni_zone_x() + (slot_x - s_click.xembed_end);
+            sni_open_menu(slot, s_click.px, s_click.py, fallback_x, button,
+                           s_click.time);
             return;
         }
-        sni_activate(item, slot, px, py, slot_x, xembed_end, time);
+        sni_activate(item, slot, s_click.px, s_click.py, slot_x,
+                     s_click.xembed_end, s_click.time);
         return;
     }
     if (item->menu[0] && button == Button3) {
-        int fallback_x = tray_sni_zone_x() + (slot_x - xembed_end);
-        sni_open_menu(slot, px, py, fallback_x, button, time);
+        int fallback_x = tray_sni_zone_x() + (slot_x - s_click.xembed_end);
+        sni_open_menu(slot, s_click.px, s_click.py, fallback_x, button,
+                      s_click.time);
         return;
     }
 
@@ -1564,6 +1632,8 @@ void sni_motion(int px, int xembed_end)
 
 void sni_leave(void)
 {
+    s_click.armed = false;         /* pointer left the tray: no release
+                                    * will arrive here to fire it */
     for (int i = 0; i < SNI_MAX_ITEMS; i++)
         items[i].hover_since = 0;
 }

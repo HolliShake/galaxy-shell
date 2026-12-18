@@ -894,7 +894,8 @@ void tray_init(void)
     attrs.override_redirect = True;
     attrs.event_mask = SubstructureRedirectMask | SubstructureNotifyMask |
                        StructureNotifyMask | PropertyChangeMask |
-                       ButtonPressMask | PointerMotionMask | LeaveWindowMask;
+                       ButtonPressMask | ButtonReleaseMask |
+                       PointerMotionMask | LeaveWindowMask;
     attrs.background_pixmap = None;
     attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
@@ -934,6 +935,28 @@ void tray_init(void)
         return;
     }
     s_selection_owned = true;
+
+    /* The click-interception grab (the other half of the deferred
+     * press): buttons 1/3 pressed anywhere over the tray — the host
+     * itself or an embedded plug — are taken by the HOST before the
+     * plug under the pointer can see them.  The plug windows of the
+     * legacy applets select their own button masks once mapped, so
+     * the press would otherwise be delivered straight to the applet,
+     * whose freshly popped menu then ate the still-pending release
+     * and closed again (the "tray menus flash and vanish" report —
+     * reachable only with real press-hold-release input; a
+     * synthesized press with no release never showed it).  With the
+     * grab the host owns press AND release: it arms on the press and
+     * forwards the press to the plug only once the button is up, so
+     * no menu of any applet can ever open with a release still
+     * pending over it.  The grab is released in the ButtonRelease
+     * branch below — press-to-release, the lifetime of one click. */
+    for (int b = 1; b <= 3; b += 2) {
+        XGrabButton(dpy, b, AnyModifier, s_traywin, False,
+                    ButtonPressMask | ButtonReleaseMask |
+                    PointerMotionMask,
+                    GrabModeAsync, GrabModeAsync, None, None);
+    }
 
     unsigned long orientation = 0;
     XChangeProperty(dpy, s_traywin, s_orientation, XA_CARDINAL, 32,
@@ -1042,6 +1065,18 @@ int tray_sni_zone_x(void)
  */
 
 /*
+ * The deferred plug press: buttons 1/3 over an XEmbed plug arm on the
+ * press and are only FORWARDED when the button comes up.  The applet
+ * pops its menu on the forwarded press; had the press gone out while
+ * the user's button was still down, the applet's freshly grabbed menu
+ * ate the pending release and closed again (the "tray menus flash and
+ * vanish" report on real hardware — fast synthesized test clicks never
+ * held the button long enough to show it).
+ */
+static XButtonEvent s_plug_press;
+static bool s_plug_armed = false;
+
+/*
  * tray_forward_to_plug() — hand a ButtonPress that landed in the host's
  * XEmbed zone to the plug under the pointer.  Legacy tray icons (the
  * GtkStatusIcon clients — nm-applet, older applets) dock their plug
@@ -1050,7 +1085,8 @@ int tray_sni_zone_x(void)
  * forwarding the click was dropped in the host and the applet's own
  * menu could never open.  The event is translated into the plug's
  * coordinate space and sent with XSendEvent (GTK status icons handle
- * it: the press pops their menu, the release closes it again).
+ * it: the forwarded press pops their menu — and with the deferral
+ * above, no release is pending to close it again).
  */
 static void tray_forward_to_plug(XButtonEvent *press)
 {
@@ -1166,6 +1202,7 @@ bool tray_dispatch(XEvent *e)
         break;
 
     case ButtonPress:
+    case ButtonRelease:
     case MotionNotify:
     case LeaveNotify:
         /* the SNI zone of the host window: clicks/wheel route to the
@@ -1175,17 +1212,63 @@ bool tray_dispatch(XEvent *e)
          * like nm-applet — draw their plug window without selecting
          * ButtonPressMask: the X server delivers the press to the
          * PARENT (this host) instead, and without the forwarding the
-         * click died here — the applet's own menu could never open. */
+         * click died here — the applet's own menu could never open.
+         *
+         * SNI clicks open their popover on the RELEASE: the press arms
+         * (sni_button), the release fires (sni_release).  A menu that
+         * maps while the initiating button is still down gets its grab
+         * cancelled by the pending release — the popover flashed away
+         * under the finger, the "tray clicks do nothing" report.  The
+         * host is a top-level override-redirect window, so these
+         * releases were simply discarded before this mask was added —
+         * nobody below or beside us was listening for them. */
         if (e->xany.window != s_traywin)
             break;
         if (e->type == LeaveNotify)
             sni_leave();
         else if (e->type == ButtonPress) {
-            if (e->xbutton.x < s_xembed_end)
-                tray_forward_to_plug(&e->xbutton);
-            else
+            if (e->xbutton.x < s_xembed_end) {
+                if (e->xbutton.button == Button1 ||
+                        e->xbutton.button == Button3) {
+                    /* deferred: forward on the release (see the
+                     * s_plug_press comment) */
+                    s_plug_press = e->xbutton;
+                    s_plug_armed = true;
+                } else {
+                    tray_forward_to_plug(&e->xbutton);
+                }
+            } else {
                 sni_button(e->xbutton.x, e->xbutton.y, s_xembed_end,
                            e->xbutton.button, e->xbutton.time);
+            }
+        } else if (e->type == ButtonRelease) {
+            if (getenv("GALAXY_SNI_DEBUG"))
+                fprintf(stderr, GALAXY_NAME ": tray release x=%d y=%d button=%u "
+                        "armed=%d plug_button=%u xembed_end=%d\n",
+                        e->xbutton.x, e->xbutton.y, e->xbutton.button,
+                        s_plug_armed, s_plug_press.button, s_xembed_end);
+            /* the click grab is over: one press, one release, then the
+             * pointer belongs to the windows under it again (without
+             * this a stuck grab would freeze the whole session's
+             * pointer) */
+            XUngrabPointer(dpy, CurrentTime);
+            /* the release half of a tray click.  An armed SNI action
+             * runs now (button up = no popover will ever race this
+             * release).  An armed plug press is forwarded now — the
+             * applet pops its menu on that press, and with the button
+             * already up nothing dismisses the fresh menu.  The
+             * coordinates are grab-relative: a press that dragged off
+             * the tray releases far outside it, so the bounds matter
+             * (0 <= x < s_xembed_end = still over the plugs). */
+            if (s_plug_armed && e->xbutton.button == s_plug_press.button &&
+                    e->xbutton.x >= 0 && e->xbutton.y >= 0 &&
+                    e->xbutton.x < s_xembed_end) {
+                s_plug_armed = false;
+                tray_forward_to_plug(&s_plug_press);
+            } else {
+                s_plug_armed = false;
+            }
+            sni_release(e->xbutton.x, e->xbutton.y, e->xbutton.button);
         } else
             sni_motion(e->xmotion.x, s_xembed_end);
         return true;

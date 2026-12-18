@@ -443,6 +443,8 @@ int main(void)
     panel_init();                   /* top bar + its applets   */
     tray_init();                    /* XEmbed system tray host */
     sni_init();                     /* StatusNotifierItem host */
+    sni_gtk_warmup();               /* hot GTK caches before the first
+                                      * tray-menu click (Applets/sni_gtk.c) */
     launcher_init();                /* .desktop scan + overlay */
     taskbar_init();                 /* bottom dock + app pins   */
     osd_init();                      /* bubbles, created later  */

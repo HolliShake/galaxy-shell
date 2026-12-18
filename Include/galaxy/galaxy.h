@@ -497,6 +497,17 @@ struct Client {
     bool     minimized;          /* iconified to the taskbar               */
     int      hovered_control;   /* -1 none, 0 close, 1 minimize, 2 maximize */
     bool     urgent;
+    bool     skip_taskbar;     /* mapped with _NET_WM_STATE_SKIP_TASKBAR  */
+    /* XReparentWindow on a window that was viewable at adoption time
+     * generates TWO real UnmapNotify events (the root's substructure
+     * channel and the client's own structure channel — the WM listens
+     * on both).  They carry the reparent request's serial; matching
+     * that serial keeps the dispatch from mistaking them for a
+     * client withdrawal (ICCCM 4.1.4).  See wm_manage()/wm_dispatch(). */
+    unsigned long reparent_unmap_serial;
+    /* _NET_WM_STRUT(_PARTIAL) reservation of a dock client (ewmh.c) */
+    bool     strut_valid;
+    int      strut_l, strut_r, strut_t, strut_b;
     bool     take_focus;         /* accepts WM_TAKE_FOCUS                   */
     bool     delete_window;      /* accepts WM_DELETE_WINDOW               */
     cairo_surface_t *icon_surface; /* decoded _NET_WM_ICON image             */
@@ -619,11 +630,29 @@ void ewmh_set_frame_extents(Client *c);
 /* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
  * before ewmh_set_client_states() rewrites the property */
 bool ewmh_mapped_fullscreen(Window w);
+/* true when <w> maps asking to be left out of taskbars */
+bool ewmh_mapped_skip_taskbar(Window w);
+/* the usable work area: screen minus panel, dock band and external
+ * struts (_NET_WM_STRUT_PARTIAL reservations of dock clients) */
+void ewmh_workarea(int *x, int *y, int *w, int *h);
+/* republish _NET_WORKAREA (4 values per desktop) after strut/config
+ * changes */
+void ewmh_update_workarea(void);
+/* republish _NET_DESKTOP_GEOMETRY (the current desktop's size) */
+void ewmh_update_desktop_geometry(void);
+/* read a client's strut properties into its Client slot */
+void ewmh_read_struts(Client *c);
+/* recompute strut edge maxima; on change republish + re-tile */
+void ewmh_struts_recheck(void);
+/* refresh every client's _NET_WM_STATE HIDDEN atom (minimized or on a
+ * non-visible desktop) — what external taskbars key their buttons on */
+void ewmh_update_hidden_states(void);
 
 /* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
 extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
 extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
 extern Atom a_net_wm_moveresize;
+extern Atom a_net_wm_strut, a_net_wm_strut_partial;  /* strut properties */
 extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
 /* _GTK_FRAME_EXTENTS: advertised in _NET_SUPPORTED so GTK popup menus
  * map ARGB; deliberately never read as an undecoration request — the
@@ -879,8 +908,12 @@ void sni_tick(void);                    /* once a second: drop dead calls */
 void sni_shutdown(void);
 int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
-/* <px, py> are window-relative press coordinates on the tray host. */
+/* <px, py> are window-relative press coordinates on the tray host.
+ * Buttons 1/3 only arm here; the action runs on the release
+ * (sni_release) — the popover helper must never race the pending
+ * release of the click that opened it. */
 void sni_button(int px, int py, int xembed_end, unsigned button, Time time);
+void sni_release(int px, int py, unsigned button);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
 DBusConnection *sni_bus(void);            /* the host's session bus   */
@@ -917,8 +950,11 @@ void sni_shutdown(void);
 int  sni_count(void);                       /* visible SNI icons         */
 int  sni_paint(Window w, int x, int y);     /* paint them; return end x */
 /* <px, py> are window-relative press coordinates on the tray host;
- * events on an SNI slot are routed to the item, never to a shell menu. */
+ * events on an SNI slot are routed to the item, never to a shell
+ * menu.  Buttons 1/3 arm on the press and run on the release
+ * (sni_release). */
 void sni_button(int px, int py, int xembed_end, unsigned button, Time time);
+void sni_release(int px, int py, unsigned button);
 void sni_motion(int px, int xembed_end);
 void sni_leave(void);
 DBusConnection *sni_bus(void);            /* the host's session bus   */
@@ -964,6 +1000,9 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
 int  sni_gtk_watch_fds(fd_set *set);
 void sni_gtk_dispatch(fd_set *readable);
 void sni_gtk_shutdown(void);
+/* one throwaway helper run at startup so the first real click does not
+ * pay fontconfig/theme cold-start inside the readiness window */
+void sni_gtk_warmup(void);
 
 /* ------------------------------------------------------------------ */
 /* Panel applets (Applets/, laid out in three segments by Panel/panel.c)*/

@@ -1,3 +1,28 @@
+## This round: freedesktop conformance + popover hardening + the stabilization suite
+
+- freedesktop.org audit landed as `Docs/FREEDESKTOP-CONFORMANCE.md`;
+  EWMH gaps fixed (viewport, geometry, per-desktop workarea, HIDDEN,
+  struts, restack, state messages, WM_CHANGE_STATE, SKIP_TASKBAR,
+  Introspectable) and a REAL ICCCM bug found and fixed: pre-existing
+  windows adopted at startup were unmanaged instantly because
+  XReparentWindow's own UnmapNotify (delivered on both event channels
+  the WM listens on) looked like a withdrawal — the dispatch now
+  matches the reparent request's serial. `Tests/fdconf-test.sh`
+  asserts 18 checks, wired into `make test`.
+- SNI popovers: ownership protocol replaces the time-based guard
+  (shell claims _GALAXY_SNI_MENU_S<n> at fork, helper takes it over on
+  map, server releases on exit), helper warm-up at startup, timeout
+  fallback kills the helper (no double menus), helper gets GTK_THEME
+  from the config. Helper binary patch note: the sandbox pasystray
+  needed its hardcoded glade path redirected (no root).
+- transmission-gtk/DRI3 verified live under the session env in
+  llvmpipe (`Tests/dri3-test.sh`): maps, paints, survives; env is
+  innocent; GPU/DRI3-node breakage remains hardware-only.
+- `Tests/stabilize.sh` (`make stabilize`): the 100% end-to-end suite —
+  real applets + mock NM, clicks on every tray item, GTK-rendered
+  popover asserted via helper pid/env ownership, 5 logout/login
+  cycles, tiling/genie/polkit stress, 20 lock/unlock cycles.
+
 ## Session actions actually work now + XSETTINGS/theme follow the config (this round)
 
 - The "Sleep / Log out / Restart / Shut down do nothing" reports had

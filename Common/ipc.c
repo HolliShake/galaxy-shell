@@ -126,6 +126,54 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
     if (!member)
         return reply_ok(m);
 
+    /* org.freedesktop.DBus.Introspectable — the D-Bus specification
+     * expects services to expose their interface XML; tools like
+     * D-Feet, gdbus introspect and language bindings rely on it. */
+    if (strcmp(member, "Introspect") == 0) {
+        const char *interface =
+            dbus_message_get_interface(m);
+        if (interface &&
+                strcmp(interface, "org.freedesktop.DBus.Introspectable")
+                    == 0) {
+            static const char xml[] =
+                "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object"
+                " Introspection 1.0//EN\"\n"
+                " \"http://www.freedesktop.org/standards/dbus/1.0/"
+                "introspect.dtd\">\n"
+                "<node>\n"
+                "  <interface name='org.galaxyshell.Control'>\n"
+                "    <method name='OpenLauncher'/>\n"
+                "    <method name='OpenSettings'/>\n"
+                "    <method name='ReloadConfig'/>\n"
+                "    <method name='SwitchWorkspace'>"
+                "<arg type='i' direction='in'/></method>\n"
+                "    <method name='SetDnd'>"
+                "<arg type='b' direction='in'/></method>\n"
+                "    <method name='Lock'/>\n"
+                "    <method name='Suspend'/>\n"
+                "    <method name='PowerOff'/>\n"
+                "    <method name='Reboot'/>\n"
+                "    <method name='Logout'/>\n"
+                "    <method name='GetState'>"
+                "<arg type='s' direction='out'/></method>\n"
+                "    <signal name='WorkspaceChanged'>"
+                "<arg type='i'/></signal>\n"
+                "    <signal name='LockChanged'>"
+                "<arg type='b'/></signal>\n"
+                "    <signal name='ShellChanged'>"
+                "<arg type='s'/></signal>\n"
+                "  </interface>\n"
+                "</node>\n";
+            DBusMessage *r = dbus_message_new_method_return(m);
+            if (r) {
+                const char *payload = xml;
+                dbus_message_append_args(r, DBUS_TYPE_STRING, &payload,
+                                        DBUS_TYPE_INVALID);
+            }
+            return r;
+        }
+    }
+
     if (strcmp(member, "OpenLauncher") == 0) {
         if (!has_no_arguments(m))
             return reply_invalid_args(m, "OpenLauncher takes no arguments");
