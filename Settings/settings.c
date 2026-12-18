@@ -483,6 +483,36 @@ static void user_conf_path(char *buf, size_t cap)
     }
 }
 
+static bool ensure_directory(const char *path)
+{
+    char dir[1152];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof dir)
+        return false;
+    memcpy(dir, path, len + 1);
+
+    for (char *p = dir + (dir[0] == '/' ? 1 : 0); ; p++) {
+        if (*p != '/' && *p != '\0')
+            continue;
+        char end = *p;
+        *p = '\0';
+        if (*dir && mkdir(dir, 0755) < 0) {
+            if (errno != EEXIST) {
+                *p = end;
+                return false;
+            }
+            struct stat st;
+            if (stat(dir, &st) < 0 || !S_ISDIR(st.st_mode)) {
+                *p = end;
+                return false;
+            }
+        }
+        if (end == '\0')
+            return true;
+        *p = end;
+    }
+}
+
 /*
  * settings_save() — write the managed keys to the user's galaxy.conf.
  *
@@ -501,11 +531,10 @@ bool settings_save(void)
     if (!slash)
         return false;
     *slash = '\0';
-    if (mkdir(path, 0755) < 0 && errno != EEXIST) {
-        *slash = '/';
-        return false;
-    }
+    bool dir_ok = ensure_directory(path);
     *slash = '/';
+    if (!dir_ok)
+        return false;
 
     /* read the existing file (missing is fine: empty list) */
     enum { MAX_LINES = 512 };
@@ -575,12 +604,20 @@ bool settings_save(void)
             char flat[144];
             snprintf(flat, sizeof flat, "%s.%s", running, parsed_key);
             if (strcmp(flat, r->key) == 0) {
+            if (!found) {
                 char fresh[192];
-                snprintf(fresh, sizeof fresh, "%s = %s\n", keypart, val);
+                snprintf(fresh, sizeof fresh, "%s = %s\n",
+                         keypart, val);
                 free(lines[i]);
                 lines[i] = xstrdup(fresh);
                 found = true;
-                break;
+            } else {
+                free(lines[i]);
+                memmove(&lines[i], &lines[i + 1],
+                        (size_t)(n_lines - i - 1) * sizeof lines[0]);
+                n_lines--;
+                i--;
+            }
             }
         }
         if (found)
@@ -638,9 +675,15 @@ bool settings_save(void)
         fputs("# GalaxyShell user configuration — written by Settings\n", out);
     for (int i = 0; i < n_lines; i++)
         fputs(lines[i], out);
-    fclose(out);
+    bool write_ok = !ferror(out);
+    if (fclose(out) != 0)
+        write_ok = false;
     for (int i = 0; i < n_lines; i++)
         free(lines[i]);
+    if (!write_ok) {
+        remove(tmp);
+        return false;
+    }
     if (rename(tmp, path) != 0) {
         remove(tmp);
         return false;

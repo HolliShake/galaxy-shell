@@ -1357,6 +1357,9 @@ fi
 # right ("Powerline") and the file itself must say powerline — with no
 # Save click in between.  Click back so the rest of the run stays in
 # module mode.
+# Simulate a first-run XDG config home: Settings must create the whole
+# parent path itself before autosaving the style.
+rm -rf "$XDG_CONFIG_HOME"
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.set-chips.ppm"
 ST_CHIP=$(python3 - "$ART/.set-chips.ppm" <<'PY' || true
 import sys
@@ -1395,6 +1398,20 @@ if [ -n "${ST_CHIP:-}" ]; then
     if grep -q '^status_style = powerline$' \
             "$XDG_CONFIG_HOME/galaxyshell/galaxy.conf" 2>/dev/null; then
         ST_PERSIST_OK=yes
+    fi
+    # Duplicate section/key entries must not let a later stale value win
+    # at the next startup. Save again and require one canonical setting.
+    printf '\n[panel]\nstatus_style = module\n' \
+        >>"$XDG_CONFIG_HOME/galaxyshell/galaxy.conf"
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        ${SAVE_XY% *} ${SAVE_XY#* }
+    sleep 0.5
+    if [ "$(grep -c '^status_style = powerline$' \
+            "$XDG_CONFIG_HOME/galaxyshell/galaxy.conf" 2>/dev/null || true)" \
+            -ne 1 ] ||
+            grep -q '^status_style = module$' \
+                "$XDG_CONFIG_HOME/galaxyshell/galaxy.conf"; then
+        ST_PERSIST_OK=no
     fi
     # back to Modules for the rest of the run (this auto-saves too)
     DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.set-chips2.ppm"
