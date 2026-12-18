@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+read -r user
+read -r pass
+[ "$pass" = "sesame" ] || exit 1

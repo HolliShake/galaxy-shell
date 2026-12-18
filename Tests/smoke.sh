@@ -207,6 +207,14 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null; then
 
     # A no-deadline notification is suppressed in DND but must still
     # close immediately instead of remaining active forever.
+    # galaxyctl history (Sec 9): the IPC must list the notification
+    # the GTK-notifications check above just fired
+    HISTORY=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxyctl" history)
+    if printf '%s' "$HISTORY" | grep -q "GTK notification"; then
+        echo "ipc history:     OK (galaxyctl listed the fired notification)"
+    else
+        fail "ipc history:     FAILED (history did not include the record)"
+    fi
     gdbus call --session --dest=org.galaxyshell.Control \
         --object-path /org/galaxyshell/Control \
         --method org.galaxyshell.Control.SetDnd true >/dev/null
@@ -632,6 +640,155 @@ DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 1
 sleep 0.8                                 # hide + show settle
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/02-workspace2.ppm"
 
+# --- powerline workspace style ---------------------------------------
+# SIGHUP a config that sets [panel] ws_style = powerline, then verify
+# (a) the bar painted chevron segments: the accent's right edge at
+#     mid-height reaches further right than at the panel's top edge
+#     (the slanted head), and (b) clicking a segment switches the
+#     workspace.  Restores the pill style afterwards.
+cat >>"$HOME/.config/galaxyshell/galaxy.conf" <<'PL_CONF'
+[panel]
+ws_style = powerline
+PL_CONF
+kill -HUP "$GALAXY_PID"
+sleep 1
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.pl-style.ppm"
+PL_STATE=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxyctl" state |
+    sed -n 's/.*workspace \([0-9][0-9]*\) of.*/\1/p')
+PL_CLICK_OK=no
+if DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxyctl" ws 1 >/dev/null 2>&1; then
+    sleep 0.5
+    # workspace 2's segment is second from the left; hit its middle
+    if DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 130 18
+    then
+        sleep 0.6
+        PL_STATE2=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxyctl" state |
+            sed -n 's/.*workspace \([0-9][0-9]*\) of.*/\1/p')
+        [ "$PL_STATE2" = "2" ] && PL_CLICK_OK=yes
+    fi
+fi
+if python3 - "$ART/.pl-style.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+# the active segment's accent (primary container in the default theme);
+# find its rightmost pixel at the panel's top strip and at mid-height
+accent = None
+for cand in ((0x50, 0x49, 0x45), (0x45, 0x40, 0x35)):
+    if sum(1 for px in im.crop((0, 0, 400, 40)).getdata() if px == cand) > 800:
+        accent = cand
+        break
+if accent is None:
+    sys.exit(1)                      # no powerline segment painted
+def rightmost(y):
+    return max((x for x in range(0, 400)
+                if im.getpixel((x, y)) == accent), default=-1)
+top = max(rightmost(y) for y in range(6, 12))
+mid = rightmost(18)
+sys.exit(0 if mid > top + 4 else 1)  # slanted head = chevron
+PY
+then
+    echo "powerline style:  OK (chevron segments painted)"
+else
+    fail "powerline style:  FAILED (no chevron segment on the bar)"
+fi
+if [ "$PL_CLICK_OK" = yes ]; then
+    echo "powerline click:  OK (segment click switches workspace)"
+else
+    fail "powerline click:  FAILED (segment click did not switch)"
+fi
+# back to pills for every test that follows.  A reload overlays
+# values; it never removes keys, so restoring means writing the pill
+# value back, not deleting the line.
+sed -i 's/^ws_style = powerline$/ws_style = pill/' \
+    "$HOME/.config/galaxyshell/galaxy.conf" 2>/dev/null || true
+kill -HUP "$GALAXY_PID"
+sleep 0.6
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxyctl" ws 1 >/dev/null 2>&1 || true
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
+sleep 0.5
+rm -f "$ART/.pl-style.ppm"
+
+# --- powerline STATUS style -------------------------------------------
+# SIGHUP [panel] status_style = powerline: the right-segment status
+# modules (sysmon, fps, clock here) must become full-height accent
+# segments, and the tray's chevron must interlock with its neighbours.
+# Assert (a) the sysmon orange reaches the panel's very top and bottom
+# rows (module chips are 24 px tall with 6 px margins — powerline
+# segments are full-height), (b) the tray icon is present, and (c) at
+# the orange/aqua boundary the colours SHARE one chevron edge (orange's
+# last pixel is aqua's first + 0..1 at every row, top to bottom).
+SNI_POWERLINE=0
+SNI_POWERLINE_PID=""
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    "$HERE/../Tools/sni-test" 8 >"$ART/sni-powerline-test.log" 2>&1 &
+    SNI_POWERLINE_PID=$!
+    SNI_POWERLINE=1
+    sleep 1.2
+fi
+cat >>"$HOME/.config/galaxyshell/galaxy.conf" <<'ST_CONF'
+[panel]
+status_style = powerline
+ST_CONF
+kill -HUP "$GALAXY_PID"
+sleep 1
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.st-style.ppm"
+if python3 - "$ART/.st-style.ppm" "$SNI_POWERLINE" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, IH = im.size
+H = 36                                # the bar: top of the screen
+orange = (0xfe, 0x80, 0x19)
+aqua   = (0x8e, 0xc0, 0x7c)
+green  = (0x28, 0xe6, 0x78)
+def near(p, t, tol=14):
+    return (abs(p[0]-t[0]) < tol and abs(p[1]-t[1]) < tol and
+            abs(p[2]-t[2]) < tol)
+if sys.argv[2] == "1" and not any(
+        near(px[x, y], green, 25) for x in range(W) for y in range(H)):
+    sys.exit(1)                       # tray client did not reach the bar
+# the sysmon segment: rightmost orange run on the bar
+ox = [x for x in range(W-500, W) for y in (2, 18, 33)
+      if near(px[x, y], orange)]
+if not ox:
+    sys.exit(1)                       # no orange segment at all
+x0, x1 = min(ox), max(ox)
+# (a) full height: orange at the bar's top and bottom rows
+for y in (0, 1, H-2, H-3):
+    if not any(near(px[x, y], orange) for x in range(x0, x1)):
+        sys.exit(1)                   # not full-height
+# (b) shared chevron at the orange -> next-segment boundary: the
+# aqua (fps) segment starts right where orange's head tips end
+ok = False
+for y in range(0, H, 4):
+    o = max((x for x in range(x0, x1 + 30) if near(px[x, y], orange)),
+            default=None)
+    a = min((x for x in range(x0, x1 + 30) if near(px[x, y], aqua)),
+            default=None)
+    if o is not None and a is not None and a <= o + 1:
+        ok = True                     # shared edge at this row
+if not ok:
+    sys.exit(1)
+sys.exit(0)
+PY
+then
+    echo "powerline status: OK (full-height segments and tray-chevron edge)"
+else
+    fail "powerline status: FAILED (segments or tray chevron geometry)"
+fi
+if [ -n "$SNI_POWERLINE_PID" ]; then
+    kill "$SNI_POWERLINE_PID" 2>/dev/null
+    wait "$SNI_POWERLINE_PID" 2>/dev/null
+fi
+# back to module style for every test that follows
+sed -i 's/^status_style = powerline$/status_style = module/' \
+    "$HOME/.config/galaxyshell/galaxy.conf" 2>/dev/null || true
+kill -HUP "$GALAXY_PID"
+sleep 0.6
+rm -f "$ART/.st-style.ppm"
+
 # launcher (synthetic Super+Space), then filter by typing
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --launch
 sleep 0.6                                 # the overlay paints
@@ -818,25 +975,117 @@ fi
 wait "$SELBOX_PID" 2>/dev/null
 rm -f "$ART/.selbox.ppm"
 
-# back to workspace 1 and an OSD bubble via the panel clock click
+# back to workspace 1; clear the screen (the earlier fullscreen test
+# client may still cover the bar in captures) with show-desktop, then
+# the calendar popup via the panel clock click
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
-sleep 0.5
-DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 1200 18
-sleep 0.5                                 # the bubble fades in
-DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/06-osd.ppm"
-if python3 - "$ART/06-osd.ppm" <<'PY'
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+d
+sleep 0.8
+# locate the clock's orange time text: the rightmost orange run on
+# the now-unobstructed bar
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.clock-bar.ppm"
+CLOCK_X=$(python3 - "$ART/.clock-bar.ppm" <<'PY' || true
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
-body = im.crop((1036, 656, 1248, 686))
-ink = sum(1 for r, g, b in body.getdata()
-          if r > 125 and g > 110 and b > 90)
-raise SystemExit(0 if ink > 35 else 1)
+px = im.load()
+W, H = im.size
+cols = {}
+for y in range(min(H, 36)):
+    for x in range(W - 1, 1000, -1):
+        r, g, b = px[x, y]
+        if r > 200 and 90 < g < 180 and b < 90:
+            cols[x] = cols.get(x, 0) + 1
+xs = sorted(cols)
+runs = []
+for x in xs:
+    if runs and x - runs[-1][1] <= 2:
+        runs[-1] = (runs[-1][0], x)
+    else:
+        runs.append((x, x))
+wide = [r for r in runs if r[1] - r[0] >= 4]
+print((wide[-1][0] + wide[-1][1]) // 2 if wide else "")
 PY
-then
-    echo "OSD body text:    OK"
+)
+if [ -z "$CLOCK_X" ]; then
+    fail "calendar popup:  FAILED (clock time text not found on the bar)"
 else
-    fail "OSD body text:    FAILED (body line did not paint)"
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel "$CLOCK_X" 18
+    sleep 0.5                                 # the card maps below the bar
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/06-osd.ppm"
+    if python3 - "$ART/06-osd.ppm" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+W, H = im.size
+region = im.crop((W - 340, 40, W, 340))
+ink = sum(1 for r, g, b in region.getdata()
+          if r > 200 and 90 < g < 180 and b < 90)
+raise SystemExit(0 if ink > 15 else 1)
+PY
+    then
+        echo "calendar popup:  OK (card + today highlight painted)"
+    else
+        fail "calendar popup:  FAILED (the month card did not paint)"
+    fi
+    # a press outside the card (the title applet's passive area)
+    # closes it through the popup's pointer grab
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 640 18
+    sleep 0.3
+fi
+
+# --- notification center (Sec 6): the bell chip's popup ---------------
+# the pinned bell chip sits immediately LEFT of the clock chip
+if [ -n "$CLOCK_X" ]; then
+    BELL_X=$((CLOCK_X - 110))
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.nc-before.ppm"
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel "$BELL_X" 18
+    sleep 0.5
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.nc-after.ppm"
+    if python3 - "$ART/.nc-before.ppm" "$ART/.nc-after.ppm" <<'PY'
+import sys
+from PIL import Image, ImageChops
+a = Image.open(sys.argv[1]).convert("L")
+b = Image.open(sys.argv[2]).convert("L")
+diff = ImageChops.difference(a, b).point(lambda v: 255 if v > 25 else 0)
+W, H = a.size
+region = diff.crop((W - 400, 36, W, H))
+ink = sum(1 for v in region.getdata() if v)
+raise SystemExit(0 if ink > 3000 else 1)
+PY
+    then
+        echo "notification ctr: OK (history popup painted below the bar)"
+    else
+        fail "notification ctr: FAILED (the bell popup did not paint)"
+    fi
+    # dismiss the center the same way (press outside the card)
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-panel 640 18
+    sleep 0.3
+fi
+# bring the windows back: exactly ONE toggle, closing the ONE that
+# cleared the screen before the calendar test
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+d
+sleep 0.8
+
+# --- show desktop (Sec 7): Super+D minimizes everything, and back -----
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+d
+sleep 0.8                                  # the genie warps must land
+SHOW_STATE=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state)
+SHOW_MIN=$(printf '%s\n' "$SHOW_STATE" | sed -n 's/^minimized: //p')
+SHOW_CLI=$(printf '%s\n' "$SHOW_STATE" | sed -n 's/^clients: //p')
+if [ -n "$SHOW_MIN" ] && [ -n "$SHOW_CLI" ] && [ "$SHOW_MIN" = "$SHOW_CLI" ] && [ "$SHOW_CLI" -gt 0 ]; then
+    echo "show desktop:    OK (all $SHOW_CLI windows minimized)"
+else
+    fail "show desktop:    FAILED (minimized=$SHOW_MIN clients=$SHOW_CLI)"
+fi
+DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --key super+d
+sleep 0.8
+BACK_STATE=$(DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --state)
+BACK_MIN=$(printf '%s\n' "$BACK_STATE" | sed -n 's/^minimized: //p')
+if [ "$BACK_MIN" = "0" ]; then
+    echo "show desktop off: OK (every window restored)"
+else
+    fail "show desktop off: FAILED (minimized=$BACK_MIN after toggle back)"
 fi
 
 # The pinned rightmost session applet opens its native dropdown; assert
@@ -960,15 +1209,60 @@ fi
 # on "Nebula" must switch the backdrop live.  Switch to the empty
 # workspace first so the backdrop is actually visible (tiled clients
 # cover it on workspace 1), then compare the margin beside the dialog.
-# The chip coordinates are fixed by the dialog geometry on this
-# 1280x800 screen: chips line y 519..545, "Tech" x 304..353, "Nebula"
-# x 360..428 (dialog x 280 + column margin 24; a stacked row renders
-# its chips at the column's left edge).  Click "Tech" again afterwards
-# so the rest of the run keeps the default backdrop.
+# The Backdrop chips are LOCATED, not hardcoded: the selected chip
+# ("Tech") is the accent-filled (primary-container) rounded block in
+# the dialog's left column; "Nebula" is the chip that follows it.
+# Hardcoded y broke when a new settings row changed the dialog's
+# column split.  Click "Tech" again afterwards so the rest of the run
+# keeps the default backdrop.
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 1
 sleep 0.4
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/.wp-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 394 532
+WP_CHIP=$(python3 - "$ART/.wp-before.ppm" <<'WPPY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = im.load()
+W, H = im.size
+def is_accent(p):
+    # selected-chip fill (default theme primary container #504945)
+    # with a small tolerance for the dialog's translucent backdrop
+    return (abs(p[0]-0x50) < 14 and abs(p[1]-0x49) < 14 and
+            abs(p[2]-0x45) < 14)
+# The Backdrop row STACKS: its chips render on their own line,
+# left-anchored at the dialog column's left edge, so the selected
+# "Tech" chip is the accent-filled run whose x0 sits in the LEFT part
+# of a column (x < 450).  Other selected choice chips (titlebar
+# "Top", time format, workspace style) sit after their label gutter
+# (x >= 500), and toggles are tiny — neither matches.
+best = None                     # (y, accent_x0, accent_x1)
+for y in range(40, H - 80):
+    x = 240
+    while x < 450:
+        if is_accent(px[x, y]):
+            x0 = x
+            while x < 450 and is_accent(px[x, y]):
+                x += 1
+            if 40 <= x - x0 <= 90:
+                best = (y, x0, x)
+                break
+        else:
+            x += 1
+    if best:
+        break
+if not best:
+    sys.exit(1)
+y, x0, x1 = best
+ymid = y + 11                  # the band's top row + half a chip
+print(x1 + 42, ymid)           # "Nebula" centre (8 px gap + half)
+WPPY
+)
+if [ -n "${WP_CHIP:-}" ]; then
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        ${WP_CHIP% *} ${WP_CHIP#* }
+else
+    fail "wallpaper choice: FAILED (Backdrop chips not found in the dialog)"
+fi
 sleep 0.9                                 # regenerate + repaint the base
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/xshot" "$ART/11-wallpaper-choice.ppm"
 if python3 - "$ART/.wp-before.ppm" "$ART/11-wallpaper-choice.ppm" <<'PY'
@@ -987,7 +1281,10 @@ else
     fail "wallpaper choice: FAILED (the backdrop did not change)"
 fi
 rm -f "$ART/.wp-before.ppm"
-DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at 328 532
+if [ -n "${WP_CHIP:-}" ]; then
+    DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --click-at \
+        $(( ${WP_CHIP% *} - 65 )) ${WP_CHIP#* }
+fi
 sleep 0.9                                 # back to Tech for the rest of the run
 DISPLAY="$DISPLAY_ID" "$HERE/../Tools/galaxy-test" --ws 0
 sleep 0.4                                 # back to the tiled clients

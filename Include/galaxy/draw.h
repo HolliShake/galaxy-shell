@@ -117,6 +117,9 @@ void gdraw_stroke_round_rect(Window w, GalaxyColor border,
                              int x, int y, int wd, int ht, int r,
                              double line_width);
 void gdraw_diamond(Window w, int cx, int cy, int r, GalaxyColor c);
+/* One vertex of a polygon (gdraw_polygon). */
+typedef struct { int x, y; } GalaxyPoint;
+void gdraw_polygon(Window w, const GalaxyPoint *pts, int n, GalaxyColor c);
 /* Compact status-block styling with a colored accent rail — the
  * right-segment module look. */
 void gdraw_panel_module(Window w, int x, int y, int wd, int ht, PalId accent);

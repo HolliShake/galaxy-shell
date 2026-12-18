@@ -54,11 +54,22 @@
 /* [clock] */
 #define DEFAULT_CONFIG_CLOCK_DATE_FORMAT "%a %d"
 #define DEFAULT_CONFIG_CLOCK_TIME_FORMAT "%H:%M"
+#define DEFAULT_CONFIG_CLOCK_CALENDAR true
 
 /* [applets] toggles */
 #define DEFAULT_CONFIG_APPLETS_SYSMON true
 #define DEFAULT_CONFIG_APPLETS_AUDIO true
 #define DEFAULT_CONFIG_APPLETS_BATTERY true
+
+/* [notifications] — the notification-center applet (Sec 6) */
+#define DEFAULT_CONFIG_NOTIFICATIONS_SHOW_APPLET true
+
+/* [keyboard] — the layout-indicator applet (Sec 6) */
+#define DEFAULT_CONFIG_KEYBOARD_SHOW_APPLET true
+
+/* [wallpaper] custom image mode (Sec 8) */
+#define DEFAULT_CONFIG_WALLPAPER_IMAGE ""
+#define DEFAULT_CONFIG_WALLPAPER_FIT "cover"
 
 /* [session] — idle lock/blank timeouts in minutes (0 = off) */
 #define DEFAULT_CONFIG_SESSION_LOCK_MINUTES 10

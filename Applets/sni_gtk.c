@@ -34,14 +34,12 @@
  * session bus, a display the helper could not open) or crashed before
  * showing anything left NOTHING on screen, because the shell had
  * already decided the menu was "handled".  Now the helper is handed a
- * readiness pipe on fd 3: it writes one byte once its GtkMenu is
- * actually mapped (and leaves the byte out on every early exit).  The
- * shell watches the pipe from its main loop; "no byte within the
- * window" or EOF means the helper will not produce a popover, and the
- * shell draws its own menu instead of leaving the user with a dead
- * click.  Every fallback also says why, on stderr AND as an OSD
- * message — a DM-launched session has no terminal to read .xsession
- * errors from.
+ * readiness pipe on fd 3: it writes "R" once its GtkMenu is actually
+ * mapped. A separate stderr pipe captures the helper's first startup
+ * diagnostic, including errors emitted before main() by the dynamic
+ * loader. EOF without readiness means the shell draws its own menu
+ * instead of leaving the user with a dead click; the diagnostic is
+ * shown on stderr and as an OSD message.
  */
 #include "galaxy/galaxy.h"
 
@@ -103,7 +101,7 @@ static void menu_release(void)
     XSetSelectionOwner(dpy, menu_selection_atom(), None, CurrentTime);
 }
 
-/* How long the shell waits for the helper's readiness byte before it
+/* How long the shell waits for the helper's readiness status before it
  * gives up and draws the menu itself.  Generous: real GTK takes its
  * time to come up the first time (fontconfig cache, theme parse), and
  * a slow-but-working helper is exactly the good case worth waiting
@@ -201,26 +199,65 @@ static bool helper_path(char *out, size_t cap)
 /* ------------------------------------------------------------------ */
 
 /*
- * The one in-flight helper spawn.  The fork writes one byte to the
- * pipe when its menu is mapped (Tools/galaxy-sni-menu.c writes it on
- * the "map" of the menu; fd 3 survives its close_fds() because the
- * spawn dups it there explicitly).  EOF or a timeout with no byte
- * means the popover is not coming: fall back to the drawn menu.
+ * The one in-flight helper spawn. The helper writes "R" to fd 3 when
+ * its menu is mapped; stderr is captured independently for a useful
+ * fallback diagnosis. EOF without readiness means the popover is not
+ * coming: fall back to the drawn menu.
  */
 static struct {
     int      fd;                     /* the read end; -1 = none        */
+    int      error_fd;               /* helper stderr; -1 = closed     */
     pid_t    pid;                    /* for a kill(), were it needed   */
     int      slot;                   /* the item to redraw for         */
     int      x, w;                   /* drawn-menu anchor (slot box)   */
     unsigned long deadline_ms;       /* give up drawing after this     */
     bool     warned;                /* this spawn already fell back   */
-} s_watch = { .fd = -1 };
+    bool     has_diagnostic;
+    bool     diagnostic_complete;
+    size_t   diagnostic_len;
+    char     diagnostic[256];
+} s_watch = { .fd = -1, .error_fd = -1 };
 
 static void watch_clear_fd(void)
 {
     if (s_watch.fd >= 0) {
         close(s_watch.fd);
         s_watch.fd = -1;
+    }
+    if (s_watch.error_fd >= 0) {
+        close(s_watch.error_fd);
+        s_watch.error_fd = -1;
+    }
+}
+
+static void watch_read_stderr(void)
+{
+    if (s_watch.error_fd < 0)
+        return;
+    char bytes[256];
+    for (;;) {
+        ssize_t got = read(s_watch.error_fd, bytes, sizeof bytes);
+        if (got > 0) {
+            for (ssize_t i = 0; i < got && !s_watch.diagnostic_complete; i++) {
+                if (bytes[i] == '\n') {
+                    s_watch.diagnostic_complete = true;
+                    break;
+                }
+                if (s_watch.diagnostic_len + 1 < sizeof s_watch.diagnostic) {
+                    s_watch.diagnostic[s_watch.diagnostic_len++] = bytes[i];
+                    s_watch.diagnostic[s_watch.diagnostic_len] = '\0';
+                    s_watch.has_diagnostic = true;
+                }
+            }
+            continue;
+        }
+        if (got == 0) {
+            close(s_watch.error_fd);
+            s_watch.error_fd = -1;
+        } else if (errno == EINTR) {
+            continue;
+        }
+        return;
     }
 }
 
@@ -237,6 +274,11 @@ static void watch_fail(const char *why)
     if (s_watch.warned)
         return;                            /* already fell back once */
     s_watch.warned = true;
+    char detail[384];
+    if (s_watch.has_diagnostic && s_watch.diagnostic[0])
+        snprintf(detail, sizeof detail, "%s: %s", why, s_watch.diagnostic);
+    else
+        snprintf(detail, sizeof detail, "%s", why);
     /* the helper is not producing a popover: it must not produce a
      * LATE one either — a timed-out spawn that still mapped its menu
      * after the drawn fallback opened used to leave TWO menus on
@@ -246,8 +288,8 @@ static void watch_fail(const char *why)
         kill(s_watch.pid, SIGTERM);
     menu_release();
     fprintf(stderr, GALAXY_NAME ": native-GTK tray menu unavailable (%s)"
-            " — drawing the shell's own menu instead\n", why);
-    osd_message(GALAXY_NAME, why);
+            " — drawing the shell's own menu instead\n", detail);
+    osd_message(GALAXY_NAME, detail);
     int slot = s_watch.slot;
     if (slot >= 0)
         sni_menu_open(slot, s_watch.x, 22 /* SNI icon width, as sni.c passes */);
@@ -261,33 +303,50 @@ static void watch_fail(const char *why)
  */
 int sni_gtk_watch_fds(fd_set *set)
 {
-    if (s_watch.fd < 0)
+    if (s_watch.fd < 0 && s_watch.error_fd < 0)
         return -1;
-    FD_SET(s_watch.fd, set);
-    return s_watch.fd;
+    int maxfd = -1;
+    if (s_watch.fd >= 0) {
+        FD_SET(s_watch.fd, set);
+        maxfd = s_watch.fd;
+    }
+    if (s_watch.error_fd >= 0) {
+        FD_SET(s_watch.error_fd, set);
+        if (s_watch.error_fd > maxfd)
+            maxfd = s_watch.error_fd;
+    }
+    return maxfd;
 }
 
 void sni_gtk_dispatch(fd_set *readable)
 {
-    if (s_watch.fd < 0)
-        return;
-    if (FD_ISSET(s_watch.fd, readable)) {
-        char byte;
-        ssize_t got = read(s_watch.fd, &byte, 1);
-        watch_clear_fd();
-        if (got == 1) {
-            /* the GtkMenu is mapped.  The helper claims the menu
-             * selection BEFORE writing this byte; a helper that did
-             * not (an older build) leaves our proxy claim in place,
-             * which would swallow every later click — release it so
-             * the slot reflects reality. */
+    if (s_watch.error_fd >= 0 &&
+            FD_ISSET(s_watch.error_fd, readable))
+        watch_read_stderr();
+    if (s_watch.fd >= 0 && FD_ISSET(s_watch.fd, readable)) {
+        char status;
+        ssize_t got = read(s_watch.fd, &status, 1);
+        if (got == 1 && status == 'R') {
+            close(s_watch.fd);
+            s_watch.fd = -1;
+            watch_read_stderr();
+            /* the GtkMenu is mapped.  The helper claims the selection
+             * before writing this byte; an older helper leaves our
+             * proxy claim in place. */
             if (XGetSelectionOwner(dpy, menu_selection_atom()) ==
                     tray_window())
                 menu_release();
             return;
         }
-        watch_fail("helper exited before showing the menu");
-    } else if ((long)(now_ms() - s_watch.deadline_ms) >= 0) {
+        if (got == 0) {
+            watch_read_stderr();
+            watch_clear_fd();
+            watch_fail("helper exited before showing the menu");
+        }
+    }
+    if (s_watch.fd >= 0 &&
+            (long)(now_ms() - s_watch.deadline_ms) >= 0) {
+        watch_read_stderr();
         watch_clear_fd();
         watch_fail("helper did not show a menu in time");
         /* the helper may still be mid-startup; it is detached and
@@ -396,11 +455,18 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
         root_y = panel_height() - 6;        /* bar area: just inside it */
     }
 
-    /* the readiness pipe: byte = the menu is mapped, EOF = it is not
-     * coming.  Without it a failed spawn used to swallow the click. */
+    /* readiness says when the menu maps; a second pipe preserves
+     * loader/GTK/D-Bus errors that used to disappear into /dev/null. */
     int ready[2];
     if (pipe(ready) != 0)
         return false;                       /* no readiness: do not risk it */
+    int errors[2];
+    if (pipe(errors) != 0) {
+        perror(GALAXY_NAME ": could not capture GTK menu helper errors");
+        close(ready[0]);
+        close(ready[1]);
+        return false;
+    }
 
     char xs[16], ys[16], bs[16], ts[32];
     snprintf(xs, sizeof xs, "%d", root_x);
@@ -414,29 +480,38 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
         perror(GALAXY_NAME ": could not fork the GTK menu helper");
         close(ready[0]);
         close(ready[1]);
+        close(errors[0]);
+        close(errors[1]);
         return false;                       /* fall back to the drawn menu */
     }
     if (pid == 0) {
         close(ready[0]);
+        close(errors[0]);
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
             dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
             if (devnull > STDERR_FILENO)
                 close(devnull);
         }
+        if (errors[1] != STDERR_FILENO) {
+            dup2(errors[1], STDERR_FILENO);
+            close(errors[1]);
+        }
         /* the readiness pipe rides on fd 3 (dup2 past the clean table
          * the helper builds — close_fds(keep) preserves exactly it).
-         * Tools/galaxy-sni-menu.c writes one byte there once its menu
-         * is mapped; the shell reads it as "the popover exists". */
+         * Tools/galaxy-sni-menu.c writes status there; the shell reads
+         * "R" as "the popover exists". */
         if (ready[1] != 3) {
             dup2(ready[1], 3);
             close(ready[1]);
         }
         if (setenv("GDK_BACKEND", "x11", 1) != 0 ||
-                unsetenv("WAYLAND_DISPLAY") != 0)
+                unsetenv("WAYLAND_DISPLAY") != 0) {
+            dprintf(STDERR_FILENO, "%s: could not configure the GTK display: %s\n",
+                    GALAXY_NAME, strerror(errno));
             _exit(127);
+        }
         /* the CONFIGURED theme reaches the helper explicitly: XSETTINGS
          * (Net/ThemeName, published from [gtk] theme) is the primary
          * channel, GTK_THEME the fallback — with overwrite, so a stale
@@ -455,6 +530,7 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
                                              * time the user clicks */
     }
     close(ready[1]);
+    close(errors[1]);
 
     /* claim the popover slot NOW, synchronously with the spawn: a
      * second click inside the same millisecond already sees it owned
@@ -465,12 +541,18 @@ bool sni_gtk_menu_spawn(int slot, int px, int py, int fallback_x,
      * draw the menu for the same item and say why */
     watch_clear_fd();                       /* one spawn at a time */
     s_watch.fd = ready[0];
+    s_watch.error_fd = errors[0];
     fcntl(s_watch.fd, F_SETFL, O_NONBLOCK);
+    fcntl(s_watch.error_fd, F_SETFL, O_NONBLOCK);
     s_watch.pid = pid;
     s_watch.slot = slot;
     s_watch.x = fallback_x;
     s_watch.deadline_ms = now_ms() + HELPER_READY_TIMEOUT_MS;
     s_watch.warned = false;
+    s_watch.has_diagnostic = false;
+    s_watch.diagnostic_complete = false;
+    s_watch.diagnostic_len = 0;
+    s_watch.diagnostic[0] = '\0';
     return true;
 }
 

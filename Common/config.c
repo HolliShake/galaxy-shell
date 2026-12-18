@@ -18,8 +18,9 @@
 #include <sys/stat.h>
 
 /* The flat config store: up to this many "section.key" = "value" pairs.
- * 64 keys is far beyond everything galaxyshell.conf defines. */
-#define CFG_MAX 64
+ * 128 keys covers galaxy.conf.example, every [rules] entry and every
+ * runtime Settings write with room to spare. */
+#define CFG_MAX 128
 
 static struct {
     char key[48];          /* "section.key" (flattened)                 */

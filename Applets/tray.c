@@ -3,7 +3,7 @@
  *
  * Owns the screen's _NET_SYSTEM_TRAY selection and embeds legacy
  * XEmbed icons (GTK status icons, Qt, nm-applet when it falls back to
- * GtkStatusIcon) into a compact, styled panel-side module.  The
+ * GtkStatusIcon) into a compact, styled panel-side container.  The
  * StatusNotifierItem host (Applets/sni.c) merges its icons into the
  * same module.
  *
@@ -129,6 +129,16 @@ static int s_cv_w, s_cv_h;
 static void tray_relayout(void);
 static int tray_module_width(void);
 static TrayIcon *tray_find_icon(Window w);
+
+static int tray_pad_left(void)
+{
+    return applet_status_powerline() ? applet_status_pad() : TRAY_PAD_LEFT;
+}
+
+static int tray_pad_right(void)
+{
+    return applet_status_powerline() ? applet_status_pad() : TRAY_PAD_RIGHT;
+}
 
 /* ------------------------------------------------------------------ */
 /* Applet discovery and supervision                                     */
@@ -593,7 +603,7 @@ static bool tray_icon_mapped(Window w)
 /* How many icons fit in the capped zone. */
 static int tray_max_fit(void)
 {
-    int max_fit = (TRAY_MAX_W - TRAY_PAD_LEFT - TRAY_PAD_RIGHT +
+    int max_fit = (TRAY_MAX_W - tray_pad_left() - tray_pad_right() +
                    TRAY_ICON_GAP) / (TRAY_ICON_SIZE + TRAY_ICON_GAP);
     return max_fit < 1 ? 1 : max_fit;
 }
@@ -605,8 +615,8 @@ static int tray_visible_count(void)
     for (int i = 0; i < s_icon_count && visible < tray_max_fit(); i++)
         if (s_icons[i].visible)
             visible++;
-    return visible ? TRAY_PAD_LEFT + visible * TRAY_ICON_SIZE +
-           TRAY_PAD_RIGHT + (visible - 1) * TRAY_ICON_GAP : 0;
+    return visible ? tray_pad_left() + visible * TRAY_ICON_SIZE +
+           tray_pad_right() + (visible - 1) * TRAY_ICON_GAP : 0;
 }
 
 int applet_tray_width(void)
@@ -627,8 +637,8 @@ static int tray_module_width(void)
     int width = tray_visible_count();
     int sni_icons = sni_count();
     if (sni_icons)
-        width += (width ? TRAY_ICON_GAP : TRAY_PAD_LEFT) +
-                 sni_icons * TRAY_ICON_SIZE + TRAY_PAD_RIGHT;
+        width += (width ? TRAY_ICON_GAP : tray_pad_left()) +
+                 sni_icons * TRAY_ICON_SIZE + tray_pad_right();
     return width;
 }
 
@@ -667,8 +677,8 @@ static void tray_layout(void)
     if (xembed)
         width += xembed;
     if (sni_icons) {
-        width += xembed ? TRAY_ICON_GAP : TRAY_PAD_LEFT;
-        width += sni_icons * TRAY_ICON_SIZE + TRAY_PAD_RIGHT;
+        width += xembed ? TRAY_ICON_GAP : tray_pad_left();
+        width += sni_icons * TRAY_ICON_SIZE + tray_pad_right();
     }
     if (!width) {
         XMoveResizeWindow(dpy, s_traywin, sw + 1, 0, 1,
@@ -699,14 +709,27 @@ static void tray_layout(void)
                g_composite && g_have_argb
                    ? gcolor(0, 0, 0, 0) : theme_color(PAL_PANEL),
                0, 0, width, H);
-    gdraw_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
+    if (applet_status_powerline()) {
+        int depth = applet_status_chevron_depth();
+        GalaxyPoint points[6] = {
+            { 0, 0 },
+            { width - depth, 0 },
+            { width, H / 2 },
+            { width - depth, H },
+            { 0, H },
+            { depth, H / 2 },
+        };
+        gdraw_polygon(s_traywin, points, 6, theme_color(PAL_AQUA));
+    } else {
+        gdraw_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
+    }
 
     int slot = 0;
     int max_fit = tray_max_fit();
     for (int i = 0; i < s_icon_count; i++) {
         TrayIcon *icon = &s_icons[i];
         if (icon->visible && slot < max_fit) {
-            int ix = TRAY_PAD_LEFT + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
+            int ix = tray_pad_left() + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
             int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
             XMoveResizeWindow(dpy, icon->win, ix, iy,
                               TRAY_ICON_SIZE, TRAY_ICON_SIZE);
@@ -724,8 +747,8 @@ static void tray_layout(void)
     /* where the SNI zone starts (window-local): right after the
      * XEmbed icons' zone, minus its trailing padding */
     s_xembed_end = xembed
-        ? xembed - TRAY_PAD_RIGHT + TRAY_ICON_GAP
-        : TRAY_PAD_LEFT;
+        ? xembed - tray_pad_right() + TRAY_ICON_GAP
+        : tray_pad_left();
 
     gdraw_flush(s_traywin);
     if (sni_icons)
@@ -1309,10 +1332,10 @@ void tray_shutdown(void)
 
 /*
  * applet_tray_draw() — position the host window at the layout-assigned
- * cursor; icons paint themselves as child windows, so the applet does
- * not draw decorative placeholders.  The next layout pass re-reads
- * applet_tray_width(), so the neighbors (clock) shift when an icon
- * docks or undocks.
+ * cursor; icons paint themselves as child windows.  In powerline mode
+ * tray_layout() paints a self-contained chevron container behind them.
+ * The next layout pass re-reads applet_tray_width(), so the neighbors
+ * shift when an icon docks or undocks.
  */
 int applet_tray_draw(Window w, int x)
 {

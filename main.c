@@ -65,6 +65,14 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
             session_menu_button(&g->u.pointer);
             return true;
         }
+        if (calendar_is_window(g->window)) {    /* the clock's calendar */
+            calendar_button(&g->u.pointer);
+            return true;
+        }
+        if (notify_popup_is_window(g->window)) { /* the notification center */
+            notify_popup_button(&g->u.pointer);
+            return true;
+        }
         if (polkit_is_window(g->window)) {       /* the polkit dialog */
             polkit_button(&g->u.pointer);
             return true;
@@ -186,6 +194,14 @@ static bool shell_dispatch(GalaxyEvent *g, XEvent *x)
         }
         if (session_menu_is_window(g->window)) {
             session_menu_expose(g->window);
+            return true;
+        }
+        if (calendar_is_window(g->window)) {
+            calendar_expose(g->window);
+            return true;
+        }
+        if (notify_popup_is_window(g->window)) {
+            notify_popup_expose(g->window);
             return true;
         }
         if (sni_menu_is_window(g->window)) {
@@ -385,6 +401,8 @@ static void shutdown_shell(void)
     dbus_shutdown();
     displays_shutdown();
     session_menu_shutdown();
+    calendar_shutdown();                     /* the clock's popup      */
+    notify_applet_shutdown();                /* the notification center */
     popover_shutdown();                      /* release grab + strip */
     tray_shutdown();
     taskbar_shutdown();

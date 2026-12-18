@@ -28,6 +28,8 @@ void icon_strokes_draw(Window w, int x, int y, int size, GalaxyColor color,
 void icon_grid_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_launcher_draw(Window w, int x, int y, int size, int radius);
 void icon_speaker_draw(Window w, int x, int y, bool muted);
+void icon_speaker_draw_ink(Window w, int x, int y, bool muted,
+                           GalaxyColor color);
 void icon_battery_draw(Window w, int x, int y, int width, int height,
                        int capacity, GalaxyColor outline, GalaxyColor fill);
 void icon_fallback_draw(Window w, int x, int y, int size, unsigned index,

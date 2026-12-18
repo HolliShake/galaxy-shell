@@ -26,6 +26,10 @@ if [[ "$GDK_BACKEND" != x11 || -n "${WAYLAND_DISPLAY:-}" ]]; then
     exit 91
 fi
 printf '%s\n' "$*" >"$GALAXY_TEST_GTK_MENU_ARGS"
+if [[ -e "$GALAXY_TEST_GTK_MENU_FAIL_FILE" ]]; then
+    printf 'GetLayout failed: controlled test failure\n' >&2
+    exit 1
+fi
 printf 'R' >&3
 exit 0
 FAKE_GTK_MENU
@@ -37,6 +41,7 @@ DBUS_SYSTEM_BUS_ADDRESS="unix:path=$MOCKSOCK" \
 GALAXY_LOCK_HELPER="$ART/lock-check" \
 GALAXY_SNI_GTK_HELPER="$ART/fake-gtk-menu" \
 GALAXY_TEST_GTK_MENU_ARGS="$ART/.gtk-menu-args" \
+GALAXY_TEST_GTK_MENU_FAIL_FILE="$ART/.gtk-menu-fail" \
 GDK_BACKEND=wayland \
 WAYLAND_DISPLAY=wayland-test \
 XDG_SESSION_ID="c1" \
@@ -181,6 +186,19 @@ if [ -n "${MENU_X:-}" ]; then
     else
         ok "gtk popover route" "native menu not drawn while the helper owns it"
     fi
+
+    touch "$ART/.gtk-menu-fail"
+    DISPLAY="$DISPLAY" "$TEST" --click-at "$MENU_X" 18
+    sleep 0.5
+    if grep -Fq "helper exited before showing the menu: GetLayout failed: controlled test failure" \
+            "$ART/galaxy-session.log"; then
+        ok "gtk helper diagnostic" "startup failure reason reached stderr and fallback OSD"
+    else
+        bad "gtk helper diagnostic" "the startup failure reason was not surfaced"
+    fi
+    rm -f "$ART/.gtk-menu-fail"
+    DISPLAY="$DISPLAY" "$TEST" --click-at 40 200 >/dev/null 2>&1
+    sleep 0.2
 else
     bad "gtk popover" "no blue tray icon found for the menu-bearing item"
 fi

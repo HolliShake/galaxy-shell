@@ -39,22 +39,29 @@
  * a safety net so no helper can outlive its menu.
  *
  * Readiness (fd 3): the spawning shell dup2s a pipe onto fd 3 before
- * exec and waits briefly for ONE byte.  The byte is written after the
- * menu's first map — no byte (crash, no bus, no display, empty layout)
- * tells the shell to draw its own menu instead of leaving a dead click.
+ * exec and waits briefly for "R", written once the menu maps. The shell
+ * separately captures stderr so startup failures remain visible even
+ * when they occur before this program enters main().
  */
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
 #include <X11/Xlib.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MENU_IFACE "com.canonical.dbusmenu"
 
 /* the one connection + target, threaded through the build callbacks */
 static GDBusConnection *g_bus;
 static const char *g_name, *g_path;
+
+static void startup_error(const char *program, const char *reason)
+{
+    fprintf(stderr, "%s: %s\n", program, reason);
+}
 
 /* ------------------------------------------------------------------ */
 /* DBusMenu calls                                                      */
@@ -356,7 +363,7 @@ static void claim_menu_selection(GtkWidget *menu)
 }
 
 /*
- * announce_ready() — one byte on fd 3 once the menu is MAPPED: the
+ * announce_ready() — "R" on fd 3 once the menu is MAPPED: the
  * spawning shell (Applets/sni_gtk.c) waits for exactly this byte, and
  * falls back to drawing its own menu when it never comes (crash, no
  * bus, no display, empty layout).  fd 3 is the readiness pipe the
@@ -370,6 +377,12 @@ static gboolean announce_ready(gpointer user)
     GtkWidget *menu = user ? GTK_WIDGET(user) : NULL;
     if (menu)
         claim_menu_selection(menu);
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+        dup2(devnull, STDERR_FILENO);
+        if (devnull != STDERR_FILENO)
+            close(devnull);
+    }
     ssize_t ignored = write(3, "R", 1);
     (void)ignored;                          /* the shell may be gone: fine */
     return FALSE;                           /* one-shot */
@@ -431,23 +444,26 @@ int main(int argc, char **argv)
     }
 
     if (argc != 7 || !*argv[1] || !*argv[2]) {
-        fprintf(stderr, "usage: %s <bus name> <object path> <x> <y> "
-                        "<button> <time>\n"
-                        "       %s --warmup\n",
-                argv[0], argv[0]);
+        startup_error(argv[0], "invalid helper arguments");
         return 2;
     }
     PopupPos pos = { atoi(argv[3]), atoi(argv[4]) };
     guint button = (guint)strtoul(argv[5], NULL, 10);
     guint32 time = (guint32)strtoul(argv[6], NULL, 10);
 
-    gtk_init(&argc, &argv);
+    if (!gtk_init_check(&argc, &argv)) {
+        startup_error(argv[0], "could not connect to the X display");
+        return 1;
+    }
 
     GError *error = NULL;
     g_bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     if (!g_bus) {
-        fprintf(stderr, "%s: no session bus: %s\n", argv[0],
-                error ? error->message : "?");
+        char reason[220];
+        snprintf(reason, sizeof reason, "no session bus: %s",
+                 error ? error->message : "?");
+        startup_error(argv[0], reason);
+        g_clear_error(&error);
         return 1;
     }
     g_name = argv[1];
@@ -463,8 +479,10 @@ int main(int argc, char **argv)
         NULL, G_DBUS_CALL_FLAGS_NONE, 5000, NULL,
         &error);
     if (!reply) {
-        fprintf(stderr, "%s: GetLayout failed: %s\n", argv[0],
-                error ? error->message : "?");
+        char reason[220];
+        snprintf(reason, sizeof reason, "GetLayout failed: %s",
+                 error ? error->message : "?");
+        startup_error(argv[0], reason);
         g_error_free(error);
         return 1;
     }
@@ -483,8 +501,10 @@ int main(int argc, char **argv)
         g_variant_unref(outer);
     }
     if (!g_variant_is_of_type(node, G_VARIANT_TYPE("(ia{sv}av)"))) {
-        fprintf(stderr, "%s: unexpected GetLayout payload type: %s\n",
-                argv[0], g_variant_get_type_string(node));
+        char reason[220];
+        snprintf(reason, sizeof reason, "unexpected GetLayout payload: %s",
+                 g_variant_get_type_string(node));
+        startup_error(argv[0], reason);
         g_variant_unref(node);
         g_variant_unref(reply);
         return 1;
@@ -521,11 +541,13 @@ int main(int argc, char **argv)
     g_variant_unref(props);
     g_variant_unref(node);
     g_variant_unref(reply);
-    if (!gtk_container_get_children(GTK_CONTAINER(menu)) ) {
-        fprintf(stderr, "%s: the item published an empty menu\n", argv[0]);
+    GList *items = gtk_container_get_children(GTK_CONTAINER(menu));
+    if (!items) {
+        startup_error(argv[0], "the item published an empty menu");
         gtk_widget_destroy(menu);
         return 1;
     }
+    g_list_free(items);
 
     gtk_menu_set_screen(GTK_MENU(menu),
                         gdk_screen_get_default());

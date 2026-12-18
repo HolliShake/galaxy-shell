@@ -105,7 +105,10 @@ static int measure(char *pct, size_t n)
         return 0;                             /* no battery at all */
 
     snprintf(pct, n, "%d%%", bat.capacity);
-    return 52 + gfont_text_width(gfont_get(FONT_CLOCK), pct);
+    int text_width = gfont_text_width(gfont_get(FONT_CLOCK), pct);
+    if (applet_status_powerline())
+        return 2 * applet_status_pad() + 26 + 4 + text_width;
+    return applet_status_pad() + 34 + 8 + text_width + 4;
 }
 
 int applet_battery_width(void)
@@ -132,17 +135,30 @@ int applet_battery_draw(Window w, int x)
 
     int H = panel_height();
     int gh = 13;
-    int x0 = x + 10;
+    int pad = applet_status_pad();
+    int x0 = x + pad + 4;
     int gy = (H - gh) / 2;
     PalId color = bat.charging ? PAL_TERTIARY
                  : bat.capacity < 20 ? PAL_DANGER
                  : PAL_AQUA;
+    GFont *font = gfont_get(FONT_CLOCK);
+    int text_width = gfont_text_width(font, pct);
 
-    gdraw_panel_module(w, x, (H - 24) / 2, width, 24, color);
-    icon_battery_draw(w, x0, gy, 26, gh, bat.capacity,
-                      theme_color(PAL_FRAME), theme_color(color));
-    gdraw_text(w, gfont_get(FONT_CLOCK), x + 42, H / 2 + 4, pct,
-               theme_color(PAL_TEXT));
+    if (applet_status_powerline()) {
+        applet_status_chevron(w, x, width, color, true, true);
+        int content_x = x + (width - 26 - 4 - text_width) / 2;
+        icon_battery_draw(w, content_x, gy, 26, gh, bat.capacity,
+                          applet_status_dark(), applet_status_dark());
+        gdraw_text(w, font, content_x + 26 + 4,
+                   applet_status_baseline(font, 0, H), pct,
+                   applet_status_dark());
+    } else {
+        x0 = x + 10;
+        gdraw_panel_module(w, x, (H - 24) / 2, width, 24, color);
+        icon_battery_draw(w, x0, gy, 26, gh, bat.capacity,
+                          theme_color(PAL_FRAME), theme_color(color));
+        gdraw_text(w, font, x + 42, H / 2 + 4, pct, theme_color(PAL_TEXT));
+    }
 
     panel_region_add(x, width, 0);
     return x + width;

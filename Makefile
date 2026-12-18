@@ -66,6 +66,7 @@ GALAXY_SRC  := main.c \
 	     Compositor/tech_wallpaper.c \
 	     Compositor/wallpaper.c \
 	     Window/wm.c \
+	     Window/rules.c \
 	     Window/frames.c \
 	     Window/tiling.c \
 	     Window/ewmh.c \
@@ -82,6 +83,10 @@ GALAXY_SRC  := main.c \
 	     Applets/sni_menu.c \
 	     Applets/sni_gtk.c \
 	     Applets/clock.c \
+	     Applets/calendar.c \
+	     Applets/notify.c \
+	     Applets/kbd.c \
+	     Applets/status.c \
 	     Applets/sysmon.c \
 	     Applets/fps.c \
 	     Applets/audio.c \
@@ -428,6 +433,30 @@ check-gtktheme: Tests/gtktheme-test.c Common/gtktheme.c \
 	Tests/gtktheme-test
 	rm -f Tests/gtktheme-test
 
+# --- Config parser check --------------------------------------------------
+# Unit checks of Common/config.c — the INI grammar (sections, comments,
+# whitespace, malformed lines), the XDG override order, the typed
+# getters with clamping, config_set_value and the 128-key store
+# capacity.  Needs no display.  Use: make check-config
+check-config: Tests/config-test.c Common/config.c \
+	      Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/config-test \
+	    Tests/config-test.c Common/config.c $(LIBS)
+	Tests/config-test
+	rm -f Tests/config-test
+
+# --- Launcher matcher check -----------------------------------------------
+# Unit checks of the launcher's pure matching maths
+# (Include/galaxy/launcher_match.h — the same inline code
+# Launcher/launcher.c compiles): case-insensitive substring matching,
+# the frecency decay formula and the row ordering.  Needs no display.
+# Use: make check-launcher
+check-launcher: Tests/launcher-test.c Include/galaxy/launcher_match.h
+	$(CC) $(CSTD) $(WARN) -IInclude -o Tests/launcher-test \
+	    Tests/launcher-test.c -lm
+	Tests/launcher-test
+	rm -f Tests/launcher-test
+
 Tools/mock-networkmanager: Tests/mock-networkmanager.c \
                     Include/galaxy/galaxy.h | check-deps
 	$(CC) $(CFLAGS) -o $@ Tests/mock-networkmanager.c $(LIBS)
@@ -533,5 +562,5 @@ check-runtime:
 	done
 	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
 
-.PHONY: all clean tools test stress stabilize asan install check-cairo check-anim \
+.PHONY: all clean tools test stress stabilize asan install check-cairo check-anim check-config check-launcher \
 	check-deps check-gtktheme check-runtime check-fdconf check-dri3 fetch-assets

@@ -19,6 +19,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
 #include "galaxy/draw.h"
+#include "galaxy/launcher_match.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -558,13 +559,10 @@ static void search_command(const char *q, char *out, size_t cap)
  */
 static bool app_matches(App *a, const char *q)
 {
-    if (strcasestr(a->name, q))
-        return true;
-    if (a->generic[0] && strcasestr(a->generic, q))
-        return true;
-    if (strcasestr(a->exec, q))
-        return true;
-    return false;
+    /* the matcher lives in Include/galaxy/launcher_match.h so
+     * Tests/launcher-test.c unit-checks the exact same code */
+    LauncherAppInfo info = { a->name, a->generic, a->exec, a->id };
+    return launcher_app_matches(&info, q);
 }
 
 /*

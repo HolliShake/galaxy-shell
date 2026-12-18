@@ -42,7 +42,8 @@ GLX driver with texture-from-pixmap, swap-control and XDamage support; see
    Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
    Panel/        the top bar: window creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
-                 audio, battery, tray, clock, session (+ registry)
+                 audio, battery, tray, clock, calendar, notify, kbd,
+                 session (+ registry)
    Taskbar/      floating Material dock: app icons, hover scaling, indicators
    Icons/internal/ Cairo icon renderers + fetched Gruvbox cursor and app icons
    Themes/       Gruvbox Theme Lite fetched by `make`, installed by `make install`
@@ -156,7 +157,7 @@ factory values.
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |
-| `[wallpaper] mode` / `color` | `tech` / `#28323f` | static `tech`, `nebula`, `gradient` or `solid` backdrop + its flat color |
+| `[wallpaper] mode` / `color` | `tech` / `#28323f` | static `tech`, `nebula`, `gradient`, `solid` or `image` backdrop + its flat color |
 | `[wallpaper] aurora` / `stars` | `true` / `170` | static aurora curtains and star count 0..400 |
 | `[animation] enabled` / `genie_ms` / `genie_bands` / `fade_ms` | `true` / `280` / `48` / `200` | master switch, genie duration 120..600 ms, bands 16..256, window open and close duration 60..600 ms |
 | `[compositor] fps_cap` / `shadows` | `0` / `true` | repaint cap (0 = display rate), soft shadows (the panel casts a minimal, square Material shadow) |
@@ -164,6 +165,13 @@ factory values.
 | `[keys]` | *(built-ins)* | rebind or disable supported shortcuts in `galaxy.conf` |
 | `[notifications] dnd` | `false` | suppress notification popups while continuing to record history |
 | `[clock] date_format` / `time_format` | `%a %d` / `%H:%M` | strftime formats (use `%l:%M %p` for 12-hour) |
+| `[panel] ws_style` | `pill` | workspace indicator: `pill` chips or `powerline` chevron segments |
+| `[panel] status_style` | `module` | right-segment status modules: `module` chips or `powerline` chevron segments |
+| `[clock] calendar` | `true` | clock click opens the month calendar (false: the full-date popup) |
+| `[wallpaper] image` / `fit` | — / `cover` | `mode = image` user picture + `cover`/`contain`/`fill`/`tile` |
+| `[notifications] show_applet` / `dnd` | `true` / `false` | notification-center chip visibility / do-not-disturb |
+| `[keyboard] show_applet` | `true` | keyboard-layout indicator (hidden on single-layout keymaps) |
+| `[rules] <class>` | — | per-window rule at manage time: `workspace N`, `floating`, `sticky`, `size WxH` |
 | `[session] lock_minutes` / `blank_minutes` | `10` / `15` | idle lock / blank timeouts in minutes (0 = off); the lock itself needs PAM (`unix_chkpwd`) |
 | `[applets] sysmon` / `audio` / `battery` | `true` | panel applet visibility |
 | `[audio] step` | `5` | volume step for the applet's wheel, 1..20 % |
@@ -301,8 +309,12 @@ skips, damage events and per-section timings.
 - **Window management and stacking**: raise-on-focus, title-bar drags, edge
   and Super+drag resize, edge and keyboard snapping to halves or quarters,
   double-click maximize, master/stack tiling, configurable named workspaces,
-  focus cycling, Alt-Tab, fullscreen, per-window opacity and rebindable
-  shortcuts. Implements ICCCM
+  focus cycling, Alt-Tab, fullscreen (per-monitor through
+  `_NET_WM_FULLSCREEN_MONITORS`), per-window opacity and rebindable
+  shortcuts. Sticky windows (`Super+P`, `_NET_WM_STATE_STICKY`) live on
+  every workspace; show-desktop (`Super+D`, `_NET_SHOWING_DESKTOP`)
+  minimizes everything and restores exactly what it hid. Per-window rules
+  in `[rules]` assign workspace / floating / sticky / size by WM_CLASS. Implements ICCCM
   (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH client lists,
   desktop state and `_NET_SUPPORTING_WM_CHECK`. Non-dock app windows are
   decorated regardless of client decoration hints.  A fullscreen window —
@@ -377,7 +389,8 @@ skips, damage events and per-section timings.
   fallback. Window matching uses `StartupWMClass` and WM_CLASS, not the
   mutable title.
 - **Top panel — three segments, no collisions**: the bar is laid out as
-  left (launcher button, workspace pills), center (focused-window title)
+  left (launcher button, workspace pills — rounded chips or
+  powerline chevron segments via `[panel] ws_style`), center (focused-window title)
   and right (status group) segments, each packed into its own box with a
   guaranteed gap between boxes.  The layout engine measures every applet
   first and then assigns positions, so segments can never overlap no
@@ -423,7 +436,10 @@ skips, damage events and per-section timings.
   `nm-applet` and `pasystray` when installed, exposing their native network
   and audio menus; when another display already has an instance, GalaxyShell
   isolates the new instance's session bus so it can dock here) and
-  the clock/date popup (12/24 h).
+  the clock/date popup (12/24 h) or the month calendar, plus the
+  notification-center applet (bell chip): the recent history and a
+  do-not-disturb toggle in one popup, and a keyboard-layout badge
+  that cycles XKB groups on click.
 - **Session menu**: a pinned panel dropdown provides Sleep, Log out, and
   Shut down. Logout and shutdown ask for confirmation; requests run
   asynchronously and report command failures in the OSD.
@@ -577,6 +593,7 @@ galaxyctl settings
 galaxyctl ws 2
 galaxyctl dnd on
 galaxyctl state
+galaxyctl history
 galaxyctl reload
 ```
 

@@ -1091,7 +1091,7 @@ void taskbar_update(void)
             continue;
         n_pins++;
         for (Client *c = g_clients; c; c = c->next) {
-            if (c->ws != ws_current || c->dock || c->hidden || c->skip_taskbar)
+            if ((c->ws != ws_current && !c->sticky) || c->dock || c->hidden || c->skip_taskbar)
                 continue;
             char id[96];
             if (taskbar_client_app_id(c, id, sizeof id) &&
@@ -1106,7 +1106,7 @@ void taskbar_update(void)
                                pinned_counts[i]);
     }
     for (Client *c = g_clients; c && n_clients < TB_MAX_CLIENTS; c = c->next) {
-        if (c->ws != ws_current || c->dock || c->hidden || c->skip_taskbar)
+        if ((c->ws != ws_current && !c->sticky) || c->dock || c->hidden || c->skip_taskbar)
             continue;
         char id[96] = "";
         bool has_id = taskbar_client_app_id(c, id, sizeof id);
@@ -1252,7 +1252,7 @@ void taskbar_update(void)
         int member_count = 0;
         if (app_id[0]) {
             for (Client *c = g_clients; c; c = c->next) {
-                if (c->ws != ws_current || c->hidden || c->dock)
+                if ((c->ws != ws_current && !c->sticky) || c->hidden || c->dock)
                     continue;
                 char candidate[96];
                 if (!taskbar_client_app_id(c, candidate, sizeof candidate) ||
@@ -1510,7 +1510,7 @@ void taskbar_tick(void)
     bool overlaps = false;
     bool animating = false;
     for (Client *c = g_clients; c; c = c->next) {
-        if (c->ws != ws_current || c->hidden || c->minimized || c->dock)
+        if ((c->ws != ws_current && !c->sticky) || c->hidden || c->minimized || c->dock)
             continue;
         if (compositor_warp_active(c->frame)) {
             animating = true;

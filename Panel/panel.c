@@ -37,6 +37,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
+#include "../Applets/applets.h"
 
 /* Layout constants — the geometry contract of the bar. */
 #define PANEL_EDGE  14     /* outer margin from the screen edges       */
@@ -107,6 +108,12 @@ static int s_displayed_fps = -1;
 static double s_hover[MAX_APPLETS];    /* eased glow intensity 0..1     */
 static double s_hover_target[MAX_APPLETS];
 static bool   s_pressed[MAX_APPLETS];
+static int    s_hovered_applet = -1;
+static int    s_hovered_action = -1;
+static int    s_pressed_applet = -1;
+static int    s_pressed_action = -1;
+static bool   s_status_first[MAX_APPLETS];
+static bool   s_status_last[MAX_APPLETS];
 
 /* The on-bar bounding rectangle of each applet's regions — where its
  * hover glow paints.  Refreshed by every region registration. */
@@ -228,6 +235,31 @@ int panel_hit_action(void)
     return s_last_action;
 }
 
+int panel_hover_action(void)
+{
+    if (g_region_window != g_panel_win ||
+            s_region_applet != s_hovered_applet)
+        return -1;
+    return s_hovered_action;
+}
+
+double panel_hover_amount(void)
+{
+    if (g_region_window != g_panel_win || s_region_applet < 0 ||
+            s_region_applet >= MAX_APPLETS)
+        return 0.0;
+    return s_hover[s_region_applet];
+}
+
+int panel_pressed_action(void)
+{
+    if (g_region_window != g_panel_win ||
+            s_region_applet != s_pressed_applet ||
+            s_pressed_applet < 0 || !s_pressed[s_pressed_applet])
+        return -1;
+    return s_pressed_action;
+}
+
 /*
  * panel_region_lookup() — which applet's rectangle on window <w>
  * contains (x, y)?  Shared by the bar's own routing and by the
@@ -272,7 +304,7 @@ static bool seg_has_overflow(PanelSegment seg, const int *want,
  */
 static int seg_content(PanelSegment seg, const int *want, const bool *over)
 {
-    int w = 0, n = 0;
+    int w = 0, n = 0, prev = -1;
     bool overflowed = false;
     for (int i = 0; i < napplets(); i++) {
         if (g_panel_applets[i].segment != seg || !want[i])
@@ -281,13 +313,14 @@ static int seg_content(PanelSegment seg, const int *want, const bool *over)
             overflowed = true;
             continue;
         }
+        if (n)
+            w += applet_status_gap(prev, i);   /* 0 between powerline  */
         w += want[i];
         n++;
+        prev = i;
     }
-    if (n)
-        w += APPLET_GAP * (n - 1);
     if (overflowed)
-        w += CHEVRON_W + (n ? APPLET_GAP : 0);
+        w += CHEVRON_W + (n ? applet_status_gap(prev, -1) : 0);
     return w;
 }
 
@@ -407,11 +440,15 @@ static void layout(void)
     s_chev_x[0] = s_chev_x[1] = -1;
 
     int cursor = PANEL_EDGE;                /* left segment           */
+    int prev = -1;
     for (int i = 0; i < n; i++) {
         if (A[i].segment != SEG_LEFT || !want[i] || over[i])
             continue;
+        if (prev >= 0)
+            cursor += applet_status_gap(prev, i);
         s_target[i] = cursor;
-        cursor += want[i] + APPLET_GAP;
+        cursor += want[i];
+        prev = i;
     }
     if (seg_has_overflow(SEG_LEFT, want, over))
         s_chev_x[0] = cursor;       /* seg_content() reserves a gap before it */
@@ -419,13 +456,17 @@ static void layout(void)
     cursor = sw - PANEL_EDGE - rw;          /* right segment          */
     if (seg_has_overflow(SEG_RIGHT, want, over)) {
         s_chev_x[1] = cursor;
-        cursor += CHEVRON_W + APPLET_GAP;
+        cursor += CHEVRON_W + applet_status_gap(-1, -1);
     }
+    prev = -1;
     for (int i = 0; i < n; i++) {
         if (A[i].segment != SEG_RIGHT || !want[i] || over[i])
             continue;
+        if (prev >= 0)
+            cursor += applet_status_gap(prev, i);
         s_target[i] = cursor;
-        cursor += want[i] + APPLET_GAP;
+        cursor += want[i];
+        prev = i;
     }
 
     /* Commit: remember which applets overflow and seed animation. */
@@ -525,12 +566,44 @@ static void paint(void)
     /* applets at their animated positions; each draw hook registers
      * its clickable rectangles into the shared hit-region table */
     panel_region_begin(w);
-    for (int i = 0; i < napplets(); i++) {
-        if (s_over[i])
-            continue;                       /* lives in the popover   */
-        int x = (int)(s_cur[i] + 0.5);
-        panel_region_applet(i);
-        g_panel_applets[i].draw(w, x);
+    {
+        bool run_open = true;               /* any status applet yet? */
+        for (int i = 0; i < napplets(); i++) {
+            if (s_over[i]) {
+                s_status_first[i] = s_status_last[i] = false;
+                continue;                   /* lives in the popover   */
+            }
+            if (g_panel_applets[i].status_applet) {
+                applet_status_run_first(run_open);
+                s_status_first[i] = run_open;
+                /* the run continues only when the very next visible
+                 * applet is also a status applet (registry order ==
+                 * on-bar order); the powerline tray bridges this run,
+                 * while other modules close it with a flush edge. */
+                bool closer = true;
+                for (int j = i + 1; j < napplets(); j++) {
+                    if (s_over[j] || s_want[j] <= 0)
+                        continue;
+                    bool tray_joiner = applet_status_powerline() &&
+                            strcmp(g_panel_applets[j].name, "tray") == 0;
+                    closer = !g_panel_applets[j].status_applet &&
+                             !tray_joiner;
+                    break;
+                }
+                s_status_last[i] = closer;
+                applet_status_run_last(closer);
+                run_open = false;
+            } else {
+                s_status_first[i] = s_status_last[i] = false;
+                bool tray_joiner = applet_status_powerline() &&
+                        strcmp(g_panel_applets[i].name, "tray") == 0 &&
+                        s_want[i] > 0;
+                run_open = tray_joiner ? false : true;
+            }
+            int x = (int)(s_cur[i] + 0.5);
+            panel_region_applet(i);
+            g_panel_applets[i].draw(w, x);
+        }
     }
 
     /* hover glow and press feedback over the applets' rectangles */
@@ -540,12 +613,22 @@ static void paint(void)
             glow = 1.0;                     /* full while pressed       */
         if (glow <= 0.02 || s_rect_x1[i] <= s_rect_x0[i])
             continue;
-        GalaxyColor tint = s_pressed[i]
-            ? gcolor(0, 0, 0, (int)(0x50 * glow))
-            : gcolor(255, 255, 255, (int)(0x20 * glow));
-        gdraw_round_rect(w, tint, (GalaxyColor){0},
-                         s_rect_x0[i], 2, s_rect_x1[i] - s_rect_x0[i],
-                         H - 4, 6);
+        if (applet_status_powerline() && g_panel_applets[i].status_applet) {
+            GalaxyColor tint = s_pressed[i]
+                ? gcolor(0, 0, 0, (int)(0x50 * glow))
+                : gcolor(255, 255, 255, (int)(0x38 * glow));
+            applet_status_chevron_overlay(w, (int)(s_cur[i] + 0.5),
+                    s_want[i], tint, s_status_first[i], s_status_last[i]);
+        } else if (strcmp(g_panel_applets[i].name, "pills") != 0 ||
+                   strcmp(cfg_str("panel.ws_style", "pill"),
+                          "powerline") != 0) {
+            GalaxyColor tint = s_pressed[i]
+                ? gcolor(0, 0, 0, (int)(0x50 * glow))
+                : gcolor(255, 255, 255, (int)(0x20 * glow));
+            gdraw_round_rect(w, tint, (GalaxyColor){0},
+                             s_rect_x0[i], 2, s_rect_x1[i] - s_rect_x0[i],
+                             H - 4, 6);
+        }
     }
 
     /* the overflow chevrons (regions carry their segment as action) */
@@ -701,7 +784,8 @@ static bool content_tick_applet(int i)
     const char *n = g_panel_applets[i].name;
     return strcmp(n, "clock") == 0 || strcmp(n, "sysmon") == 0 ||
            strcmp(n, "fps") == 0 || strcmp(n, "title") == 0 ||
-           strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0;
+           strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0 ||
+           strcmp(n, "kbd") == 0 || strcmp(n, "notify") == 0;
 }
 
 /*
@@ -995,6 +1079,8 @@ void panel_click(const GalaxyPointerEvent *ev)
     int action = r->action;
     s_last_action = action;
     s_pressed[applet] = true;                 /* press feedback          */
+    s_pressed_applet = applet;
+    s_pressed_action = action;
     paint_dirty(applet, -1);
     if (g_panel_applets[applet].click)
         g_panel_applets[applet].click();
@@ -1011,8 +1097,12 @@ void panel_motion(const GalaxyPointerEvent *ev)
         return;
     const HitRegion *r = region_find(g_panel_win, ev->x, ev->y);
     int target = (r && r->applet >= 0) ? r->applet : -1;
-    if (target >= 0 && strcmp(g_panel_applets[target].name, "pills") == 0)
+    int action = target >= 0 ? r->action : -1;
+    if (target >= 0 && strcmp(g_panel_applets[target].name, "pills") == 0 &&
+            strcmp(cfg_str("panel.ws_style", "pill"), "powerline") != 0) {
         target = -1;
+        action = -1;
+    }
 
     int previous = -1;
     for (int i = 0; i < napplets(); i++) {
@@ -1020,6 +1110,10 @@ void panel_motion(const GalaxyPointerEvent *ev)
             previous = i;
         s_hover_target[i] = (i == target) ? 1.0 : 0.0;
     }
+    bool action_changed = target >= 0 && target == previous &&
+                          action != s_hovered_action;
+    s_hovered_applet = target;
+    s_hovered_action = target >= 0 ? action : -1;
     if (target != previous) {
         /* seed the new glow instantly visible at ~0.15 so the user
          * sees the hover before the easing warms up */
@@ -1029,6 +1123,8 @@ void panel_motion(const GalaxyPointerEvent *ev)
             paint_dirty(previous, target);
         else if (target >= 0)
             paint_dirty(target, -1);
+    } else if (action_changed) {
+        paint_dirty(target, -1);
     }
 }
 
@@ -1041,6 +1137,8 @@ void panel_leave(void)
         s_hover_target[i] = 0.0;
         s_pressed[i] = false;
     }
+    s_hovered_applet = s_hovered_action = -1;
+    s_pressed_applet = s_pressed_action = -1;
 }
 
 /*
@@ -1057,4 +1155,5 @@ void panel_release(const GalaxyPointerEvent *ev)
             paint_dirty(i, -1);
         }
     }
+    s_pressed_applet = s_pressed_action = -1;
 }

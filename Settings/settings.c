@@ -67,6 +67,10 @@ static const char *const c_wp_values[]    = {
 };
 static const char *const c_clock_labels[] = { "24 h", "12 h" };
 static const char *const c_clock_values[] = { "%H:%M", "%l:%M %p" };
+static const char *const c_ws_labels[]   = { "Pills", "Powerline" };
+static const char *const c_ws_values[]   = { "pill", "powerline" };
+static const char *const c_st_labels[]   = { "Modules", "Powerline" };
+static const char *const c_st_values[]   = { "module", "powerline" };
 static const char *const c_title_labels[] = { "Top", "Left" };
 static const char *const c_title_values[] = { "top", "left" };
 
@@ -76,6 +80,7 @@ static void hook_panel(void);
 static void hook_generic(void);
 static void hook_titlebar(void);
 static void hook_tiling(void);
+static void hook_ws_style(void);
 
 /*
  * s_rows — the single source of truth.  Order == display order; the
@@ -100,6 +105,7 @@ static const SettingRow s_rows[] = {
       .key = "windows.titlebar_position",
       .labels = c_title_labels, .values = c_title_values,
       .n_choices = 2, .on_change = hook_titlebar },
+
 
     /* Dock */
     { .kind = SET_STEPPER, .label = "Dock icon size", .key = "taskbar.icon_size",
@@ -178,6 +184,17 @@ static const SettingRow s_rows[] = {
     { .kind = SET_TOGGLE,  .label = "Confirm session actions",
       .key = "session.confirm",
       .def_bool = true, .on_change = hook_generic },
+
+    /* Panel — kept LAST: appending here shifts no earlier row, so
+     * pixel-coordinate tests elsewhere keep their geometry. */
+    { .kind = SET_CHOICE,  .label = "Workspace style",
+      .key = "panel.ws_style",
+      .labels = c_ws_labels, .values = c_ws_values,
+      .n_choices = 2, .on_change = hook_ws_style },
+    { .kind = SET_CHOICE,  .label = "Status style",
+      .key = "panel.status_style",
+      .labels = c_st_labels, .values = c_st_values,
+      .n_choices = 2, .on_change = hook_ws_style },
 };
 
 /* Section headers: title + the row index the group starts at. */
@@ -193,6 +210,7 @@ static const SectionHead s_heads[] = {
     { "Panel applets", 18 },
     { "Clock", 22 },
     { "Idle & power", 23 },
+    { "Panel", 26 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -324,6 +342,14 @@ static void hook_generic(void)
 {
     cfg_touch();                        /* cached readers re-read */
     repaint_shell_surfaces();
+}
+
+/* Workspace style: the pills group's WIDTH changes with the style, so
+ * the whole bar must re-measure and re-pack (panel_update), not just
+ * repaint. */
+static void hook_ws_style(void)
+{
+    panel_update();                     /* relayout + redraw        */
 }
 
 static void hook_titlebar(void)

@@ -37,6 +37,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
+#include "../Applets/applets.h"
 
 #define POPOVER_PAD  12     /* horizontal padding around the applets */
 #define POPOVER_DROP  4     /* gap between the bar and the open strip */
@@ -68,19 +69,22 @@ static double s_glow[POPOVER_MAX];       /* the paint-time value     */
  */
 static int content_width(void)
 {
-    int w = 0, n = 0;
+    int w = 0, n = 0, prev = -1;
     for (int i = 0; i < g_panel_applet_count; i++) {
         if (!panel_applet_overflows(i))
             continue;
         int ww = g_panel_applets[i].width ? g_panel_applets[i].width() : 0;
         if (!ww)
             continue;                        /* hidden by config        */
+        if (n)
+            w += applet_status_gap(prev, i);
         w += ww;
         n++;
+        prev = i;
     }
     if (!n)
         return 0;
-    return w + 8 * (n - 1) + 2 * POPOVER_PAD;
+    return w + 2 * POPOVER_PAD;
 }
 
 /* Clamp a registry index into the per-applet popover arrays. */
@@ -119,13 +123,34 @@ void popover_paint(void)
                      0, 0, s_w, s_h, 12);
 
     int cursor = POPOVER_PAD;
+    int prev = -1;
+    bool run_open = true;                   /* any status applet yet? */
     for (int i = 0; i < g_panel_applet_count; i++) {
         if (!panel_applet_overflows(i))
             continue;
+        if (prev >= 0)                       /* gap before every later  */
+            cursor += applet_status_gap(prev, i);
+        if (g_panel_applets[i].status_applet) {
+            applet_status_run_first(run_open);
+            /* the run continues only when the very next overflowed
+             * applet is also a status applet */
+            bool closer = true;
+            for (int j = i + 1; j < g_panel_applet_count; j++) {
+                if (!panel_applet_overflows(j))
+                    continue;
+                closer = !g_panel_applets[j].status_applet;
+                break;
+            }
+            applet_status_run_last(closer);
+            run_open = false;
+        } else {
+            run_open = true;                /* module broke the run   */
+        }
         panel_region_applet(i);
         int p = pidx(i);
         int x0 = cursor - 2;
-        cursor = g_panel_applets[i].draw(s_win, cursor) + 8;
+        cursor = g_panel_applets[i].draw(s_win, cursor);
+        prev = i;
         if (p >= 0) {                        /* glow rect for the applet */
             s_hover_x0[p] = x0 < cursor - 10 ? x0 : cursor - 12;
             s_hover_x1[p] = cursor - 8;
