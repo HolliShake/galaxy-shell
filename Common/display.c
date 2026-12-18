@@ -30,6 +30,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
+#include "../Applets/applets.h"
 #include "../Icons/internal/icons.h"
 #include <ctype.h>
 
@@ -480,7 +481,11 @@ int applet_displays_width(void)
     /* text starts at x+36 (icon 18 wide at x+10 + 8 gap): the module
      * must cover 36 + text + 8 of right padding — the old 24+text+8
      * left the last glyphs spilling past the module's rounded edge. */
-    return 36 + gfont_text_width(gfont_get(FONT_CLOCK), text) + 8;
+    int pad = applet_status_pad();
+    if (applet_status_powerline())
+        return 2 * pad + 18 + 12 +
+               gfont_text_width(gfont_get(FONT_CLOCK), text);
+    return pad + 26 + 8 + gfont_text_width(gfont_get(FONT_CLOCK), text) + 4;
 }
 
 int applet_displays_draw(Window w, int x)
@@ -495,18 +500,35 @@ int applet_displays_draw(Window w, int x)
              s_output_count > 1 ? " screens" : " screen",
              s_outputs[0].width, s_outputs[0].height);
 
-    int width = 36 + gfont_text_width(gfont_get(FONT_CLOCK), text) + 8;
+    int pad = applet_status_pad();
+    int text_width = gfont_text_width(gfont_get(FONT_CLOCK), text);
+    int width = applet_status_powerline()
+        ? 2 * pad + 18 + 12 + text_width
+        : pad + 26 + 8 + text_width + 4;
     int H = panel_height();
-    gdraw_panel_module(w, x, (H - 24) / 2, width, 24, PAL_SECONDARY);
+    GFont *font = gfont_get(FONT_CLOCK);
 
     /* a small monitor outline: screen + stand, 20x14 */
-    int gx = x + 10, gy = (H - 14) / 2;
-    gdraw_round_rect(w, (GalaxyColor){0}, theme_color(PAL_TEXT),
-                     gx, gy, 18, 12, 2);
-    gdraw_fill(w, theme_color(PAL_TEXT), gx + 7, gy + 13, 4, 2);
+    int gx = x + pad + 4, gy = (H - 14) / 2;
 
-    gdraw_text(w, gfont_get(FONT_CLOCK), x + 36, H / 2 + 4, text,
-               theme_color(PAL_TEXT));
+    if (applet_status_powerline()) {
+        int content_x = x + (width - 18 - 12 - text_width) / 2;
+        gx = content_x;
+        applet_status_chevron(w, x, width, PAL_SECONDARY, true, true);
+        gdraw_round_rect(w, (GalaxyColor){0}, applet_status_dark(),
+                         gx, gy, 18, 12, 2);
+        gdraw_fill(w, applet_status_dark(), gx + 7, gy + 13, 4, 2);
+        gdraw_text(w, font, content_x + 18 + 12,
+                   applet_status_baseline(font, 0, H), text,
+                   applet_status_dark());
+    } else {
+        gdraw_panel_module(w, x, (H - 24) / 2, width, 24, PAL_SECONDARY);
+        gdraw_round_rect(w, (GalaxyColor){0}, theme_color(PAL_TEXT),
+                         x + 10, gy, 18, 12, 2);
+        gdraw_fill(w, theme_color(PAL_TEXT), x + 17, gy + 13, 4, 2);
+        gdraw_text(w, font, x + 36, H / 2 + 4, text,
+                   theme_color(PAL_TEXT));
+    }
     panel_region_add(x, width, 0);
     return x + width;
 }

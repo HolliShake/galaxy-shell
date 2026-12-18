@@ -120,7 +120,12 @@ static int measure(char *cpu_s, size_t cpu_n, char *mem_s, size_t mem_n)
 
     GFont *f = gfont_get(FONT_CLOCK);
     int dot = gfont_text_width(f, "·") ? gfont_text_width(f, "·") : 6;
-    return gfont_text_width(f, cpu_s) + dot + gfont_text_width(f, mem_s) + 20;
+    int pad = 2 * applet_status_pad();
+    int content_width = gfont_text_width(f, cpu_s) + dot +
+                        gfont_text_width(f, mem_s);
+    if (applet_status_powerline())
+        content_width += 4;  /* gap before the separator */
+    return content_width + pad;
 }
 
 int applet_sysmon_width(void)
@@ -148,12 +153,23 @@ int applet_sysmon_draw(Window w, int x)
     int cw = gfont_text_width(f, cpu_s);
     int dot = gfont_text_width(f, "·") ? gfont_text_width(f, "·") : 6;
     int H = panel_height();
-    int y = H / 2 + 4;
-    gdraw_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
+    int y = applet_status_powerline()
+        ? applet_status_baseline(f, 0, H) : H / 2 + 4;
+    int pad = applet_status_pad();
 
-    gdraw_text(w, f, x + 10, y, cpu_s, theme_color(PAL_PRIMARY));
-    gdraw_text(w, f, x + 10 + cw + 4, y, "·", theme_color(PAL_TEXT_DIM));
-    gdraw_text(w, f, x + 10 + cw + 4 + dot, y, mem_s, theme_color(PAL_AQUA));
+    if (applet_status_powerline()) {
+        applet_status_chevron(w, x, width, PAL_PRIMARY, true, true);
+        gdraw_text(w, f, x + pad, y, cpu_s, applet_status_dark());
+        gdraw_text(w, f, x + pad + cw + 4, y, "·", applet_status_dark());
+        gdraw_text(w, f, x + pad + cw + 4 + dot, y, mem_s,
+                   applet_status_dark());
+    } else {
+        gdraw_panel_module(w, x, (H - 24) / 2, width, 24, PAL_PRIMARY);
+        gdraw_text(w, f, x + 10, y, cpu_s, theme_color(PAL_PRIMARY));
+        gdraw_text(w, f, x + 10 + cw + 4, y, "·", theme_color(PAL_TEXT_DIM));
+        gdraw_text(w, f, x + 10 + cw + 4 + dot, y, mem_s,
+                   theme_color(PAL_AQUA));
+    }
 
     panel_region_add(x, width, 0);
     return x + width;

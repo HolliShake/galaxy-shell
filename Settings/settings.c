@@ -9,13 +9,16 @@
  * one table, so adding a setting is a one-line change and nothing can
  * drift between what is shown, what is clickable and what is saved.
  *
- * Changes are applied the moment they are made: the value goes into
- * the live config store (config_set_value), cached readers re-read on
- * the bumped generation, and the row's hook repaints / re-derives
- * whatever it drives (wallpaper, theme, panel height, ...).  "Save"
- * persists the managed keys to the user's galaxy.conf (existing
- * unrelated content and comments are preserved verbatim); "Reset"
- * restores factory values for the managed keys only.
+ * Changes are applied the moment they are made AND persisted the
+ * moment they are made: the value goes into the live config store
+ * (config_set_value), cached readers re-read on the bumped
+ * generation, the row's hook repaints / re-derives whatever it drives
+ * (wallpaper, theme, panel height, ...), and settings_save()
+ * immediately writes the managed keys to the user's galaxy.conf
+ * (existing unrelated content and comments are preserved verbatim) —
+ * so a style picked in the dialog survives any logout.  "Save" is an
+ * explicit confirmation of the same write; "Reset" restores factory
+ * values for the managed keys only (and persists those too).
  *
  * Open with Super+S, the galaxyshell-settings .desktop entry (which
  * runs Tools/galaxy-settings), or any launcher.  Esc closes.
@@ -67,6 +70,8 @@ static const char *const c_wp_values[]    = {
 };
 static const char *const c_clock_labels[] = { "24 h", "12 h" };
 static const char *const c_clock_values[] = { "%H:%M", "%l:%M %p" };
+static const char *const c_st_labels[]   = { "Modules", "Powerline" };
+static const char *const c_st_values[]   = { "module", "powerline" };
 static const char *const c_title_labels[] = { "Top", "Left" };
 static const char *const c_title_values[] = { "top", "left" };
 
@@ -76,6 +81,7 @@ static void hook_panel(void);
 static void hook_generic(void);
 static void hook_titlebar(void);
 static void hook_tiling(void);
+static void hook_panel_style(void);
 
 /*
  * s_rows — the single source of truth.  Order == display order; the
@@ -100,6 +106,7 @@ static const SettingRow s_rows[] = {
       .key = "windows.titlebar_position",
       .labels = c_title_labels, .values = c_title_values,
       .n_choices = 2, .on_change = hook_titlebar },
+
 
     /* Dock */
     { .kind = SET_STEPPER, .label = "Dock icon size", .key = "taskbar.icon_size",
@@ -178,21 +185,40 @@ static const SettingRow s_rows[] = {
     { .kind = SET_TOGGLE,  .label = "Confirm session actions",
       .key = "session.confirm",
       .def_bool = true, .on_change = hook_generic },
+
+    /* Panel — kept LAST: appending here shifts no earlier row, so
+     * pixel-coordinate tests elsewhere keep their geometry.  The
+     * workspace indicator is always pills (the left-segment powerline
+     * option was removed); the only style row left is the right
+     * segment's Status style. */
+    { .kind = SET_CHOICE,  .label = "Status style",
+      .key = "panel.status_style",
+      .labels = c_st_labels, .values = c_st_values,
+      .n_choices = 2, .on_change = hook_panel_style },
 };
 
 /* Section headers: title + the row index the group starts at. */
 typedef struct { const char *title; int first_row; } SectionHead;
+/* REGRESSION FIX (indices drifted one row late): the "Status style"
+ * row was appended for the powerline round and these indices were
+ * carried over from a table that had since lost a row before
+ * "Animation" — every header from Animation on painted one row below
+ * its group, "Workspace style" sat unlabelled inside "Idle & power"
+ * and the "Panel" section header landed between the two style rows.
+ * The indices below match the ACTUAL s_rows order.
+ */
 static const SectionHead s_heads[] = {
     { "Appearance", 0 },
     { "Dock", 5 },
     { "Tiling", 6 },
     { "Wallpaper", 8 },
-    { "Animation", 12 },
-    { "Compositor", 15 },
-    { "Notifications", 17 },
-    { "Panel applets", 18 },
-    { "Clock", 22 },
-    { "Idle & power", 23 },
+    { "Animation", 11 },
+    { "Compositor", 14 },
+    { "Notifications", 16 },
+    { "Panel applets", 17 },
+    { "Clock", 21 },
+    { "Idle & power", 22 },
+    { "Panel", 25 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -326,6 +352,15 @@ static void hook_generic(void)
     repaint_shell_surfaces();
 }
 
+/* Status style: the status group's WIDTHS change with the style (a
+ * powerline segment is a different shape than a module chip), so the
+ * whole bar must re-measure and re-pack (panel_update), not just
+ * repaint. */
+static void hook_panel_style(void)
+{
+    panel_update();                     /* relayout + redraw        */
+}
+
 static void hook_titlebar(void)
 {
     cfg_touch();
@@ -448,6 +483,36 @@ static void user_conf_path(char *buf, size_t cap)
     }
 }
 
+static bool ensure_directory(const char *path)
+{
+    char dir[1152];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof dir)
+        return false;
+    memcpy(dir, path, len + 1);
+
+    for (char *p = dir + (dir[0] == '/' ? 1 : 0); ; p++) {
+        if (*p != '/' && *p != '\0')
+            continue;
+        char end = *p;
+        *p = '\0';
+        if (*dir && mkdir(dir, 0755) < 0) {
+            if (errno != EEXIST) {
+                *p = end;
+                return false;
+            }
+            struct stat st;
+            if (stat(dir, &st) < 0 || !S_ISDIR(st.st_mode)) {
+                *p = end;
+                return false;
+            }
+        }
+        if (end == '\0')
+            return true;
+        *p = end;
+    }
+}
+
 /*
  * settings_save() — write the managed keys to the user's galaxy.conf.
  *
@@ -466,11 +531,10 @@ bool settings_save(void)
     if (!slash)
         return false;
     *slash = '\0';
-    if (mkdir(path, 0755) < 0 && errno != EEXIST) {
-        *slash = '/';
-        return false;
-    }
+    bool dir_ok = ensure_directory(path);
     *slash = '/';
+    if (!dir_ok)
+        return false;
 
     /* read the existing file (missing is fine: empty list) */
     enum { MAX_LINES = 512 };
@@ -540,12 +604,20 @@ bool settings_save(void)
             char flat[144];
             snprintf(flat, sizeof flat, "%s.%s", running, parsed_key);
             if (strcmp(flat, r->key) == 0) {
+            if (!found) {
                 char fresh[192];
-                snprintf(fresh, sizeof fresh, "%s = %s\n", keypart, val);
+                snprintf(fresh, sizeof fresh, "%s = %s\n",
+                         keypart, val);
                 free(lines[i]);
                 lines[i] = xstrdup(fresh);
                 found = true;
-                break;
+            } else {
+                free(lines[i]);
+                memmove(&lines[i], &lines[i + 1],
+                        (size_t)(n_lines - i - 1) * sizeof lines[0]);
+                n_lines--;
+                i--;
+            }
             }
         }
         if (found)
@@ -603,9 +675,15 @@ bool settings_save(void)
         fputs("# GalaxyShell user configuration — written by Settings\n", out);
     for (int i = 0; i < n_lines; i++)
         fputs(lines[i], out);
-    fclose(out);
+    bool write_ok = !ferror(out);
+    if (fclose(out) != 0)
+        write_ok = false;
     for (int i = 0; i < n_lines; i++)
         free(lines[i]);
+    if (!write_ok) {
+        remove(tmp);
+        return false;
+    }
     if (rename(tmp, path) != 0) {
         remove(tmp);
         return false;
@@ -852,7 +930,7 @@ void settings_paint(void)
     galaxy_button_draw(w, &s_btn_reset);
 
     draw_text(w, font_get(FONT_LAUNCH_TINY), 24, button_y - 5,
-              "writes ~/.config/galaxyshell/galaxy.conf · Esc closes",
+              "changes save automatically · Esc closes",
               pal(PAL_TEXT_DIM));
 }
 
@@ -917,6 +995,24 @@ bool settings_is_open(void)          { return set_open; }
 bool settings_is_window(GWindow w)   { return set_open && w == set_win; }
 
 /*
+ * settings_autosave() — persist every managed key the moment a change
+ * is made.  REGRESSION FIX ("selecting powerline does not save to
+ * galaxy.conf, it resets every time I log out"): changes used to
+ * apply LIVE but reached galaxy.conf only through an explicit Save
+ * click — a style flipped in the dialog and a session ended any other
+ * way (log out, reboot, crash) silently reverted it on the next
+ * login.  Every change now writes the user config immediately
+ * (settings_save is atomic: .tmp + rename), so what you see on the
+ * bar is what the next session boots with.  The Save button stays as
+ * an explicit confirmation; it writes the same file.
+ */
+static void settings_autosave(void)
+{
+    if (!settings_save())
+        osd_message("Settings", "could not write galaxy.conf");
+}
+
+/*
  * settings_button() — the row table owns settings input policy; the
  * reusable components provide the shared control geometry and drawing.
  */
@@ -936,6 +1032,7 @@ void settings_button(const GalaxyPointerEvent *ev)
     if (galaxy_button_hit(&s_btn_reset, x, y)) {
         settings_reset();
         settings_paint();
+        settings_autosave();     /* a reset persists too */
         return;
     }
     if (y >= s_btn_save.y && y < s_btn_save.y + s_btn_save.h) {
@@ -972,6 +1069,7 @@ void settings_button(const GalaxyPointerEvent *ev)
             row_store(r, r->values[selected]);
         }
         settings_paint();
+        settings_autosave();     /* the change persists immediately */
         return;
     }
 }

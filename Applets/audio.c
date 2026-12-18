@@ -231,7 +231,10 @@ static int measure(char *pct, size_t n)
         snprintf(pct, n, "muted");
     else
         snprintf(pct, n, "%d%%", audio.volume);
-    return 40 + gfont_text_width(gfont_get(FONT_CLOCK), pct);
+    int text_width = gfont_text_width(gfont_get(FONT_CLOCK), pct);
+    if (applet_status_powerline())
+        return 2 * applet_status_pad() + 22 + 4 + text_width;
+    return applet_status_pad() + 22 + 4 + text_width + 4;
 }
 
 int applet_audio_width(void)
@@ -261,12 +264,25 @@ int applet_audio_draw(Window w, int x)
 
     int H = panel_height();
     int y = (H - 13) / 2;
-    gdraw_panel_module(w, x, (H - 24) / 2, width, 24,
-                       audio.muted ? PAL_DANGER : PAL_AQUA);
-    icon_speaker_draw(w, x + 10, y, audio.muted);
-    gdraw_text(w, gfont_get(FONT_CLOCK), x + 30, H / 2 + 4, pct,
-               audio.muted ? theme_color(PAL_TEXT_DIM)
-                           : theme_color(PAL_TEXT));
+    PalId accent = audio.muted ? PAL_DANGER : PAL_AQUA;
+    GFont *font = gfont_get(FONT_CLOCK);
+    int text_width = gfont_text_width(font, pct);
+
+    if (applet_status_powerline()) {
+        applet_status_chevron(w, x, width, accent, true, true);
+        int content_x = x + (width - 22 - 4 - text_width) / 2;
+        icon_speaker_draw_ink(w, content_x, y, audio.muted,
+                            applet_status_dark());
+        gdraw_text(w, font, content_x + 22 + 4,
+                   applet_status_baseline(font, 0, H), pct,
+                   applet_status_dark());
+    } else {
+        gdraw_panel_module(w, x, (H - 24) / 2, width, 24, accent);
+        icon_speaker_draw(w, x + 10, y, audio.muted);
+        gdraw_text(w, font, x + 30, H / 2 + 4, pct,
+                   audio.muted ? theme_color(PAL_TEXT_DIM)
+                               : theme_color(PAL_TEXT));
+    }
 
     panel_region_add(x, width, 0);
     return x + width;

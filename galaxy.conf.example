@@ -34,6 +34,19 @@ height = 36
 # fullscreen window, like i3's bar. false = a fullscreen window covers
 # the panel completely and skips composition (lower GPU use).
 fullscreen_show = true
+# The workspace indicator on the left of the panel is always pills
+# (one rounded chip per workspace; the active one widens to carry its
+# name).  The former ws_style = powerline option was removed — the
+# chevron look belongs to the right segment's status modules:
+#
+# Status module style on the right of the panel (CPU/RAM, volume,
+# battery, FPS, clock, ...):
+#   module    compact rounded chips with an accent rail (default)
+#   powerline full-height chevron segments in each module's accent
+#             color, interlocking with no gaps — the classic
+#             powerline status bar.  The tray and the session button
+#             keep their module look in both styles.
+status_style = module
 # Glass bar: translucency of the panel background, 0..100 percent.
 # 0 (the default) keeps the opaque solid bar; above 0 the bar paints a
 # vertical Cairo gradient with that alpha, and with [material] blur
@@ -83,11 +96,19 @@ outer_gap = 8
 
 [wallpaper]
 # Static backdrop: tech (the Gruvbox technical line-art wallpaper),
-# nebula (the full galaxy), gradient (deep-space gradient only), or
-# solid (a flat [wallpaper] color).
+# nebula (the full galaxy), gradient (deep-space gradient only),
+# solid (a flat [wallpaper] color), or image (a user picture from
+# [wallpaper] image).
 mode = tech
 # Flat color for mode = solid, as #rrggbb.
 color = #28323f
+# mode = image: absolute path to the picture (PNG/XPM, or any format
+# gdk-pixbuf supports when it is available).
+#image = /home/user/pictures/galaxy.png
+# How the image meets the screen: cover (scale + crop, the default),
+# contain (fit inside, [wallpaper] color bars), fill (stretch), tile
+# (repeat at natural size).
+fit = cover
 # The two static aurora curtains (composited mode).
 aurora = true
 # Static starfield size, 0..400 (0 = no stars).
@@ -114,6 +135,9 @@ shadows = true
 date_format = %a %d
 # strftime format of the panel's time half (%l:%M %p for 12-hour).
 time_format = %H:%M
+# A left click on the clock opens the month calendar popup (false:
+# the full-date OSD popup instead).
+calendar = true
 
 [applets]
 # Panel applet visibility toggles.
@@ -121,6 +145,33 @@ sysmon = true        # CPU / RAM readout
 audio = true         # volume applet
 battery = true       # battery applet
 displays = true      # multi-display applet (screens + resolution)
+
+[notifications]
+# The notification-center applet: a bell chip that opens the history
+# popup with a do-not-disturb toggle (false hides the chip; bubbles,
+# history and galaxyctl keep working).
+show_applet = true
+# Suppress bubbles (history still records). Same switch as galaxyctl dnd.
+dnd = false
+
+[keyboard]
+# The keyboard-layout indicator: shows the XKB group badge and cycles
+# groups on click. Hides itself when the keymap has a single group
+# (setxkbmap us,de before starting apps to see it).
+show_applet = true
+
+[rules]
+# Per-window rules, applied when a window is first managed.  The key
+# matches WM_CLASS (the res_class or res_name an app sets — the same
+# identity the dock pins apps by), the value is a comma-separated
+# property list:
+#   workspace N   open on workspace N (1-based)
+#   floating      never tile it
+#   sticky        pin it to every workspace
+#   size WxH      open at W x H (content size)
+# Examples:
+#firefox = workspace 2, floating
+#galaxy-test = size 800x600, floating
 
 [displays]
 # Multiple display support (RandR). When a NEW output appears the
@@ -205,6 +256,10 @@ ms = 2000
 # Per-desktop: ws_1..ws_9 switch, send_1..send_9 move the window.
 #ws_1 = super+1
 #send_1 = super+shift+1
+# Pin the focused window to every workspace:
+#sticky = super+p
+# Toggle show-desktop (minimize everything / bring it all back):
+#show_desktop = super+d
 #lock = super+escape
 #quit = super+shift+escape
 

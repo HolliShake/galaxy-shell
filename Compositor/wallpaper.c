@@ -8,6 +8,8 @@
  *            milky-way band + baked star glows) — the default
  *   gradient just the deep-space gradient, for very slow machines
  *   solid    a single flat color from [wallpaper] color (#rrggbb)
+ *   image    a user picture from [wallpaper] image, fitted to the
+ *            screen by [wallpaper] fit (cover / contain / fill / tile)
  *
  * [wallpaper] aurora toggles two static aurora curtains and
  * [wallpaper] stars (0..400) sizes the static starfield. Every parameter is live: the
@@ -74,11 +76,130 @@ static int wallpaper_mode(void)
     if (mode < 0 || gen != config_generation()) {
         const char *m = cfg_str("wallpaper.mode", DEFAULT_CONFIG_WALLPAPER_MODE);
         mode = strcmp(m, "tech") == 0 ? 3 :
-               strcmp(m, "gradient") == 0 ? 1 :
-               strcmp(m, "solid") == 0 ? 2 : 0;
+               strcmp(m, "solid") == 0 ? 2 :
+               strcmp(m, "image") == 0 ? 4 :
+               strcmp(m, "gradient") == 0 ? 1 : 0;
         gen = config_generation();
     }
     return mode;
+}
+
+/* [wallpaper] image — an absolute path to a user picture (mode =
+ * image).  [wallpaper] fit picks how it meets the screen:
+ *   cover   scale up and crop to fill (the default)
+ *   contain scale to fit inside, bars of [wallpaper] color around
+ *   fill    stretch to the exact screen size
+ *   tile    repeat at natural size, anchored top-left            */
+enum { WP_FIT_COVER, WP_FIT_CONTAIN, WP_FIT_FILL, WP_FIT_TILE };
+
+static int wallpaper_fit(void)
+{
+    static int fit = -1;
+    static unsigned gen = 0;
+    if (fit < 0 || gen != config_generation()) {
+        const char *f = cfg_str("wallpaper.fit",
+                                DEFAULT_CONFIG_WALLPAPER_FIT);
+        fit = strcmp(f, "contain") == 0 ? WP_FIT_CONTAIN :
+              strcmp(f, "fill") == 0 ? WP_FIT_FILL :
+              strcmp(f, "tile") == 0 ? WP_FIT_TILE : WP_FIT_COVER;
+        gen = config_generation();
+    }
+    return fit;
+}
+
+/*
+ * gen_image_base() — the custom-image static base (mode = image):
+ * decode [wallpaper] image through the icon loader (PNG/XPM/gdk-pixbuf
+ * — whatever is compiled in), composite it over the [wallpaper] color
+ * according to the fit mode, and hand the scanlines back in <neb>.
+ * Returns false when the image is missing or undecodable — the caller
+ * falls back to the solid color so a typo never leaves a black screen.
+ */
+static bool gen_image_base(int w, int h)
+{
+    const char *path = cfg_str("wallpaper.image",
+                               DEFAULT_CONFIG_WALLPAPER_IMAGE);
+    if (!path || !*path)
+        return false;
+    cairo_surface_t *img = icon_surface(path, 0);
+    if (!img || cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
+        if (img)
+            cairo_surface_destroy(img);
+        fprintf(stderr, GALAXY_NAME
+                ": wallpaper image '%s' could not be decoded; "
+                "using the solid color\n", path);
+        return false;
+    }
+    int iw = cairo_image_surface_get_width(img);
+    int ih = cairo_image_surface_get_height(img);
+    if (iw <= 0 || ih <= 0) {
+        cairo_surface_destroy(img);
+        return false;
+    }
+
+    cairo_surface_t *target =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t *cr = cairo_create(target);
+
+    /* the backing fill: the configured solid color, so contain/tile
+     * bars match the theme instead of flashing black */
+    unsigned r = 0x28, g = 0x32, b = 0x3f;
+    const char *hex = cfg_str("wallpaper.color", "#28323f");
+    if (hex[0] == '#' && strlen(hex) >= 7 &&
+            isxdigit((unsigned char)hex[1])) {
+        unsigned v = (unsigned)strtoul(hex + 1, nullptr, 16);
+        r = (v >> 16) & 0xff;
+        g = (v >> 8) & 0xff;
+        b = v & 0xff;
+    }
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgb(cr, r / 255.0, g / 255.0, b / 255.0);
+    cairo_paint(cr);
+
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    switch (wallpaper_fit()) {
+    case WP_FIT_FILL:
+        cairo_scale(cr, (double)w / iw, (double)h / ih);
+        cairo_set_source_surface(cr, img, 0, 0);
+        cairo_paint(cr);
+        break;
+    case WP_FIT_TILE:
+        cairo_set_source_surface(cr, img, 0, 0);
+        cairo_pattern_set_extend(cairo_get_source(cr),
+                                 CAIRO_EXTEND_REPEAT);
+        cairo_paint(cr);
+        break;
+    case WP_FIT_CONTAIN: {
+        double scale = fmin((double)w / iw, (double)h / ih);
+        cairo_translate(cr, (w - iw * scale) / 2.0,
+                        (h - ih * scale) / 2.0);
+        cairo_scale(cr, scale, scale);
+        cairo_set_source_surface(cr, img, 0, 0);
+        cairo_paint(cr);
+        break;
+    }
+    default: {                              /* cover */
+        double scale = fmax((double)w / iw, (double)h / ih);
+        cairo_translate(cr, (w - iw * scale) / 2.0,
+                        (h - ih * scale) / 2.0);
+        cairo_scale(cr, scale, scale);
+        cairo_set_source_surface(cr, img, 0, 0);
+        cairo_paint(cr);
+        break;
+    }
+    }
+
+    cairo_destroy(cr);
+    cairo_surface_flush(target);
+    neb = xmalloc((size_t)w * h * 4);
+    unsigned char *pixels = cairo_image_surface_get_data(target);
+    int stride = cairo_image_surface_get_stride(target);
+    for (int y = 0; y < h; y++)
+        memcpy(neb + (size_t)y * w * 4,
+               pixels + (size_t)y * stride, (size_t)w * 4);
+    cairo_surface_destroy(target);
+    cairo_surface_destroy(img);
+    return true;
 }
 
 static bool aurora_enabled(void)
@@ -196,6 +317,13 @@ static void base_pixel(double tx, double ty, int mode,
  */
 static void gen_base(int w, int h, int mode, double animation_time)
 {
+    if (mode == 4) {
+        /* the custom user image; on failure degrade to the solid
+         * color rather than a black screen */
+        if (gen_image_base(w, h))
+            return;
+        mode = 2;
+    }
     if (mode == 3) {
         cairo_surface_t *source = tech_wallpaper_render(animation_time);
         cairo_surface_t *target =
@@ -401,7 +529,8 @@ static void build_static(void)
 
     int mode = wallpaper_mode();
     gen_base(neb_w, neb_h, mode, 0.0);
-    roll_starfield();
+    if (mode != 4)                        /* no stars over a user image */
+        roll_starfield();
 
     if (g_composite) {
         upload(32, g_argb_visual, &neb_pix, &neb_pic);
@@ -490,7 +619,9 @@ static void curtain(Picture onto, double t, double ybase, double band,
 
 static void bake_static_overlays(void)
 {
-    if (!neb_pic || wallpaper_mode() == 3)
+    /* tech and image modes own every pixel — no aurora or stars over
+     * a user picture or the line-art wallpaper */
+    if (!neb_pic || wallpaper_mode() == 3 || wallpaper_mode() == 4)
         return;
     if (aurora_enabled()) {
         curtain(neb_pic, 0.0, sh * 0.24, 130,

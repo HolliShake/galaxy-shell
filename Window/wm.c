@@ -163,9 +163,83 @@ static void client_move_head(Client *c)
 static Client *first_on_ws(int ws)
 {
     for (Client *c = g_clients; c; c = c->next)
-        if (c->ws == ws && !c->hidden && !c->minimized)
+        if ((c->ws == ws || c->sticky) && !c->hidden && !c->minimized)
             return c;
     return nullptr;
+}
+
+/*
+ * Show desktop (EWMH _NET_SHOWING_DESKTOP): when active, every
+ * visible client on the current workspace is minimized; toggling off
+ * restores exactly the set that was hidden by the mode, leaving
+ * windows the user minimized by hand alone.
+ */
+static bool s_show_desktop = false;
+
+/*
+ * wm_show_desktop() — toggle the mode.  On enter, every non-sticky
+ * visible client of the current workspace is minimized and remembered
+ * in the "shades" flag (a user-minimized window stays where it is —
+ * restoring it is not our business).  On leave, every shaded window
+ * is restored; sticky windows are never shaded (they are visible on
+ * every workspace, so showing the desktop would have to unmap them
+ * everywhere at once — the EWMH leaves that exact case to the WM).
+ */
+void wm_show_desktop(bool on)
+{
+    if (on == s_show_desktop)
+        return;
+    s_show_desktop = on;
+    if (on) {
+        for (Client *c = g_clients; c; c = c->next) {
+            if (c->ws != ws_current || c->hidden || c->minimized ||
+                    c->sticky || c->dock)
+                continue;
+            c->shades = true;
+            wm_minimize(c);
+        }
+    } else {
+        for (Client *c = g_clients; c; c = c->next) {
+            if (!c->shades)
+                continue;
+            c->shades = false;
+            wm_restore(c);
+        }
+    }
+    ewmh_update_showing_desktop();
+    taskbar_update();
+    panel_update();
+}
+
+bool wm_showing_desktop(void)
+{
+    return s_show_desktop;
+}
+
+/*
+ * wm_set_sticky() — pin a window to every workspace (EWMH
+ * _NET_WM_STATE_STICKY, _NET_WM_DESKTOP 0xFFFFFFFF).  A sticky window
+ * is simply never hidden by a desktop switch and reports desktop
+ * 0xFFFFFFFF; un-sticking returns it to the workspace it came from.
+ */
+void wm_set_sticky(Client *c, bool on)
+{
+    if (!c || on == c->sticky)
+        return;
+    c->sticky = on;
+    if (!on && c->ws != ws_current && !c->hidden && !c->minimized) {
+        /* un-pinned onto a workspace that is not in view: hide it like
+         * a window that just arrived there (the switch semantics are
+         * already in place; this is the same state transition) */
+        frame_hide(c);
+        c->hidden = true;
+        ewmh_update_hidden_states();
+    }
+    ewmh_set_client_states(c);
+    frame_draw(c);
+    wm_arrange();
+    panel_update();
+    taskbar_update();
 }
 
 /* ------------------------------------------------------------------ */
@@ -211,6 +285,8 @@ typedef enum {
     KA_SNAP_TL, KA_SNAP_TR, KA_SNAP_BL, KA_SNAP_BR,
     KA_NUDGE_LEFT, KA_NUDGE_RIGHT, KA_NUDGE_UP, KA_NUDGE_DOWN,
     KA_WS, KA_SEND_WS,                       /* arg = workspace index   */
+    KA_STICKY,                               /* pin to all workspaces   */
+    KA_SHOW_DESKTOP,                         /* minimize everything     */
     KA_LOCK,                                  /* screen lock (Sec 4)      */
     KA_QUIT,
 } KeyAction;
@@ -275,6 +351,8 @@ static const struct {
     { "send_8", KA_SEND_WS, 7, "super+shift+8" },
     { "send_9", KA_SEND_WS, 8, "super+shift+9" },
     { "lock",           KA_LOCK,        0, "super+escape" },
+    { "sticky",         KA_STICKY,      0, "super+p" },
+    { "show_desktop",   KA_SHOW_DESKTOP, 0, "super+d" },
     { "quit",           KA_QUIT,        0, "super+shift+escape" },
 };
 
@@ -586,6 +664,8 @@ void wm_manage(Window w)
      * fullscreen.  The hint has to be read now: ewmh_set_client_states()
      * below replaces the property with the state the shell tracks. */
     bool wants_fullscreen = !c->dock && ewmh_mapped_fullscreen(w);
+    /* a window may equally map already pinned to every desktop */
+    c->sticky = !c->dock && ewmh_mapped_sticky(w);
 
     client_name(c);
 
@@ -619,12 +699,28 @@ void wm_manage(Window w)
     }
 
     frame_create(c, &wa);                     /* build + reparent frame  */
+    /* Per-window rules from galaxy.conf [rules] (Window/rules.c):
+     * matched by WM_CLASS, applied after the frame exists (a size rule
+     * needs the decoration insets) but before the first map/layout, so
+     * a ruled window never flashes in the wrong place. */
+    wm_apply_rules(c);
     apply_opacity(c);                /* honor a pre-set _NET_WM_OPACITY */
     client_link(c);                           /* MRU head (it's focused) */
     ewmh_update_net_client_list();
     ewmh_set_client_states(c);
 
     frame_show(c);                            /* map frame + NormalState */
+    if (c->ws != ws_current && !c->sticky) {
+        /* a rule placed the window on another workspace: it maps out
+         * of sight immediately, exactly like a switch arrived between
+         * the map and the layout */
+        frame_hide(c);
+        if (g_focused == c) {
+            g_focused = nullptr;
+            XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
+            ewmh_update_active();
+        }
+    }
     frame_send_configure(c);            /* ICCCM: tell it its geometry */
     ewmh_set_frame_extents(c);
 
@@ -729,7 +825,7 @@ void wm_unmanage(Client *c, bool destroyed)
         XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
         ewmh_update_active();
     }
-    panel_update();                           /* the title applet changed */
+    panel_update();                           /* bar content changed        */
     taskbar_update();                         /* a button left the bar */
     wm_arrange();                             /* fill the gap in the tile */
     ewmh_struts_recheck();   /* a panel leaving may free reserved edges */
@@ -890,7 +986,7 @@ void wm_focus(Client *c)
     frame_draw(c);                            /* repaint in active colors */
     ewmh_update_active();
     ewmh_set_client_states(c);
-    panel_update();                           /* title applet shows the name */
+    panel_update();                           /* the bar follows the focus  */
     taskbar_update();                         /* the active button moved */
 }
 
@@ -1062,7 +1158,7 @@ void wm_switch_ws(int target, bool show_osd)
          * return pass would never bring a minimized client's flag
          * back, dropping it from the dock for good. */
         for (Client *c = g_clients; c; c = c->next)
-            if (c->ws == ws_current && !c->hidden) {
+            if (c->ws == ws_current && !c->hidden && !c->sticky) {
                 compositor_warp_cancel(c->frame);   /* genies land now */
                 if (c->minimized)
                     c->hidden = true;        /* left sight, still iconic */
@@ -1102,13 +1198,14 @@ void wm_switch_ws(int target, bool show_osd)
  * A window on the target desktop: hide it from the old one (iconic),
  * retag it, then show it and take focus if the target is the visible
  * desktop.  When it left the visible desktop, focus falls to the next
- * survivor here.  The panel refreshes (its title applet may lose the
- * focused window's name).
+ * survivor here.  The panel refreshes with the new focus.
  */
 void wm_send_to_ws(Client *c, int target)
 {
     if (!c || target < 0 || target >= ws_count || target == c->ws)
         return;
+    if (c->sticky)
+        return;                     /* pinned everywhere: ws is meaningless */
     bool was_here = (c->ws == ws_current);
     bool was_iconic = c->minimized;          /* snapshot before the move */
     if (was_here && !c->hidden) {
@@ -1157,7 +1254,15 @@ void wm_set_fullscreen(Client *c, bool on)
         c->save_x = c->x; c->save_y = c->y;   /* remember where we were */
         c->save_w = c->w; c->save_h = c->h;
         c->fullscreen = true;
-        frame_set_geometry(c, 0, 0, sw, sh);
+        /* EWMH _NET_WM_FULLSCREEN_MONITORS: a client may pin its
+         * fullscreen surface to the union of specific RandR outputs
+         * (a video player spanning two monitors, or one monitor of a
+         * mirrored pair).  ewmh_fullscreen_geometry() resolves the
+         * request into a rectangle; a client that never sent the
+         * message fullscreens over the whole screen, as before. */
+        int fx = 0, fy = 0, fw = sw, fh = sh;
+        ewmh_fullscreen_geometry(c, &fx, &fy, &fw, &fh);
+        frame_set_geometry(c, fx, fy, fw, fh);
         XRaiseWindow(dpy, c->frame);          /* above everything */
         wm_restack_panel();
     } else {
@@ -1516,6 +1621,13 @@ static void wm_key(XKeyEvent *e)
         break;
     case KA_LOCK:
         lock_screen_show();
+        break;
+    case KA_STICKY:
+        if (g_focused)
+            wm_set_sticky(g_focused, !g_focused->sticky);
+        break;
+    case KA_SHOW_DESKTOP:
+        wm_show_desktop(!s_show_desktop);
         break;
     case KA_QUIT:
         wm_quit_graceful();

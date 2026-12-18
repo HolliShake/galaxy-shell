@@ -715,6 +715,30 @@ void gdraw_diamond(Window w, int cx, int cy, int r, GalaxyColor c)
 }
 
 /*
+ * gdraw_polygon() — fill an arbitrary closed polygon (points given in
+ * drawing order).  The powerline-style workspace segments are built
+ * on it: their chevron tails and heads are ordinary hexagons.
+ */
+void gdraw_polygon(Window w, const GalaxyPoint *pts, int n, GalaxyColor c)
+{
+    if (n < 3 || !pts)
+        return;
+    Canvas *cv = canvas_get(w);
+    if (!cv)
+        return;
+    cairo_save(cv->cr);
+    cairo_set_operator(cv->cr, CAIRO_OPERATOR_OVER);
+    cairo_move_to(cv->cr, pts[0].x, pts[0].y);
+    for (int i = 1; i < n; i++)
+        cairo_line_to(cv->cr, pts[i].x, pts[i].y);
+    cairo_close_path(cv->cr);
+    gdraw_source(cv->cr, flatten(c));
+    cairo_fill(cv->cr);
+    cairo_restore(cv->cr);
+    cv->last_used = ++s_canvas_clock;
+}
+
+/*
  * gdraw_panel_module() — compact status-block styling: raised surface,
  * quiet outline and a narrow accent rail on the left.
  */

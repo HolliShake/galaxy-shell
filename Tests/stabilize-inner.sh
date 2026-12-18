@@ -74,7 +74,19 @@ sleep 6
 
 # --- the applets docked -------------------------------------------------
 if [ "$PASYSTRAY_OK" = 1 ]; then
-    if grep -q "SNI slot .*pasystray" "$ART/galaxy-a.log" 2>/dev/null; then
+    # pasystray's FIRST start can die inside libayatana-appindicator
+    # (a Gdk-CRITICAL on thaw without freeze, upstream) and only its
+    # supervised restart registers the StatusNotifierItem — poll for up
+    # to 45 s instead of failing on the first miss.
+    PASY_DOCKED=no
+    for _ in $(seq 1 45); do
+        if grep -q "SNI slot .*pasystray" "$ART/galaxy-a.log" 2>/dev/null; then
+            PASY_DOCKED=yes
+            break
+        fi
+        sleep 1
+    done
+    if [ "$PASY_DOCKED" = yes ]; then
         echo "pasystray docked: OK (its StatusNotifierItem took a tray slot)"
     else
         echo "pasystray docked: FAILED (no SNI registration in the shell log)"

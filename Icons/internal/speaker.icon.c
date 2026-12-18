@@ -43,3 +43,20 @@ void icon_speaker_draw(Window w, int x, int y, bool muted)
     icon_bitmap_draw(w, x, y, 14, muted ? &mute : &waves,
                      muted ? theme_color(PAL_DANGER) : body_color);
 }
+
+void icon_speaker_draw_ink(Window w, int x, int y, bool muted,
+                           GalaxyColor color)
+{
+    static const InternalIconBitmap body = {
+        16, 16, s_speaker_body_rows
+    };
+    static const InternalIconBitmap waves = {
+        16, 16, s_speaker_wave_rows
+    };
+    static const InternalIconBitmap mute = {
+        16, 16, s_speaker_mute_rows
+    };
+
+    icon_bitmap_draw(w, x, y, 14, &body, color);
+    icon_bitmap_draw(w, x, y, 14, muted ? &mute : &waves, color);
+}

@@ -1,3 +1,255 @@
+## This round: the notification bell / time-calendar collision
+
+- **The bell chip collided with the clock chip** (user: "look at the
+  notification and time/calendar they collided"): Applets/notify.c's
+  module-mode draw painted a hardcoded 56 px box while
+  applet_notify_width() reported 2*pad+16 = 36 px.  The layout packs
+  the clock at bell_x + 36 + 8, so the bell box overhung its slot by
+  20 px into the clock chip (the clock box, painted later, clipped
+  it — the chips visually touched) and the bell's 56 px hit rectangle
+  swallowed clicks meant for the clock's left part (opening the
+  notification center instead of the calendar).  notify.c now derives
+  BOTH styles' width from one wd = 2*applet_status_pad() + 16 —
+  painted box, hit region and returned cursor all match the reported
+  slot; the bell is centred in the chip.  (Powerline mode already
+  agreed; module mode was the only mismatch — every other applet
+  re-derives its width from the same measure() its hook uses.)
+- smoke.sh: the notification-center section gained a pixel
+  regression guard.  On row y=9 (above the bell glyph and the accent
+  rails, below the boxes' rounded-corner blend) the module-box runs
+  read: bell chip ~30 px wide (36 px slot minus antialiasing), a
+  clear 5..20 px background gap, clock chip <= 115 px.  With the bug
+  the bell run reads ~41 px (the overhang clipped by the clock box)
+  — verified the assertion FAILS on a deliberately re-bugged build
+  and passes on the fix.  The bell click is now anchored to the
+  detected chip centre (the old CLOCK_X-110 guess was tuned to the
+  buggy layout).
+
+## Previous round: workspace pills only + equal left-segment spacing
+
+- **The left-segment powerline option is GONE** (user: "remove the
+  powerline option in left segment, the workspace should be a pill
+  always"): [panel] ws_style no longer exists anywhere.  Applets/pills.c
+  lost its powerline branch (draw_powerline, the 12 px CHEVRON, the
+  no-gap measure); Panel/panel.c lost the two pills-by-name
+  special-cases (the hover round rect and the panel_motion early-out);
+  Settings lost the "Workspace style" row (the tail Panel section now
+  shows only "Status style", s_heads { "Panel", 25 } still correct —
+  Status style slid from row 26 into 25); hook_ws_style renamed
+  hook_panel_style; galaxy.conf.example / README / TODO updated.  The
+  workspace indicator is ALWAYS pills; the chevron look remains a
+  RIGHT-segment thing ([panel] status_style) where it belongs.
+  gdraw_polygon stays — status.c still needs it.
+- **Left-segment spacing equalized** (user: "make sure left panel
+  segment spacing are equal"): the pills used a tighter 6 px inner
+  gap than the 8 px the layout puts between the logo and the group.
+  pills.c now uses PILL_GAP 8, defined to equal applet_status_gap()'s
+  non-powerline default, so logo->pills == pill->pill — one even
+  rhythm across the whole left segment.
+- smoke.sh: the "powerline workspace style" SIGHUP block is removed
+  (ws powerline no longer exists) and replaced by an equal-spacing
+  pixel scan: at the pills' mid-height, panel-background runs of
+  5..11 px between elements are the gaps (inactive pill interiors
+  ~24 px and the 14 px screen-edge margin sit outside that window);
+  the count must equal the live workspace count (galaxyctl state) and
+  all gaps equal within 1 px.
+- Gotcha for future rounds: the pill hit rects pad x-3/w+6, so 8 px
+  gaps leave 2 px between neighbouring regions; 6 px left them
+  touching — another reason the uniform 8 is the right number.
+
+## This round: tray-popup/powerline regression fixes (user reports 1-4)
+
+- **Powerline interlock CORRECTED (the "not 100% aligned" report)**: the
+  tray's RIGHT boundary was never interlocked — the following status
+  segment was packed flush at the tray window's edge (gap 0), so its
+  tail notch met the tray's head tip only at mid-height; every OTHER row
+  of that boundary showed a chevron-depth wedge of bare panel
+  background.  applet_status_gap() now answers -chevron-depth() between
+  the tray and the status applet AFTER it: the segment starts one depth
+  INSIDE the tray window, its notch is exactly the tray's head slant,
+  and the stacked tray window covers it — one shared chevron edge at
+  every row (pixel-verified; smoke.sh asserts no bare panel background
+  in the boundary band, scanning only up to the next segment's content
+  because the dark INK of e.g. the fps text is the panel colour by
+  design and false-positived the first draft).  tray_pad_left/right()
+  in powerline mode are chevron-depth-aware (fixed 12 undershot the
+  16 px notch at panel height 56 and clipped the icons).
+- **Settings AUTO-SAVES every change** (the "powerline does not save,
+  resets every logout" report): changes used to apply live but reach
+  galaxy.conf only through the Save button.  settings_button() now
+  calls settings_save() after every row change and settings_reset();
+  Save remains as explicit confirmation.  CONSEQUENCE FOR TESTS: any
+  harness that clicks Settings controls now MUTATES the config —
+  smoke.sh runs on an isolated XDG_CONFIG_HOME ($ART/xdg-main) because
+  its wallpaper round trip leaked "nebula" into the next run exactly
+  that way.  The s_heads section indices were also one row late from
+  "Animation" on (stale copy from before the Status style row was
+  appended) — rederived from the real s_rows order.
+- **HELPER_READY_TIMEOUT_MS 900 -> 2500** (the "shell manually draws
+  the popup" half of the tray report): EOF/exit falls back at once;
+  only a still-alive starting helper gets the full window.  A
+  production machine's first GTK spawn (fontconfig cache, theme parse,
+  cold pages) can exceed 900 ms and used to draw the fallback.
+- **smoke.sh coverage added**: a menu-bearing SNI popover click WHILE
+  status_style = powerline is live (the exact untested regression
+  path), and the settings-persistence click (Status style -> Powerline
+  with NO Save click; the file itself must say powerline).  smoke.sh
+  also mkdir -p's the config dir it appends to (the powerline blocks
+  failed on any fresh checkout before).
+- **The Center segment is GONE** (user request): two-segment bar; the
+  title applet (display-only filler of the center box) was deleted with
+  it.  SEG_CENTER, panel_center_box(), TITLE_MIN, the title-shrink shed
+  steps and Applets/title.c are no more; gdraw_text_ellipsis survives
+  (polkit uses it).  The narrow-screen overflow test's chevron moved
+  (x=527 -> 334 on the 640px bar) simply because the bar lost the
+  title's flexible center box.
+- **Sandbox/deps notes**: the deps tree was rebuilt under
+  /home/z/my-project/deps (debs via `apt-get download`, fixed .pc files
+  in deps/pc — PKG_CONFIG_PATH + LIBRARY_PATH for make).  Debian's
+  pasystray hardcodes /usr/share/pasystray for its glade; a
+  byte-length patch redirects it to /tmp/galaxy-pasystra and the patched
+  copy lives as deps/root/usr/libexec-galaxy/pasystray (NOT
+  .../pasystray-patched: /proc/comm must stay "pasystray" or both the
+  shell's supervisor and the test's pgrep -x miss it).  nm-applet needs
+  GSETTINGS_SCHEMA_DIR=deps/gschemas (compiled with glib-compile-schemas
+  from the extracted debs).  Tests/stabilize.sh builds PATH wrappers
+  that carry all of this.  make fetch-assets (the three asset repos) is
+  required for Tests/session-environment.sh.
+- **Sandbox gotcha**: background processes started from a tool call can
+  be reaped between calls — the whole interactive verification has to
+  happen inside ONE call (the debug-session.sh / repro scripts do this).
+- Verified live with the REAL pasystray (SNI) + nm-applet: GTK helper
+  popover opens, is owned by the helper pid, dismisses on an outside
+  real click, re-opens fresh — in module AND powerline styles, cold and
+  live-switched.  The suites: smoke 58/58, session 18/18, polkit 9/9,
+  fdconf 22/22, unit checks green, stabilize 100% (26 sections).
+
+## This round: powerline STATUS segments (the real TODO 56 meaning)
+
+- The TODO meant the RIGHT segment (CPU, volume, battery, ...), not
+  the workspace pills — implemented as [panel]
+  status_style = module | powerline.  Applets/status.c owns the
+  shared geometry: applet_status_chevron() paints one full-height
+  segment; applet_status_gap(a, b) answers the layout gap (0 between
+  two status applets in powerline mode, else 8); run_first/run_last
+  draw-context flags (set by the paint loops in Panel/panel.c +
+  popover.c) give the run's opener a flush left edge and the closer a
+  flush right edge.  A module applet (tray, session) mid-run breaks
+  the run: the segment before it closes flush.
+- KEY INVARIANT: width() reports the FLAT width; the layout packs
+  status applets with zero gap, so segment B starts at A's flat right
+  edge and B's tail notch exactly fills A's head slant — ONE shared
+  chevron per colour boundary, never two.  Pixel-verified: boundary
+  rows y=0..35 all share the edge.
+- PanelApplet grew a status_applet flag (galaxy.h struct +
+  Applets/applets.c registry: 8 right-segment modules true; logo,
+  pills, title, tray, session false).  ALL registry entries must now
+  carry it — a missing field silently shifts every later initializer
+  (the compiler catches it as pointer-type mismatches).
+- Panel/panel.c + popover.c now include ../Applets/applets.h;
+  Common/display.c (the displays applet lives there) too.
+  Applets/kbd.c previously included galaxy.h directly — switched to
+  applets.h.
+- Ink on bright fills: applet_status_dark() = PAL_PANEL (the dark
+  bar colour reads as ink on all five Gruvbox accents).
+  icon_speaker_draw_ink(w,x,y,muted,ink) takes the colour as a
+  parameter (Icons/ files must not depend on Applets/); draw_bell()
+  grew an ink flag.  Battery capsule outline+fill take colours
+  already.
+- OSD verification gotcha: OSD toasts fade FAST — capture 0.15 s
+  after the click, not 0.6 s, or the diff shows nothing (this cost
+  two false "click routing broken" investigations).
+- Settings: "Status style" choice row AFTER "Workspace style" in the
+  tail Panel section (no earlier-row geometry shift); same
+  hook_ws_style (panel_update relayout — widths change with style).
+
+## This round: the powerline workspace style (TODO line 56)
+
+- [panel] ws_style = pill | powerline — the workspace indicator's
+  style.  Powerline = chevron segments: a new gdraw_polygon()
+  primitive (Common/draw.c, GalaxyPoint in draw.h), each segment a
+  hexagon interlocking with its neighbour by one CHEVRON (12 px) so
+  every colour boundary draws as a single chevron; active = solid
+  PAL_PRIMARY_CONTAINER + name, inactive = quiet frame fill.  Same
+  pill_widths() measure for both styles (powerline: no gaps, every
+  segment carries its label), same panel_region_add hit rectangles,
+  same click-to-switch.
+- Settings GUI: "Workspace style" choice row in its OWN Panel section
+  at the END of s_rows.  Placement matters: smoke.sh has
+  pixel-coordinate tests against the settings dialog (Save button,
+  wallpaper chips at fixed x/y), and inserting a row in the middle
+  shifts every later row's geometry — the "wallpaper choice" test
+  failed until the row moved to the end (s_heads indices restored to
+  the original values + a new { "Panel", 26 } tail section).
+- The on-change hook is panel_update() (relayout), not
+  repaint_shell_surfaces(): the applet's WIDTH changes with the style,
+  so the bar must re-measure.
+- config reload OVERLAYS values; it never removes keys.  A test that
+  wants to restore a previous value must write the old value back,
+  not delete the line (smoke.sh now seds powerline -> pill).
+- smoke.sh powerline block: SIGHUP the style in, pixel-assert the
+  chevron head (accent's rightmost pixel at mid-height > top edge +
+  4), click a segment via --click-panel, galaxyctl state proves the
+  switch, sed the pill style back before the run continues.
+- Verified live: chevron geometry pixel-scanned (edge slants x=112
+  top -> x=119 mid), segment click ws 1 -> 2, SIGHUP style swap
+  repaints, pill-mode clicks unchanged.
+
+## This round: Sec 6/7/8/9/11 sweep — sticky + show-desktop + rules, notification center, calendar, kbd, image wallpaper, unit checks
+
+- The build environment had been recycled away (deps/ with xrandr /
+  dbus / GL / GTK3 dev files was gone); rebuilt under deps/ from
+  Debian packages with dev symlinks retargeted at the system runtime
+  libs — `PKG_CONFIG_PATH=deps/pc` + `LIBRARY_PATH=deps/root/usr/lib/
+  x86_64-linux-gnu` is all make needs again.
+- Sticky windows (`_NET_WM_STATE_STICKY`): message + mapped-with
+  state, Super+P, desktop 0xFFFFFFFF, `wm_switch_ws` never hides
+  them, taskbar shows them on every workspace.  Show desktop
+  (`_NET_SHOWING_DESKTOP` hint + ClientMessage, Super+D) minimizes
+  every visible window and restores EXACTLY those (a `shades` flag;
+  user-minimized windows stay put).  `_NET_WM_FULLSCREEN_MONITORS`:
+  fullscreen geometry = union of the requested RandR outputs via the
+  display module's snapshot.  `_NET_WM_STATE_ABOVE` is published as
+  part of sticky.
+- `Window/rules.c` (written earlier but never built) is wired into
+  the Makefile and wm_manage(): `[rules]` galaxy-test = size 800x600,
+  floating / workspace N / sticky, matched by WM_CLASS; a rule that
+  moves the window off-workspace maps it hidden.  CFG_MAX raised
+  64 → 128 (the store was one [rules] section away from truncation).
+- Notification center (`Applets/notify.c`): bell chip with unread
+  dot / struck DND state, popup listing the history ring with an
+  urgency stripe and a DND toggle that drives notifications_set_dnd()
+  (one source of truth with galaxyctl + Settings).  Calendar
+  (`Applets/calendar.c`): clock click opens the month grid
+  (Monday-first, today highlighted); `[clock] calendar = false` keeps
+  the OSD popup.  Kbd indicator (`Applets/kbd.c`): XKB group badge
+  from _XKB_RULES_NAMES, XkbLockGroup cycling, hidden on single
+  layouts.  All three are panel applets registered in applets.c,
+  tick-refreshed, dispatched + torn down in main.c.
+- Wallpaper `mode = image`: `[wallpaper] image` + `fit =
+  cover|contain|fill|tile`, decoded through the icon loader
+  (icon_surface takes absolute paths), solid-color backing for
+  contain/tile bars, degrade-to-solid on undecodable paths, no
+  stars/aurora over a user picture.
+- galaxyctl history: `GetNotificationHistory` on
+  org.galaxyshell.Control returns the ring newest-first ("HH:MM app
+  — title"); asserted in smoke.sh.
+- Unit checks: `make check-config` (21 checks of the INI grammar /
+  XDG override order / clamping / set_value / 128-key capacity) and
+  `make check-launcher` (19 checks — the matcher + frecency decay
+  extracted into Include/galaxy/launcher_match.h, the SAME inline
+  code Launcher/launcher.c compiles).  `Workflow/ci.sh`: build →
+  unit checks → make test → make asan → make stress, CC=clang for
+  the compiler matrix.
+- smoke.sh grew assertions for all of it (calendar card + today
+  highlight, notification-center popup, show-desktop on/off through
+  --state, ipc history) — the clock-click test had to be retaught:
+  the click now opens the calendar, and the fullscreen-test client
+  covering the bar means the clock chip is located by pixel scan
+  after a show-desktop clear, popup dismissal clicks land on the
+  title applet's passive area (x=100 opened the LAUNCHER and broke
+  the session-action test).
+
 ## This round: freedesktop conformance + popover hardening + the stabilization suite
 
 - freedesktop.org audit landed as `Docs/FREEDESKTOP-CONFORMANCE.md`;

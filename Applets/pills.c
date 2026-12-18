@@ -5,28 +5,47 @@
  * workspace you are on is wide and carries the workspace name; the
  * others are compact rounded-square chips showing just their number. Clicking a
  * pill switches to that workspace (with the usual workspace OSD).
+ *
+ * The workspace indicator is ALWAYS pills — the powerline restyling
+ * option was removed (the chevron look stays available for the RIGHT
+ * segment's status modules via [panel] status_style, where it belongs).
+ *
+ * Spacing: the gap between two pills is PILL_GAP, and PILL_GAP equals
+ * the layout engine's inter-applet gap (the 8 px applet_status_gap()
+ * default that separates the logo from this group), so the whole left
+ * segment reads as one evenly spaced rhythm — no tighter inner gap.
  */
 #include "applets.h"
 
+/* The gap between consecutive pills.  Must equal the panel layout's
+ * inter-applet gap (applet_status_gap()'s non-powerline default, 8 px
+ * in Panel/panel.c) so logo→pills and pill→pill spacing are equal. */
+#define PILL_GAP 8
+
 /*
- * pill_widths() — measure every pill (the active one fits its label,
- * inactive ones stay square) and return the group's total width
- * including the 6 px gaps between pills.  Shared by the width hook and
- * draw() so measurement and painting can never disagree.  Measured
- * through Pango (gfont_text_width) so the three-segment layout engine
- * keeps working on the Cairo canvas.
+ * pill_widths() — measure every pill and return the group's total
+ * width.  Shared by the width hook and draw() so measurement and
+ * painting can never disagree.  Measured through Pango
+ * (gfont_text_width) so the two-segment layout engine keeps working
+ * on the Cairo canvas.
+ *
+ * The active pill fits its label, the others stay square chips;
+ * PILL_GAP between them, no trailing gap.
  */
 static int pill_widths(int pw[])
 {
     GFont *f = gfont_get(FONT_PANEL_BOLD);
     int total = 0;
+
     for (int i = 0; i < ws_count; i++) {
-        pw[i] = (i == ws_current) ? 20 + gfont_text_width(f, ws_names[i]) : 28;
+        pw[i] = (i == ws_current) ? 20 + gfont_text_width(f, ws_names[i])
+                                  : 28;
         if (pw[i] < 28)
             pw[i] = 28;
-        total += pw[i];
+        total += pw[i] + PILL_GAP;
     }
-    return total + 6 * (ws_count - 1);
+    total -= PILL_GAP;                         /* no trailing gap   */
+    return total;
 }
 
 int applet_pills_width(void)
@@ -46,9 +65,10 @@ int applet_pills_width(void)
  */
 int applet_pills_draw(Window w, int x)
 {
-    int H = panel_height();                  /* panel height, for centering */
     int pw[GALAXY_WS_MAX];
     (void)pill_widths(pw);                   /* widths match the measure */
+
+    int H = panel_height();                  /* panel height, for centering */
 
     for (int i = 0; i < ws_count; i++) {
         bool active = (i == ws_current);     /* the visible workspace?  */
@@ -80,9 +100,9 @@ int applet_pills_draw(Window w, int x)
         /* register the pill's hit rectangle (action = workspace) and
          * advance to the next one */
         panel_region_add(x, width, i);
-        x += width + 6;                      /* 6 px chip gap */
+        x += width + PILL_GAP;               /* the shared left-segment gap */
     }
-    return x - 6;                            /* no trailing gap */
+    return x - PILL_GAP;                     /* no trailing gap */
 }
 
 /*

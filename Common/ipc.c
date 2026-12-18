@@ -156,6 +156,8 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
                 "    <method name='Logout'/>\n"
                 "    <method name='GetState'>"
                 "<arg type='s' direction='out'/></method>\n"
+                "    <method name='GetNotificationHistory'>"
+                "<arg type='s' direction='out'/></method>\n"
                 "    <signal name='WorkspaceChanged'>"
                 "<arg type='i'/></signal>\n"
                 "    <signal name='LockChanged'>"
@@ -272,6 +274,38 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
              * array (derefing the array hands libdbus the string's
              * first eight bytes as the pointer — a segfault). */
             const char *reply = state;
+            dbus_message_append_args(r, DBUS_TYPE_STRING, &reply,
+                                    DBUS_TYPE_INVALID);
+        }
+        return r;
+    }
+    if (strcmp(member, "GetNotificationHistory") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m,
+                    "GetNotificationHistory takes no arguments");
+        /* the history ring, newest first, one line per record:
+         * "HH:MM app — title" (the body and urgency stay in the
+         * notification center; galaxyctl keeps to one screen line) */
+        GalaxyNotificationHistoryEntry h[20];
+        int n = notifications_history(h, 20);
+        char text[20 * 200];
+        size_t off = 0;
+        if (n == 0)
+            off += (size_t)snprintf(text + off, sizeof text - off,
+                                    "notification history is empty");
+        for (int i = 0; i < n && off < sizeof text; i++) {
+            time_t at = (time_t)(h[i].at_ms / 1000);
+            struct tm tmv;
+            localtime_r(&at, &tmv);
+            char when[16];
+            strftime(when, sizeof when, "%H:%M", &tmv);
+            off += (size_t)snprintf(text + off, sizeof text - off,
+                    "%s%s %s — %s", i ? "\n" : "", when,
+                    h[i].app_name, h[i].title);
+        }
+        DBusMessage *r = dbus_message_new_method_return(m);
+        if (r) {
+            const char *reply = text;
             dbus_message_append_args(r, DBUS_TYPE_STRING, &reply,
                                     DBUS_TYPE_INVALID);
         }

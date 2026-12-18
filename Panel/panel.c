@@ -1,5 +1,5 @@
 /*
- * panel.c — the top panel bar and its three-segment layout (Panel/).
+ * panel.c — the top panel bar and its two-segment layout (Panel/).
  *
  * The panel is a full-width, panel_height() tall override-redirect
  * strip at the top of the screen.  This file owns the bar itself and
@@ -7,21 +7,19 @@
  *
  *   1. Measure: every applet's width() hook reports its desired
  *      width (0 = hidden).
- *   2. Pack: the applets belong to three segments — left (logo,
- *      workspace pills), center (the focused-window title), right
- *      (the status group, tray, clock).  Each segment is packed into
- *      its own box and the three boxes are separated by SEG_GAP, so
- *      segments can never collide.
- *   3. Shed: when the three boxes do not fit the screen the title
- *      shrinks first (it truncates), then hides; after that the
- *      innermost applets of the wider side move into the overflow
- *      popover (Panel/popover.c) — a system-tray-style popup that
- *      slides out below the bar — until everything fits.  Pinned
- *      applets (the tray) never move.
+ *   2. Pack: the applets belong to two segments — left (logo,
+ *      workspace pills) and right (the status group, tray, clock).
+ *      Each segment is packed into its own box and the two boxes are
+ *      separated by SEG_GAP, so segments can never collide.
+ *   3. Shed: when the two boxes do not fit the screen, the innermost
+ *      applets of the wider side move into the overflow popover
+ *      (Panel/popover.c) — a system-tray-style popup that slides out
+ *      below the bar — until everything fits.  Pinned applets (the
+ *      tray) never move.
  *   4. Glide: applet positions are animated toward their layout
  *      targets by panel_tick() (shared exp-approach easing), so when
- *      a tray icon docks, a pill widens or the title changes, the
- *      whole bar reshuffles smoothly instead of snapping.
+ *      a tray icon docks or a pill widens, the whole bar reshuffles
+ *      smoothly instead of snapping.
  *
  * Content lives in Applets/ and is composed through the
  * g_panel_applets registry in Applets/applets.c.
@@ -37,13 +35,13 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
+#include "../Applets/applets.h"
 
 /* Layout constants — the geometry contract of the bar. */
 #define PANEL_EDGE  14     /* outer margin from the screen edges       */
 #define APPLET_GAP   8     /* gap between applets inside a segment     */
 #define SEG_GAP     24     /* guaranteed gap between segment boxes     */
 #define CHEVRON_W   26     /* the overflow chevron chip                */
-#define TITLE_MIN   64     /* the center box's floor before it hides   */
 #define MAX_APPLETS 16     /* registry capacity for layout state       */
 
 /* Per-applet layout state, indexed like g_panel_applets. */
@@ -63,9 +61,6 @@ static int napplets(void)
     return g_panel_applet_count < MAX_APPLETS
         ? g_panel_applet_count : MAX_APPLETS;
 }
-
-/* The center segment's box (the title applet centers inside it). */
-static int s_center_x, s_center_w;
 
 /* Overflow chevron per side segment: x position, -1 when absent. */
 static int s_chev_x[2];
@@ -107,6 +102,12 @@ static int s_displayed_fps = -1;
 static double s_hover[MAX_APPLETS];    /* eased glow intensity 0..1     */
 static double s_hover_target[MAX_APPLETS];
 static bool   s_pressed[MAX_APPLETS];
+static int    s_hovered_applet = -1;
+static int    s_hovered_action = -1;
+static int    s_pressed_applet = -1;
+static int    s_pressed_action = -1;
+static bool   s_status_first[MAX_APPLETS];
+static bool   s_status_last[MAX_APPLETS];
 
 /* The on-bar bounding rectangle of each applet's regions — where its
  * hover glow paints.  Refreshed by every region registration. */
@@ -228,6 +229,31 @@ int panel_hit_action(void)
     return s_last_action;
 }
 
+int panel_hover_action(void)
+{
+    if (g_region_window != g_panel_win ||
+            s_region_applet != s_hovered_applet)
+        return -1;
+    return s_hovered_action;
+}
+
+double panel_hover_amount(void)
+{
+    if (g_region_window != g_panel_win || s_region_applet < 0 ||
+            s_region_applet >= MAX_APPLETS)
+        return 0.0;
+    return s_hover[s_region_applet];
+}
+
+int panel_pressed_action(void)
+{
+    if (g_region_window != g_panel_win ||
+            s_region_applet != s_pressed_applet ||
+            s_pressed_applet < 0 || !s_pressed[s_pressed_applet])
+        return -1;
+    return s_pressed_action;
+}
+
 /*
  * panel_region_lookup() — which applet's rectangle on window <w>
  * contains (x, y)?  Shared by the bar's own routing and by the
@@ -272,7 +298,7 @@ static bool seg_has_overflow(PanelSegment seg, const int *want,
  */
 static int seg_content(PanelSegment seg, const int *want, const bool *over)
 {
-    int w = 0, n = 0;
+    int w = 0, n = 0, prev = -1;
     bool overflowed = false;
     for (int i = 0; i < napplets(); i++) {
         if (g_panel_applets[i].segment != seg || !want[i])
@@ -281,13 +307,14 @@ static int seg_content(PanelSegment seg, const int *want, const bool *over)
             overflowed = true;
             continue;
         }
+        if (n)
+            w += applet_status_gap(prev, i);   /* 0 between powerline  */
         w += want[i];
         n++;
+        prev = i;
     }
-    if (n)
-        w += APPLET_GAP * (n - 1);
     if (overflowed)
-        w += CHEVRON_W + (n ? APPLET_GAP : 0);
+        w += CHEVRON_W + (n ? applet_status_gap(prev, -1) : 0);
     return w;
 }
 
@@ -335,7 +362,7 @@ static int pick_shed(const int *want, const bool *over, bool *from_left)
 }
 
 /*
- * layout() — measure every applet, pack the three segments into
+ * layout() — measure every applet, pack the two segments into
  * non-overlapping boxes, decide what overflows, and assign each
  * visible applet its target x.  Runs on every panel_update(); cheap
  * (the applets' measurements are time-gated snapshots).
@@ -350,68 +377,41 @@ static void layout(void)
     for (int i = 0; i < n && i < MAX_APPLETS; i++)
         want[i] = A[i].width ? A[i].width() : 0;
 
-    /* the center segment is the (single) title; its box is flexible */
-    int cw = 0;
-    for (int i = 0; i < n; i++)
-        if (A[i].segment == SEG_CENTER)
-            cw += want[i];
-
     /*
-     * Shed loop.  Order of last resort: shrink the title to TITLE_MIN,
-     * hide it entirely, then move the innermost applets of the wider
-     * side into the popover until the three boxes fit.
+     * Shed loop.  Order of last resort: move the innermost applets
+     * of the wider side into the popover until the two boxes fit.
      */
     for (;;) {
         int lw = seg_content(SEG_LEFT, want, over);
         int rw = seg_content(SEG_RIGHT, want, over);
-        int avail = sw - 2 * PANEL_EDGE - 2 * SEG_GAP;
-        if (lw + cw + rw <= avail)
+        int avail = sw - 2 * PANEL_EDGE - SEG_GAP;
+        if (lw + rw <= avail)
             break;                          /* everything fits */
 
-        if (cw > TITLE_MIN) {
-            cw = TITLE_MIN;                 /* 1st: truncate the title */
-            continue;
-        }
-        if (cw > 0) {
-            cw = 0;                         /* 2nd: hide the title    */
-            continue;
-        }
         bool from_left;
         int i = pick_shed(want, over, &from_left);
         if (i < 0)
             break;      /* pathological (tiny screen): nothing left   */
-        over[i] = true;                     /* 3rd: into the popover  */
+        over[i] = true;                     /* into the popover  */
     }
 
     /* Side boxes: left grows from the left edge, right from the right. */
     int lw = seg_content(SEG_LEFT, want, over);
     int rw = seg_content(SEG_RIGHT, want, over);
 
-    /* Center box: centered, then clamped away from the side boxes.
-     * By construction of the shed loop these clamps are no-ops for
-     * any sane screen; they keep the segments from colliding even on
-     * pathological ones. */
-    s_center_w = cw;
-    s_center_x = sw / 2 - cw / 2;
-    int left_end = PANEL_EDGE + lw + SEG_GAP;
-    int right_start = sw - PANEL_EDGE - rw - SEG_GAP;
-    if (s_center_x < left_end)
-        s_center_x = left_end;
-    if (s_center_x + s_center_w > right_start) {
-        s_center_w = right_start - s_center_x;
-        if (s_center_w < 0)
-            s_center_w = 0;
-    }
-
     /* Assign target positions. */
     s_chev_x[0] = s_chev_x[1] = -1;
 
     int cursor = PANEL_EDGE;                /* left segment           */
+    int prev = -1;
     for (int i = 0; i < n; i++) {
         if (A[i].segment != SEG_LEFT || !want[i] || over[i])
             continue;
+        if (prev >= 0)
+            cursor += applet_status_gap(prev, i);
         s_target[i] = cursor;
-        cursor += want[i] + APPLET_GAP;
+        cursor += want[i];
+        prev = i;
     }
     if (seg_has_overflow(SEG_LEFT, want, over))
         s_chev_x[0] = cursor;       /* seg_content() reserves a gap before it */
@@ -419,13 +419,17 @@ static void layout(void)
     cursor = sw - PANEL_EDGE - rw;          /* right segment          */
     if (seg_has_overflow(SEG_RIGHT, want, over)) {
         s_chev_x[1] = cursor;
-        cursor += CHEVRON_W + APPLET_GAP;
+        cursor += CHEVRON_W + applet_status_gap(-1, -1);
     }
+    prev = -1;
     for (int i = 0; i < n; i++) {
         if (A[i].segment != SEG_RIGHT || !want[i] || over[i])
             continue;
+        if (prev >= 0)
+            cursor += applet_status_gap(prev, i);
         s_target[i] = cursor;
-        cursor += want[i] + APPLET_GAP;
+        cursor += want[i];
+        prev = i;
     }
 
     /* Commit: remember which applets overflow and seed animation. */
@@ -525,12 +529,44 @@ static void paint(void)
     /* applets at their animated positions; each draw hook registers
      * its clickable rectangles into the shared hit-region table */
     panel_region_begin(w);
-    for (int i = 0; i < napplets(); i++) {
-        if (s_over[i])
-            continue;                       /* lives in the popover   */
-        int x = (int)(s_cur[i] + 0.5);
-        panel_region_applet(i);
-        g_panel_applets[i].draw(w, x);
+    {
+        bool run_open = true;               /* any status applet yet? */
+        for (int i = 0; i < napplets(); i++) {
+            if (s_over[i]) {
+                s_status_first[i] = s_status_last[i] = false;
+                continue;                   /* lives in the popover   */
+            }
+            if (g_panel_applets[i].status_applet) {
+                applet_status_run_first(run_open);
+                s_status_first[i] = run_open;
+                /* the run continues only when the very next visible
+                 * applet is also a status applet (registry order ==
+                 * on-bar order); the powerline tray bridges this run,
+                 * while other modules close it with a flush edge. */
+                bool closer = true;
+                for (int j = i + 1; j < napplets(); j++) {
+                    if (s_over[j] || s_want[j] <= 0)
+                        continue;
+                    bool tray_joiner = applet_status_powerline() &&
+                            strcmp(g_panel_applets[j].name, "tray") == 0;
+                    closer = !g_panel_applets[j].status_applet &&
+                             !tray_joiner;
+                    break;
+                }
+                s_status_last[i] = closer;
+                applet_status_run_last(closer);
+                run_open = false;
+            } else {
+                s_status_first[i] = s_status_last[i] = false;
+                bool tray_joiner = applet_status_powerline() &&
+                        strcmp(g_panel_applets[i].name, "tray") == 0 &&
+                        s_want[i] > 0;
+                run_open = tray_joiner ? false : true;
+            }
+            int x = (int)(s_cur[i] + 0.5);
+            panel_region_applet(i);
+            g_panel_applets[i].draw(w, x);
+        }
     }
 
     /* hover glow and press feedback over the applets' rectangles */
@@ -540,12 +576,20 @@ static void paint(void)
             glow = 1.0;                     /* full while pressed       */
         if (glow <= 0.02 || s_rect_x1[i] <= s_rect_x0[i])
             continue;
-        GalaxyColor tint = s_pressed[i]
-            ? gcolor(0, 0, 0, (int)(0x50 * glow))
-            : gcolor(255, 255, 255, (int)(0x20 * glow));
-        gdraw_round_rect(w, tint, (GalaxyColor){0},
-                         s_rect_x0[i], 2, s_rect_x1[i] - s_rect_x0[i],
-                         H - 4, 6);
+        if (applet_status_powerline() && g_panel_applets[i].status_applet) {
+            GalaxyColor tint = s_pressed[i]
+                ? gcolor(0, 0, 0, (int)(0x50 * glow))
+                : gcolor(255, 255, 255, (int)(0x38 * glow));
+            applet_status_chevron_overlay(w, (int)(s_cur[i] + 0.5),
+                    s_want[i], tint, s_status_first[i], s_status_last[i]);
+        } else {
+            GalaxyColor tint = s_pressed[i]
+                ? gcolor(0, 0, 0, (int)(0x50 * glow))
+                : gcolor(255, 255, 255, (int)(0x20 * glow));
+            gdraw_round_rect(w, tint, (GalaxyColor){0},
+                             s_rect_x0[i], 2, s_rect_x1[i] - s_rect_x0[i],
+                             H - 4, 6);
+        }
     }
 
     /* the overflow chevrons (regions carry their segment as action) */
@@ -689,7 +733,7 @@ void panel_resize(void)
  * content_tick_applet() — does this applet's painted content change on
  * the main loop's once-per-second cadence (clock, sysmon, fps), or
  * through a panel_update() call whose layout is otherwise unchanged?
- * The title, audio and battery can have a same-width text change —
+ * The audio and battery can have a same-width text change —
  * which the layout diff in panel_update() cannot see — pushed by an
  * event that the time heuristic cannot tell apart from the clock
  * tick, so their spans are always included in a tick pass too:
@@ -700,8 +744,9 @@ static bool content_tick_applet(int i)
 {
     const char *n = g_panel_applets[i].name;
     return strcmp(n, "clock") == 0 || strcmp(n, "sysmon") == 0 ||
-           strcmp(n, "fps") == 0 || strcmp(n, "title") == 0 ||
-           strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0;
+           strcmp(n, "fps") == 0 ||
+           strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0 ||
+           strcmp(n, "kbd") == 0 || strcmp(n, "notify") == 0;
 }
 
 /*
@@ -717,7 +762,7 @@ static bool content_tick_applet(int i)
  *
  *   - a MOVED or RESHAPED applet damages its old span (snapshotted
  *     before the relayout) and its new one — workspace switch, tray
- *     docking, title resize, applets re-homed into the popover;
+ *     docking, applets re-homed into the popover;
  *   - the per-second applets' spans are damaged on the clock-tick
  *     call, where only their content changed;
  *   - anything else — the first layout, a config generation change
@@ -931,13 +976,6 @@ void panel_tick(void)
     popover_tick();
 }
 
-/* The center segment's current box (panel-local x + width). */
-void panel_center_box(int *x, int *w)
-{
-    *x = s_center_x;
-    *w = s_center_w;
-}
-
 /* Is applet <i> currently living in the overflow popover? */
 bool panel_applet_overflows(int i)
 {
@@ -995,6 +1033,8 @@ void panel_click(const GalaxyPointerEvent *ev)
     int action = r->action;
     s_last_action = action;
     s_pressed[applet] = true;                 /* press feedback          */
+    s_pressed_applet = applet;
+    s_pressed_action = action;
     paint_dirty(applet, -1);
     if (g_panel_applets[applet].click)
         g_panel_applets[applet].click();
@@ -1011,8 +1051,7 @@ void panel_motion(const GalaxyPointerEvent *ev)
         return;
     const HitRegion *r = region_find(g_panel_win, ev->x, ev->y);
     int target = (r && r->applet >= 0) ? r->applet : -1;
-    if (target >= 0 && strcmp(g_panel_applets[target].name, "pills") == 0)
-        target = -1;
+    int action = target >= 0 ? r->action : -1;
 
     int previous = -1;
     for (int i = 0; i < napplets(); i++) {
@@ -1020,6 +1059,10 @@ void panel_motion(const GalaxyPointerEvent *ev)
             previous = i;
         s_hover_target[i] = (i == target) ? 1.0 : 0.0;
     }
+    bool action_changed = target >= 0 && target == previous &&
+                          action != s_hovered_action;
+    s_hovered_applet = target;
+    s_hovered_action = target >= 0 ? action : -1;
     if (target != previous) {
         /* seed the new glow instantly visible at ~0.15 so the user
          * sees the hover before the easing warms up */
@@ -1029,6 +1072,8 @@ void panel_motion(const GalaxyPointerEvent *ev)
             paint_dirty(previous, target);
         else if (target >= 0)
             paint_dirty(target, -1);
+    } else if (action_changed) {
+        paint_dirty(target, -1);
     }
 }
 
@@ -1041,6 +1086,8 @@ void panel_leave(void)
         s_hover_target[i] = 0.0;
         s_pressed[i] = false;
     }
+    s_hovered_applet = s_hovered_action = -1;
+    s_pressed_applet = s_pressed_action = -1;
 }
 
 /*
@@ -1057,4 +1104,5 @@ void panel_release(const GalaxyPointerEvent *ev)
             paint_dirty(i, -1);
         }
     }
+    s_pressed_applet = s_pressed_action = -1;
 }

@@ -68,7 +68,7 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr,
                 "usage: galaxyctl launcher|settings|ws N|dnd on|off|"
-                "lock|suspend|poweroff|reboot|logout|state|reload\n");
+                "lock|suspend|poweroff|reboot|logout|state|history|reload\n");
         return 1;
     }
     if (strcmp(argv[1], "launcher") == 0)        call("OpenLauncher", 0, nullptr);
@@ -84,6 +84,8 @@ int main(int argc, char **argv)
         call("SwitchWorkspace", atoi(argv[2]), nullptr);
     else if (strcmp(argv[1], "dnd") == 0 && argc > 2)
         call("SetDnd", 0, argv[2]);
+    else if (strcmp(argv[1], "history") == 0)
+        call("GetNotificationHistory", 0, nullptr);
     else {
         fprintf(stderr, "galaxyctl: unknown command '%s'\n", argv[1]);
         return 1;

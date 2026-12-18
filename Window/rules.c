@@ -12,9 +12,10 @@
  * A rule value is a comma-separated list of properties:
  *   workspace N   place the window on workspace N (1-based)
  *   floating      never tile it: keep its own geometry
+ *   sticky        pin it to every workspace (_NET_WM_STATE_STICKY)
  *   size WxH      resize it to W x H
  * Unknown properties are ignored (with a log line), so a typo cannot
- * break window management.  Rules apply at manage time only — they set
+ * break window management. Rules apply at manage time only — they set
  * the window's initial state, they are not enforced afterwards.
  */
 #include "galaxy/galaxy.h"
@@ -72,17 +73,13 @@ static void apply_property(Client *c, const char *prop)
         prop++;
     if (strncmp(prop, "workspace ", 10) == 0) {
         int ws = atoi(prop + 10) - 1;         /* the rule is 1-based */
-        if (ws >= 0 && ws < ws_count && ws != c->ws) {
-            c->ws = ws;
-            if (g_focused == c) {             /* focus left with it */
-                g_focused = nullptr;
-                XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot,
-                               CurrentTime);
-                ewmh_update_active();
-            }
-        }
+        if (ws >= 0 && ws < ws_count && ws != c->ws)
+            c->ws = ws;   /* wm_manage() hides the frame when it maps
+                            * on a workspace that is not in view */
     } else if (strcasecmp(prop, "floating") == 0) {
         c->floating = true;
+    } else if (strcasecmp(prop, "sticky") == 0) {
+        c->sticky = true;        /* pinned to every workspace at birth */
     } else if (strncasecmp(prop, "size ", 5) == 0) {
         int w = 0, h = 0;
         if (parse_size(prop + 5, &w, &h)) {

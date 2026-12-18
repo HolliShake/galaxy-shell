@@ -488,6 +488,11 @@ struct Client {
     bool     extents_valid;      /* _GTK_FRAME_EXTENTS read and sane       */
     bool     shaped_by_wm;       /* we set a Bounding shape on the client  */
     int      ws;
+    bool     sticky;            /* _NET_WM_STATE_STICKY: on every desktop  */
+    bool     shades;            /* hidden BY show-desktop (that mode alone  */
+                                /* restores it)                            */
+    int      fs_monitors[4];    /* _NET_WM_FULLSCREEN_MONITORS T/B/L/R     */
+    bool     fs_monitors_set;   /* the client sent the message             */
     bool     floating;
     bool     transient;
     bool     dock;               /* _NET_WM_WINDOW_TYPE_DOCK: unframed     */
@@ -546,6 +551,17 @@ enum {
 void wm_snap(Client *c, int zone);
 void wm_set_fullscreen(Client *c, bool on);
 void wm_set_maximized(Client *c, bool on);
+/* Sticky windows + show desktop (Sec 7): wm_set_sticky() pins a window
+ * to every workspace (_NET_WM_STATE_STICKY, desktop 0xFFFFFFFF);
+ * wm_show_desktop() toggles the EWMH show-desktop mode — every visible
+ * window of the current workspace minimized, toggling back restores
+ * exactly the windows the mode hid. */
+void wm_set_sticky(Client *c, bool on);
+void wm_show_desktop(bool on);
+bool wm_showing_desktop(void);
+/* Per-window rules from galaxy.conf [rules] (Window/rules.c): applied
+ * at manage time, matched by WM_CLASS — workspace, floating, size. */
+void wm_apply_rules(Client *c);
 void wm_update_title(Client *c);
 void wm_cycle_focus(int dir);
 void wm_minimize(Client *c);     /* genie-warp down into the taskbar      */
@@ -632,6 +648,13 @@ void ewmh_set_frame_extents(Client *c);
 bool ewmh_mapped_fullscreen(Window w);
 /* true when <w> maps asking to be left out of taskbars */
 bool ewmh_mapped_skip_taskbar(Window w);
+/* true when <w> maps with _NET_WM_STATE_STICKY already set */
+bool ewmh_mapped_sticky(Window w);
+/* publish the _NET_SHOWING_DESKTOP root hint after the mode changed */
+void ewmh_update_showing_desktop(void);
+/* the rectangle a fullscreen surface of <c> covers: the union of the
+ * client's _NET_WM_FULLSCREEN_MONITORS outputs, or the whole screen */
+void ewmh_fullscreen_geometry(Client *c, int *x, int *y, int *w, int *h);
 /* the usable work area: screen minus panel, dock band and external
  * struts (_NET_WM_STRUT_PARTIAL reservations of dock clients) */
 void ewmh_workarea(int *x, int *y, int *w, int *h);
@@ -747,14 +770,13 @@ void wallpaper_shutdown(void);                 /* free the backdrop        */
 /* Panel (Panel/panel.c + Panel/popover.c)                               */
 /* ------------------------------------------------------------------ */
 
-/* The bar is divided into three segments — left, center, right — that
- * are guaranteed never to collide: the layout engine measures every
+/* The bar is divided into two segments — left and right — that are
+ * guaranteed never to collide: the layout engine measures every
  * applet, packs each segment into its own box, and moves anything a
  * segment cannot fit into the overflow popover (Panel/popover.c), a
  * system-tray-style popup that slides out below the bar. */
 typedef enum {
     SEG_LEFT = 0,                            /* logo, workspace pills      */
-    SEG_CENTER,                              /* focused-window title        */
     SEG_RIGHT,                               /* status group, tray, clock   */
 } PanelSegment;
 
@@ -816,13 +838,14 @@ void panel_region_begin(Window w);
 void panel_region_applet(int index);   /* set the registration context */
 void panel_region_add(int x, int wd, int action);
 int  panel_hit_action(void);
+/* Current bar-applet hover/press state, available while that applet
+ * draws.  Multi-part applets use the action to style one part at a time. */
+int  panel_hover_action(void);
+double panel_hover_amount(void);
+int  panel_pressed_action(void);
 /* Which applet's region on window <w> contains (x, y)?  Shared by the
  * bar's routing and the popover's (the one table, two windows). */
 bool panel_region_lookup(Window w, int x, int y, int *applet, int *action);
-
-/* The center segment's current box (panel-local x + width); the title
- * applet centers and truncates itself inside it. */
-void panel_center_box(int *x, int *w);
 
 /* Screen x under which the popover should appear (the overflowing
  * segment's chevron), or -1 when nothing overflows. */
@@ -878,6 +901,29 @@ bool session_menu_is_window(GWindow window);
 void session_menu_button(const GalaxyPointerEvent *event);
 void session_menu_expose(GWindow window);
 void session_menu_shutdown(void);
+
+/* Applets/calendar.c — the month-calendar popup on the clock chip. */
+void calendar_toggle(int anchor_x, int anchor_w);
+bool calendar_is_window(GWindow window);
+void calendar_button(const GalaxyPointerEvent *event);
+void calendar_expose(GWindow window);
+void calendar_shutdown(void);
+
+/* Applets/notify.c — the notification-center popup (bell chip):
+ * history list + do-not-disturb toggle. */
+void notify_popup_toggle(void);
+bool notify_popup_is_window(GWindow window);
+void notify_popup_button(const GalaxyPointerEvent *event);
+void notify_popup_expose(GWindow window);
+void notify_applet_shutdown(void);
+int  applet_notify_width(void);
+int  applet_notify_draw(Window w, int x);
+void applet_notify_click(void);
+
+/* Applets/kbd.c — keyboard-layout indicator (XKB group badge). */
+int  applet_kbd_width(void);
+int  applet_kbd_draw(Window w, int x);
+void applet_kbd_click(void);
 
 extern Window g_panel_win;
 
@@ -1032,8 +1078,9 @@ void sni_gtk_warmup(void);
  * table the draw hooks filled. */
 typedef struct PanelApplet {
     const char *name;                       /* applet id, for Docs/debug  */
-    PanelSegment segment;                    /* which third of the bar     */
+    PanelSegment segment;                    /* which side of the bar       */
     bool pinned;                             /* never moves to the popover */
+    bool status_applet;                      /* powerline-restylable mod.  */
     int  (*width)(void);                     /* desired width; 0 = hidden  */
     int  (*draw)(Window w, int x);           /* paint at x; return end     */
     void (*click)(void);                    /* action for the last hit    */
