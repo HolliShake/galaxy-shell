@@ -396,7 +396,6 @@ static void layout(void)
     }
 
     /* Side boxes: left grows from the left edge, right from the right. */
-    int lw = seg_content(SEG_LEFT, want, over);
     int rw = seg_content(SEG_RIGHT, want, over);
 
     /* Assign target positions. */
@@ -511,6 +510,11 @@ static void paint(void)
      * The canvas flattens translucent colours on the non-composited
      * path, so a glass bar stays an opaque solid there. */
     int glass = cfg_int("panel.alpha", 0, 0, 100);
+    /* the frosted-blur backdrop rides under a translucent bar */
+    if (glass > 0)
+        compositor_set_glass(w, 0, 0, sw, panel_height());
+    else
+        compositor_clear_glass(w);
     if (glass > 0) {
         int a8 = glass * 255 / 100;        /* 100% -> 0xff, straight alpha */
         GalaxyColor base = theme_color_alpha(PAL_PANEL, a8);

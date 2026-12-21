@@ -53,7 +53,7 @@ void wm_arrange(void)
     /* The usable work area: below the panel, clear of reserved dock and
      * external strut bands (ewmh_workarea). */
     int wx, wy, ww, wh;
-    ewmh_workarea(&wx, &wy, &ww, &wh);
+    wm_workarea(&wx, &wy, &ww, &wh);
     const int ax = wx + outer_gap;
     const int ay = wy + outer_gap;
     const int aw = ww - 2 * outer_gap;

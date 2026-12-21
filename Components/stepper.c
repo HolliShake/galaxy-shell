@@ -18,7 +18,7 @@ bool galaxy_stepper_init(GalaxyStepper *stepper, int right, int y, int h,
     if (length >= sizeof stepper->value)
         return false;
 
-    XftFont *font = font_get(FONT_PANEL);
+    GFont *font = font_get(FONT_PANEL);
     int value_w = text_width(font, value);
     if (value_w < 0 || value_w > INT_MAX - 2 * STEPPER_BUTTON_W -
                                       2 * STEPPER_GAP)
@@ -69,7 +69,7 @@ void galaxy_stepper_draw(Window window, const GalaxyStepper *stepper)
         galaxy_cairo_end(&canvas);
     }
 
-    XftFont *font = font_get(FONT_PANEL);
+    GFont *font = font_get(FONT_PANEL);
     int baseline = component_text_baseline(font, stepper->y, stepper->h);
     draw_text(window, font,
               stepper->x + STEPPER_BUTTON_W / 2 - text_width(font, "-") / 2,

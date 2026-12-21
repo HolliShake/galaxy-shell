@@ -88,6 +88,8 @@ static unsigned long s_osd_last_tick;
 static void draw_osd(Osd *o)
 {
     gdraw_clear(o->w);
+    /* frosted-blur backdrop behind the bubble's glass */
+    compositor_set_glass(o->w, o->x, o->y, o->wd, o->ht);
 
     /* urgency-coded outline: critical (danger) · low (quiet frame) ·
      * normal (the primary accent) */
@@ -223,6 +225,7 @@ static void osd_destroy(Osd **slot)
     Osd *o = *slot;
     if (!o)
         return;
+    compositor_clear_glass(o->w);
     backend_surface_destroy(o->w);
     gdraw_forget(o->w);                         /* drop the canvas */
     if (o->icon)

@@ -205,6 +205,9 @@ void    backend_surface_destroy(GWindow w);
  * click-through (the wallpaper / scrim pattern). */
 void    backend_surface_input_region(GWindow w, const GalaxyRect *rects,
                                      int count);
+/* The surface's current geometry (the canvas layer's X11 query
+ * replacement).  False when the handle is unknown. */
+bool    galaxy_surface_size(GWindow w, int *width, int *height);
 
 /* ------------------------------------------------------------------ */
 /* The backend vtable                                                  */
@@ -266,32 +269,36 @@ typedef struct GalaxyBackend {
     bool   (*lock_screen)(void);          /* false: no lock yet       */
 } GalaxyBackend;
 
-/* The active backend, set by backend_x11_init() (Backend/backend_x11.c)
- * — the only global the UI modules see.  Never null after main(). */
+/* The active backend, set by backend_wayland_init()
+ * (Backend/backend_wayland.c) — the only global the UI modules see.
+ * Never null after main(). */
 extern GalaxyBackend *backend;
 
 /* ------------------------------------------------------------------ */
-/* X11 backend lifecycle (Backend/backend_x11.c)                       */
+/* Wayland backend lifecycle (Backend/backend_wayland.c)              */
 /* ------------------------------------------------------------------ */
 
-/* Connect, claim the globals (dpy, root, sw/sh, ARGB visual) and
- * install the vtable.  Returns false if the display is unreachable. */
-bool backend_x11_init(void);
+/* Boot the wlroots server (backend, renderer, scene, seat, xdg-shell,
+ * XWayland), claim the WAYLAND_DISPLAY socket and install the vtable.
+ * Returns false when no display can be started. */
+bool backend_wayland_init(void);
 
 /* Theme plumbing that needs the CONFIG: the session environment
  * (GTK_THEME, XDG_DATA_DIRS, the ~/.config gtk symlinks) and the
- * XSETTINGS manager claim (Net/ThemeName & friends from [gtk]/[icons]).
- * main() calls this once, right AFTER config_load(). */
-void backend_x11_theme_init(void);
+ * XSETTINGS manager claim on the XWayland display (Net/ThemeName &
+ * friends from [gtk]/[icons]).  main() calls this once, right AFTER
+ * config_load().  A no-op while XWayland is down. */
+void backend_wayland_theme_init(void);
 
 /* Live theme switch: re-publish XSETTINGS (fresh serial) when the
- * config generation moved; no-op when nothing changed or when another
- * manager owns the selection.  Called once per second from the loop. */
-void backend_x11_xsettings_refresh(void);
+ * config generation moved; no-op when nothing changed, when XWayland
+ * is down, or when another manager owns the selection.  Called once
+ * per second from the loop. */
+void backend_wayland_xsettings_refresh(void);
 
-/* A fresh X server timestamp (PropertyNotify trick) for input-focus
- * and similar requests from shell modules; CurrentTime on failure. */
-GalaxyTime backend_x11_timestamp(void);
+/* Dispatch the wlroots event sources once (the main loop calls this
+ * on loop readability and once per iteration). */
+void backend_wayland_dispatch(int timeout_ms);
 
 /* Convenience initializer of a GalaxySurfaceDesc (all-flags form). */
 static inline GalaxySurfaceDesc surface_desc(int x, int y, int wd, int ht,

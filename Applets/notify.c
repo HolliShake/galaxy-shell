@@ -173,7 +173,8 @@ void notify_popup_toggle(void)
     if (y < 8)
         y = 8;
     backend_surface_move(s_window, x, y);
-    XMapRaised(dpy, s_window);
+    backend_surface_raise(s_window);
+    backend_surface_map(s_window);
     s_mapped = true;
     if (!backend->grab_pointer(s_window,
                                GEM_PRESS | GEM_RELEASE | GEM_MOTION)) {

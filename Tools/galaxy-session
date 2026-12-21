@@ -83,9 +83,13 @@ fi
 
 session_desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-${XDG_SESSION_DESKTOP:-}}}"
 export GALAXY_SESSION=1
-# This is an X11 session even when the display manager or user manager
-# inherited a Wayland backend preference from another session.
-export GDK_BACKEND=x11
+# This is a Wayland session: GalaxyShell *is* the compositor.  Forcing
+# GDK_BACKEND=wayland keeps GTK apps native Wayland clients even when
+# the display manager or user manager inherited an x11 preference from
+# another session; X11-only apps go through the shell's XWayland.
+export GDK_BACKEND=wayland
+# The compositor picks its own fresh socket; forget any compositor we
+# were nested in (the DRM backend takes over the seat).
 unset WAYLAND_DISPLAY
 # Unified desktop: the shell owns every window's decoration (forced
 # internal Material frames, never lifted by any client request).  GTK3
@@ -182,7 +186,7 @@ export XCURSOR_PATH="$xcursor_path"
 export XDG_CURRENT_DESKTOP="Galaxy:GNOME"
 export XDG_SESSION_DESKTOP="galaxyshell"
 export DESKTOP_SESSION="galaxyshell"
-export XDG_SESSION_TYPE="x11"
+export XDG_SESSION_TYPE="wayland"
 
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     if ! dbus-update-activation-environment --systemd --all; then
@@ -190,7 +194,7 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     fi
 elif command -v systemctl >/dev/null 2>&1; then
     if ! systemctl --user import-environment \
-        DISPLAY XAUTHORITY GALAXY_SESSION GDK_BACKEND GTK_CSD GTK_THEME GTK_THEME_PATH \
+        GALAXY_SESSION GDK_BACKEND GTK_CSD GTK_THEME GTK_THEME_PATH \
         XCURSOR_THEME XCURSOR_PATH \
             XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
             XDG_SESSION_TYPE; then

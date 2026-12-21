@@ -1,12 +1,17 @@
 /*
  * galaxy.h — GalaxyShell internal header: the module contract.
  *
- * GalaxyShell is a galaxy-themed X11 desktop shell written from scratch in
- * C23 against raw Xlib — no GTK, no Qt, no existing WM/compositor code.  One
- * process, one X connection, one event loop.  The visual identity is
- * **Gruvbox colors with Material-inspired surfaces**: fixed dark
- * palette, typography and shapes, frosted-glass blur, plus the procedural
- * static nebula wallpaper and aurora curtains.
+ * GalaxyShell is a galaxy-themed desktop shell written from scratch in
+ * C23 — a native Wayland compositor on wlroots (Backend/backend_wayland.c),
+ * one process, one event loop, no GTK or Qt shell runtime.  The visual
+ * identity is **Gruvbox colors with Material-inspired surfaces**: fixed
+ * dark palette, typography and shapes, frosted-glass blur, plus the
+ * procedural static nebula wallpaper and aurora curtains.
+ *
+ * XWayland (wlroots) keeps legacy X11 apps alive and hosts the XEmbed
+ * system-tray protocol (Applets/tray.c), which is why a handful of X
+ * types remain visible in shared signatures — the display server this
+ * shell runs on, however, is pure wlroots.
  *
  * Configuration (galaxy.conf, XDG paths — see Common/config.c and
  * galaxy.conf.example) controls the fonts, color scheme, blur and window
@@ -16,8 +21,8 @@
  * Directory map:
  *   Include/galaxy/  this header — every cross-module type and function
  *   Common/          global state, theme engine, config, icon themes, util
- *   Compositor/      manual-redirect compositor + procedural wallpaper
- *   Window/          window manager core, frames, tiling, EWMH/ICCCM
+ *   Compositor/      wlroots scene compositor + procedural wallpaper
+ *   Window/          window manager core, frames, tiling
  *   Panel/           the top panel bar (window + layout container)
  *   Applets/         the individual panel applets (logo, pills, title,
  *                    tray, clock) and their registry
@@ -26,11 +31,11 @@
  *                    running indicators, minimize/restore animation
  *   Launcher/        .desktop scanner + full-screen run dialog
  *   OSD/             notification bubbles, workspace/alt-tab pills
- *   Tools/           xshot (screenshots), galaxy-test (test harness)
- *   Tests/           smoke.sh — full Xvfb run with screenshots
+ *   Tools/           galaxy-screenshot, galaxy-test (test harness)
+ *   Tests/           smoke.sh — headless wlroots run with screenshots
  *
- * Include order note: this header includes the C runtime and X headers
- * once so modules stay lean; it is safe to include everywhere.
+ * Include order note: this header includes the C runtime once so modules
+ * stay lean; it is safe to include everywhere.
  */
 #ifndef GALAXY_GALAXY_H
 #define GALAXY_GALAXY_H
@@ -54,16 +59,24 @@
 #include "default_config_value.h"
 #include "galaxy/backend.h"    /* GWindow, GalaxyEvent, surfaces, backend */
 
-/* Cairo image surfaces are passed around by reference; the tiny
- * forward declaration keeps this header free of <cairo.h>. */
-typedef struct _cairo_surface cairo_surface_t;
-
+/* The XWayland connection's types stay visible in a few shared
+ * signatures (XRenderColor is the palette type, Window/Time are
+ * opaque handles on the tray path); the Xlib Display itself only
+ * exists while XWayland runs (Applets/tray.c, Backend/xwayland.c). */
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
-#include <X11/cursorfont.h>
 #include <X11/extensions/Xrender.h>
-#include <X11/Xft/Xft.h>
+
+/* The Pango font handle (Common/draw.c) — the Xft replacement. */
+typedef struct GFont GFont;
+
+/* Cairo image surfaces are passed around by reference; the tiny
+ * forward declaration keeps this header free of <cairo.h>. */
+typedef struct _cairo_surface cairo_surface_t;
+typedef struct _cairo cairo_t;
+
+#include <X11/cursorfont.h>     /* XC_* shape ids (galaxy_set_cursor) */
 
 /* ------------------------------------------------------------------ */
 /* Shell constants                                                     */
@@ -84,18 +97,18 @@ typedef struct _cairo_surface cairo_surface_t;
 /* Global state (defined in Common/state.c)                             */
 /* ------------------------------------------------------------------ */
 
-/* The one shared Xlib connection; every module talks X through it. */
+/* The XWayland connection (null while XWayland is down — Applets/tray.c
+ * owns it once it is up).  The screen box sw/sh is the wlroots output
+ * layout's extent, cached for hot paths. */
 extern Display *dpy;
-extern int      nscreen;          /* "screen" is a libc symbol; avoid clash  */
-extern Window   root;             /* root window of nscreen                 */
-extern int      sw, sh;           /* screen size, cached for hot paths      */
+extern int      nscreen;
+extern Window   root;
+extern int      sw, sh;
 
 /* Lifecycle: the main loop runs while true; signal handlers clear it. */
 extern bool     g_running;
-extern bool     g_composite;      /* compositor active (Manual redirect)    */
-extern bool     g_have_argb;      /* 32-bit ARGB visual available            */
-extern Visual  *g_argb_visual;
-extern Colormap g_argb_cmap;
+extern bool     g_composite;      /* we are the compositor: always true   */
+extern bool     g_have_argb;      /* ARGB canvases throughout               */
 
 /* Workspaces: names for the pills/OSD, which desktop is visible, and
  * per-workspace tiling defaults and master-column ratio.  ws_count is
@@ -152,13 +165,15 @@ void theme_init(void);
 void theme_shutdown(void);                     /* free fonts at exit          */
 void theme_reapply(void);                      /* live palette/font reload    */
 int  panel_height(void);                       /* [panel] height, live        */
-XftFont *font_get(enum GalaxyFont id);          /* never NULL on failure       */
+GFont *font_get(enum GalaxyFont id);            /* never NULL on failure       */
 
-int  text_width(XftFont *f, const char *utf8);
-/* Draw UTF-8 text with its baseline at (x, y) on a window. */
-void draw_text(Window w, XftFont *f, int x, int y, const char *utf8, XRenderColor c);
-XftDraw *xft_for(Window w);
-void xft_forget(Window w);                    /* drop cached XftDraw         */
+int  text_width(GFont *f, const char *utf8);
+/* Draw UTF-8 text with its baseline at (x, y) on a surface. */
+void draw_text(GWindow w, GFont *f, int x, int y, const char *utf8, XRenderColor c);
+int  font_ascent(GFont *f);                     /* baseline offset            */
+int  font_height(GFont *f);                     /* line height                 */
+/* Set the visible cursor (an XCursor shape name or an XC_* shape id). */
+void galaxy_set_cursor(const char *name, int fallback_shape);
 
 /* Window-backed XRender helpers.  Every drawing path in the shell goes
  * through these; they force opaque alpha when no compositor is running. */
@@ -411,10 +426,8 @@ int  notifications_history(GalaxyNotificationHistoryEntry *out, int cap);
 /* fd_set needs sys/select.h at the user's end: */
 #include <sys/select.h>
 
-/* ICCCM/EWMH text property reader (UTF8 or COMPOUND_TEXT); malloc'd. */
-char *win_text_prop(Window w, Atom prop);
-
-/* Error traps: swallow async X errors inside critical sections. */
+/* Error traps around XWayland requests (no-ops with the X server
+ * down; Applets/tray.c is the only user). */
 void xtrap_push(void);
 void xtrap_pop(void);
 void util_install_error_handler(void);
@@ -453,18 +466,16 @@ void     config_foreach(void (*fn)(const char *key, const char *val,
 /* ------------------------------------------------------------------ */
 
 void    icons_init(void);      /* build the spec's search paths        */
-Picture icon_get(const char *name, int size);   /* cached; None if absent */
-Picture icon_upload_argb(uint8_t *bgra, int w, int h);  /* takes ownership */
 int     icon_size(void);       /* the configured icon size              */
-/* The Cairo counterpart of icon_get(): an owned premultiplied ARGB32
- * surface for a name or an absolute path; null if not loadable. */
+/* An owned premultiplied ARGB32 surface for a name or an absolute
+ * path; null if not loadable. */
 cairo_surface_t *icon_surface(const char *name, int size);
 /* The same for an icon an application ships in a private directory
  * (a StatusNotifierItem's IconThemePath): probed flat, in pixmaps/ and
  * in a hicolor tree under <dir>, before nothing.  <name> is a bare
  * file name; null when nothing is found or decodable. */
 cairo_surface_t *icon_surface_in_dir(const char *dir, const char *name, int size);
-void    icons_shutdown(void); /* free the picture cache                */
+void    icons_shutdown(void); /* free the icon cache                    */
 
 /* ------------------------------------------------------------------ */
 /* Client (Window/)                                                    */
@@ -472,8 +483,9 @@ void    icons_shutdown(void); /* free the picture cache                */
 
 typedef struct Client Client;
 struct Client {
-    Window   win;                /* the actual application window          */
-    Window   frame;              /* our reparenting frame                  */
+    GWindow  win;                 /* the client's unique handle            */
+    GWindow frame;               /* the frame decoration canvas surface   */
+    struct GalaxyClientGal *gal; /* the wlroots side (wayland_internal.h)  */
     char     name[192];
     int      x, y, w, h;        /* frame geometry on screen                */
     int      frame_draw_w, frame_draw_h; /* last decorated frame size      */
@@ -483,59 +495,48 @@ struct Client {
     unsigned hint_flags;
     int      offx, offy;        /* client offset inside the frame          */
     int      decw, dech;        /* frame insets: borders and title bar     */
-    int      content_left, content_right;   /* CSD insets the client   */
-    int      content_top, content_bottom;    /* draws around its content */
-    bool     extents_valid;      /* _GTK_FRAME_EXTENTS read and sane       */
-    bool     shaped_by_wm;       /* we set a Bounding shape on the client  */
     int      ws;
-    bool     sticky;            /* _NET_WM_STATE_STICKY: on every desktop  */
+    bool     sticky;            /* on every workspace                     */
     bool     shades;            /* hidden BY show-desktop (that mode alone  */
                                 /* restores it)                            */
-    int      fs_monitors[4];    /* _NET_WM_FULLSCREEN_MONITORS T/B/L/R     */
-    bool     fs_monitors_set;   /* the client sent the message             */
     bool     floating;
     bool     transient;
-    bool     dock;               /* _NET_WM_WINDOW_TYPE_DOCK: unframed     */
+    bool     dock;               /* a dock-type window: unframed           */
     bool     fullscreen;
     bool     maximized;
     bool     hidden;             /* on a non-visible workspace             */
     bool     minimized;          /* iconified to the taskbar               */
     int      hovered_control;   /* -1 none, 0 close, 1 minimize, 2 maximize */
     bool     urgent;
-    bool     skip_taskbar;     /* mapped with _NET_WM_STATE_SKIP_TASKBAR  */
-    /* XReparentWindow on a window that was viewable at adoption time
-     * generates TWO real UnmapNotify events (the root's substructure
-     * channel and the client's own structure channel — the WM listens
-     * on both).  They carry the reparent request's serial; matching
-     * that serial keeps the dispatch from mistaking them for a
-     * client withdrawal (ICCCM 4.1.4).  See wm_manage()/wm_dispatch(). */
-    unsigned long reparent_unmap_serial;
-    /* _NET_WM_STRUT(_PARTIAL) reservation of a dock client (ewmh.c) */
-    bool     strut_valid;
-    int      strut_l, strut_r, strut_t, strut_b;
-    bool     take_focus;         /* accepts WM_TAKE_FOCUS                   */
-    bool     delete_window;      /* accepts WM_DELETE_WINDOW               */
-    cairo_surface_t *icon_surface; /* decoded _NET_WM_ICON image             */
+    bool     skip_taskbar;     /* wants no taskbar button                  */
+    cairo_surface_t *icon_surface; /* decoded client icon image            */
     int      icon_w, icon_h;     /* its native size (for aspect scaling)    */
-    bool     icon_loaded;        /* icon property read attempted?          */
+    bool     icon_loaded;        /* icon read attempted?                   */
     Client  *next, *prev;        /* g_clients: MRU order (focused first)    */
 };
 
 extern Client *g_clients;        /* MRU-ordered list of managed clients    */
 extern Client *g_focused;
 
-Client *wm_find_client(Window win);
-Client *wm_find_frame(Window frame);
+Client *wm_find_client(GWindow win);
+Client *wm_find_frame(GWindow frame);
+
+/* What a managed toplevel was born from (the WM's client glue). */
+enum GalaxyClientKind {
+    GALAXY_CLIENT_XDG = 0,
+    GALAXY_CLIENT_XWAYLAND,
+};
 
 /* ------------------------------------------------------------------ */
-/* Window manager (Window/wm.c, frames.c, tiling.c, ewmh.c)            */
+/* Window manager (Window/wm.c, frames.c, tiling.c, rules.c)           */
 /* ------------------------------------------------------------------ */
 
-void wm_init(void);               /* select masks, grab keys, adopt wins    */
-void wm_dispatch(XEvent *e);      /* feed every event; WM ignores the rest  */
-void wm_manage(Window w);
+void wm_init(void);               /* key bindings, Super grabs             */
+void wm_manage_toplevel(enum GalaxyClientKind kind, void *surface);
+void wm_unmanage_toplevel(enum GalaxyClientKind kind, void *surface);
 void wm_unmanage(Client *c, bool destroyed);
 void wm_focus(Client *c);
+void wm_activate(Client *c);       /* like focus, follows the workspace */
 void wm_close(Client *c);
 void wm_switch_ws(int target, bool show_osd);
 void wm_send_to_ws(Client *c, int target);
@@ -552,24 +553,27 @@ void wm_snap(Client *c, int zone);
 void wm_set_fullscreen(Client *c, bool on);
 void wm_set_maximized(Client *c, bool on);
 /* Sticky windows + show desktop (Sec 7): wm_set_sticky() pins a window
- * to every workspace (_NET_WM_STATE_STICKY, desktop 0xFFFFFFFF);
- * wm_show_desktop() toggles the EWMH show-desktop mode — every visible
- * window of the current workspace minimized, toggling back restores
- * exactly the windows the mode hid. */
+ * to every workspace; wm_show_desktop() toggles the show-desktop
+ * mode — every visible window of the current workspace minimized,
+ * toggling back restores exactly the windows the mode hid. */
 void wm_set_sticky(Client *c, bool on);
 void wm_show_desktop(bool on);
 bool wm_showing_desktop(void);
 /* Per-window rules from galaxy.conf [rules] (Window/rules.c): applied
- * at manage time, matched by WM_CLASS — workspace, floating, size. */
+ * at manage time, matched by app_id / class — workspace, floating,
+ * size. */
 void wm_apply_rules(Client *c);
 void wm_update_title(Client *c);
 void wm_cycle_focus(int dir);
 void wm_minimize(Client *c);     /* genie-warp down into the taskbar      */
 void wm_restore(Client *c);      /* genie-warp back out of the taskbar    */
-void wm_on_warp_done(Window frame);  /* compositor: minimize anim finished */
+void wm_on_warp_done(GWindow frame);  /* compositor: minimize anim finished */
+void wm_interactive_move(Client *c);   /* a client asked for a move drag  */
+void wm_interactive_resize(Client *c, int edges);
+void wm_interactive_resize_dir(Client *c, int direction);
+void wm_key_event(const GalaxyKeyEvent *e);
+void wm_key_release_event(const GalaxyKeyEvent *e);
 
-/* Damage bookkeeping: mark a screen rectangle as needing repaint the
- * next frame (used by the wallpaper for its animated parts). */
 void compositor_damage_rect(int x, int y, int w, int h);
 void wm_alt_tab_step(int dir);
 void wm_alt_tab_commit(void);
@@ -578,109 +582,48 @@ bool wm_alt_tab_active(void);
 void wm_quit_graceful(void);
 void wm_restack_panel(void);
 
-/* Robustness: windows that die without the WM ever seeing their
- * Unmap/DestroyNotify (client bugs) are caught by the X error
- * handler and unmanaged here, outside the error dispatch. */
-void wm_report_dead_window(Window w);   /* error handler -> queue */
-void wm_flush_dead_windows(void);       /* main loop -> unmanage */
-
-/* Load an Xcursor theme cursor, falling back to the core font cursor
- * when the runtime libXcursor is unavailable. */
-Cursor galaxy_cursor(const char *name, unsigned fallback_shape);
-
 /* Frame decoration and pointer operations (frames.c)                    */
-void frame_create(Client *c, XWindowAttributes *wa);
+void frame_create(Client *c);
 void frame_destroy(Client *c);
 int  frame_corner_radius(void);
 int  frame_client_corner_radius(const Client *c);
-int  frame_shape_rectangles(int width, int height,
-                            XRectangle *rects, int capacity);
 void frame_draw(Client *c);
 void frame_set_geometry(Client *c, int x, int y, int w, int h);
 void frame_sync_client(Client *c);           /* resize client into frame   */
-/* ICCCM 4.1.5: tell a reparented client its real geometry with a
- * synthetic ConfigureNotify (frame moves, refused requests, syncs). */
+/* Tell the client its real geometry (configure the surface). */
 void frame_send_configure(Client *c);
-/* the client's CSD insets as this shell applies them: the published
- * _GTK_FRAME_EXTENTS when the client qualifies, zeros otherwise. */
+/* CSD insets are a Wayland-internal matter: always zero here. */
 void frame_effective_extents(const Client *c,
                               int *left, int *right,
                               int *top, int *bottom);
-/* may the client's _GTK_FRAME_EXTENTS insets be applied (owned by the
- * shell's forced-decoration policy, not by the client)? */
 bool frame_client_extents_supported(const Client *c);
-/* re-derive the frame insets for a client after a configuration change
- * (titlebar position); re-applies its geometry and chrome. */
 void frame_update_decoration(Client *c);
 void frame_show(Client *c);                  /* map frame (fade-in)        */
-void frame_hide(Client *c);                  /* unmap frame, ICCCM iconic  */
+void frame_hide(Client *c);                  /* unmap frame                */
 void frame_iconify(Client *c);               /* unmap only the frame       */
 void frame_pointer_hover(Client *c, int x, int y);
-void frame_pointer_press(Client *c, XButtonEvent *b);
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root);
-void frame_pointer_motion(XMotionEvent *m);
+void frame_pointer_motion(int root_x, int root_y);
 void frame_cancel_drag(Client *c);
 void frame_pointer_release(void);
+/* A button press landed on a client's frame decoration (frames.c). */
+void frame_pointer_press(Client *c, unsigned button, unsigned mods,
+                         int x, int y, int root_x, int root_y);
+/* Begin an interactive move/resize the client itself requested
+ * (xdg interactive-move / EDGE_T/B/L/R resize; 8 = move). */
+void frame_begin_external_drag(Client *c, int direction,
+                               int root_x, int root_y);
 bool frame_dragging(void);
 Client *frame_drag_client(void);   /* the frame the drag moves, or null */
 void frame_reconfigure_all(void);
-void frame_begin_external_drag(Client *c, int direction,
-                               int root_x, int root_y);
+/* An xdg client asked for an edge-masked resize (EDGE_T/B/L/R). */
+void frame_begin_edge_drag(Client *c, int edges, int root_x, int root_y);
 
-/* EWMH/ICCCM (ewmh.c)                                                   */
-void ewmh_init(void);
-void ewmh_update_net_client_list(void);
-void ewmh_update_active(void);
-void ewmh_update_current_desktop(void);
-void ewmh_client_message(XClientMessageEvent *e);
-void ewmh_set_client_states(Client *c);
-void icccm_set_state(Client *c, int state);
-bool ewmh_is_dock(Window w);
-/* refresh a client's CSD insets from its current _GTK_FRAME_EXTENTS
- * property (validated; invalid or missing publishes zeros) */
-void client_read_content_extents(Client *c);
-/* re-read WM_NORMAL_HINTS (min/max/base/increment) for a client */
-void client_read_size_hints(Client *c);
-/* publish _NET_FRAME_EXTENTS (the shell's own decoration insets) */
-void ewmh_set_frame_extents(Client *c);
-/* true when <w> maps with _NET_WM_STATE_FULLSCREEN already set; read it
- * before ewmh_set_client_states() rewrites the property */
-bool ewmh_mapped_fullscreen(Window w);
-/* true when <w> maps asking to be left out of taskbars */
-bool ewmh_mapped_skip_taskbar(Window w);
-/* true when <w> maps with _NET_WM_STATE_STICKY already set */
-bool ewmh_mapped_sticky(Window w);
-/* publish the _NET_SHOWING_DESKTOP root hint after the mode changed */
-void ewmh_update_showing_desktop(void);
-/* the rectangle a fullscreen surface of <c> covers: the union of the
- * client's _NET_WM_FULLSCREEN_MONITORS outputs, or the whole screen */
-void ewmh_fullscreen_geometry(Client *c, int *x, int *y, int *w, int *h);
-/* the usable work area: screen minus panel, dock band and external
- * struts (_NET_WM_STRUT_PARTIAL reservations of dock clients) */
-void ewmh_workarea(int *x, int *y, int *w, int *h);
-/* republish _NET_WORKAREA (4 values per desktop) after strut/config
- * changes */
-void ewmh_update_workarea(void);
-/* republish _NET_DESKTOP_GEOMETRY (the current desktop's size) */
-void ewmh_update_desktop_geometry(void);
-/* read a client's strut properties into its Client slot */
-void ewmh_read_struts(Client *c);
-/* recompute strut edge maxima; on change republish + re-tile */
-void ewmh_struts_recheck(void);
-/* refresh every client's _NET_WM_STATE HIDDEN atom (minimized or on a
- * non-visible desktop) — what external taskbars key their buttons on */
-void ewmh_update_hidden_states(void);
-
-/* protocol atoms shared by wm.c / frames.c (defined in ewmh.c) */
-extern Atom a_wm_delete_window, a_wm_take_focus, a_wm_state, a_wm_transient_for;
-extern Atom a_net_wm_name, a_net_wm_state, a_net_wm_icon;
-extern Atom a_net_wm_moveresize;
-extern Atom a_net_wm_strut, a_net_wm_strut_partial;  /* strut properties */
-extern Atom a_net_wm_window_opacity;   /* _NET_WM_WINDOW_OPACITY (Sec 7) */
-/* _GTK_FRAME_EXTENTS: advertised in _NET_SUPPORTED so GTK popup menus
- * map ARGB; deliberately never read as an undecoration request — the
- * shell forces its own window decoration (no CSD, non-overridable). */
-extern Atom a_gtk_frame_extents;
+/* Work area (the EWMH workarea port): screen minus panel and dock band. */
+void wm_workarea(int *x, int *y, int *w, int *h);
+/* Fullscreen geometry: the whole screen (per-output pinning arrives
+ * with per-output panel support). */
+void wm_fullscreen_geometry(Client *c, int *x, int *y, int *w, int *h);
 
 /* ------------------------------------------------------------------ */
 /* Taskbar (Taskbar/taskbar.c) — the floating Material dock              */
@@ -689,21 +632,21 @@ extern Atom a_gtk_frame_extents;
 void  taskbar_init(void);        /* create + map the floating dock         */
 void  taskbar_shutdown(void);   /* release cached desktop icon surfaces   */
 void  taskbar_update(void);     /* redraw dock items (call on any change) */
-void  taskbar_click(XButtonEvent *ev);
-void  taskbar_motion(XMotionEvent *ev);
+void  taskbar_click(const GalaxyPointerEvent *ev);
+void  taskbar_motion(const GalaxyPointerEvent *ev);
 void  taskbar_leave(void);
 void  taskbar_tick(void);
-Window taskbar_window(void);    /* dock window (None before init)         */
-Window taskbar_preview_window(void); /* hover preview strip, if created   */
+GWindow taskbar_window(void);    /* dock window (0 before init)            */
+GWindow taskbar_preview_window(void); /* hover preview strip, if created   */
 int   taskbar_height(void);     /* automatic dock extent from icon + padding */
 int   taskbar_corner_radius(void);
 bool  taskbar_animating(void);  /* dock slide/magnify still in flight   */
 int   taskbar_workarea_height(void); /* intellihide dock reserves no area */
 bool  taskbar_geometry(int *x, int *y, int *w, int *h);
-bool  taskbar_button_rect(Window frame, int *x, int *y, int *w, int *h);
+bool  taskbar_button_rect(GWindow frame, int *x, int *y, int *w, int *h);
                                 /* on-screen rect of <frame>'s button     */
 void  taskbar_icon_free(Client *c);   /* free the cached icon surface     */
-bool  taskbar_icon_draw(Window w, Client *c, int x, int y, int size);
+bool  taskbar_icon_draw(GWindow w, Client *c, int x, int y, int size);
                                       /* fit the client icon inside a square */
 
 /* ------------------------------------------------------------------ */
@@ -717,33 +660,34 @@ unsigned long long compositor_frame_interval_us(void);
 int  compositor_refresh_rate_hz(void);
 int  compositor_render_fps(void);          /* measured compositor tick FPS */
 bool compositor_needs_paint(void);         /* damage or live animation   */
-void compositor_handle_event(XEvent *e);
-void compositor_paint(double t);             /* full-scene repaint        */
-void compositor_track_create(Window w, bool override_redirect);
-void compositor_track_map(Window w);
-void compositor_track_unmap(Window w);
+void compositor_paint(double t);             /* advance the animations    */
 /* Keep a toplevel on screen a little longer after it closes: snapshot its
- * last painted pixels and fade the copy out.  The window manager calls it
- * for a client frame right BEFORE unmapping or destroying the frame (the
- * UnmapNotify of compositor_track_unmap() arrives too late to copy from
- * a window that is already gone). */
-void compositor_fade_out(Window w);
-void compositor_track_destroy(Window w);
-void compositor_track_geometry(Window w, int width, int height);
-void compositor_track_configure(Window w, int x, int y, int width, int height);
-cairo_surface_t *compositor_window_preview(Window frame, int max_width,
+ * last painted pixels and fade the copy out.  The window manager calls
+ * it for a client right BEFORE unmapping or destroying it. */
+void compositor_fade_out(GWindow w);
+cairo_surface_t *compositor_client_preview(Client *c, int max_width,
                                            int max_height);
-void compositor_begin_move_snapshot(Window w);
-void compositor_end_move_snapshot(Window w);
-void compositor_layout_transition_begin(Window w);
-void compositor_layout_transition_end(Window w, int x, int y,
+void compositor_begin_move_snapshot(GWindow w);
+void compositor_end_move_snapshot(GWindow w);
+void compositor_layout_transition_begin(GWindow w);
+void compositor_layout_transition_end(GWindow w, int x, int y,
                                       int width, int height);
 cairo_surface_t *tech_wallpaper_render(double t);
-void compositor_set_alpha(Window w, double target, bool animate);
-/* Per-window opacity from _NET_WM_WINDOW_OPACITY (0..1), multiplied
- * into the compositor's fade animation at paint time. */
-void compositor_set_opacity(Window w, double opacity);
+void compositor_set_alpha(GWindow w, double target, bool animate);
+void compositor_set_opacity(GWindow w, double opacity);
 void compositor_shutdown(void);
+
+/* Frosted-glass backdrop blur: attach a blurred backdrop behind a
+ * translucent shell surface (the panel glass, the launcher dialog,
+ * the OSD bubbles).  clear_glass drops it when the surface closes;
+ * note_backdrop_changed re-blurs after the scene changed underneath
+ * (client moves, wallpaper edits). */
+void compositor_set_glass(GWindow glass, int x, int y, int w, int h);
+void compositor_clear_glass(GWindow glass);
+void compositor_note_backdrop_changed(void);
+
+/* The wallpaper's per-frame hook (all modes are static today). */
+void wallpaper_tick(double t);
 
 /* Compiz-style minimize/restore warp ("magic lamp"): the window
  * funnels into / out of its taskbar button as horizontal strips.
@@ -751,20 +695,19 @@ void compositor_shutdown(void);
  * at completion; WARP_RESTORE animates 1→0.  warp_cancel() drops the
  * animation silently (unmanage, workspace switch). */
 enum { WARP_MINIMIZE, WARP_RESTORE };
-void compositor_warp_start(Window frame, int mode,
-                           int fx, int fy, int fw, int fh,   /* window rect */
-                           int tx, int ty);                   /* funnel point */
-bool compositor_warp_active(Window frame);
-int  compositor_warp_mode(Window frame);  /* WARP_* in flight, or -1 */
-void compositor_warp_cancel(Window frame);
+void compositor_warp_start(GWindow frame, int mode,
+                          int fx, int fy, int fw, int fh,   /* window rect */
+                          int tx, int ty);                   /* funnel point */
+bool compositor_warp_active(GWindow frame);
+int  compositor_warp_mode(GWindow frame);  /* WARP_* in flight, or -1 */
+void compositor_warp_cancel(GWindow frame);
 
-/* Wallpaper (Compositor/wallpaper.c)                                    */
+/* Wallpaper (Compositor/wallpaper.c) — a full-screen scene canvas. */
 void wallpaper_init(void);
-void wallpaper_paint(Picture onto);        /* draw at the ticked time    */
-Pixmap wallpaper_pixmap(void);             /* uploaded static base       */
-void wallpaper_install_root_background(void);  /* software-fallback path   */
-void wallpaper_reapply(void);                  /* Settings changed a key   */
-void wallpaper_shutdown(void);                 /* free the backdrop        */
+void wallpaper_resize(void);                 /* output geometry changed  */
+void wallpaper_reapply(void);                /* Settings changed a key    */
+void wallpaper_shutdown(void);                /* free the backdrop        */
+cairo_surface_t *wallpaper_readback(void);   /* the composited backdrop  */
 
 /* ------------------------------------------------------------------ */
 /* Panel (Panel/panel.c + Panel/popover.c)                               */
@@ -869,13 +812,12 @@ void popover_shutdown(void);
 /* ------------------------------------------------------------------ */
 /* Multiple displays (Common/display.c) — TODO.md section 3            */
 /* ------------------------------------------------------------------ */
-/* RandR outputs are enumerated through the backend vtable; the hotplug
- * watch (displays_enumerate) runs on every RandR notify the compositor
+/* Outputs are enumerated through the backend vtable; the hotplug watch
+ * (displays_enumerate) runs on every output change the compositor
  * sees.  A NEW output raises the ask dialog (displays_ask): Mirror /
- * Extend / Primary only, GNOME-style, applied asynchronously through
- * xrandr via the syspoll runner — never a blocking system().  After
- * the server acknowledges the change the whole shell re-derives its
- * geometry (work area, tiling, panel, dock, wallpaper, EWMH). */
+ * Extend / Primary only, GNOME-style, applied asynchronously — never a
+ * blocking system().  After the layout changes the whole shell
+ * re-derives its geometry (work area, tiling, panel, dock, wallpaper). */
 void displays_enumerate(void);
 int  displays_count(void);
 const GalaxyOutput *displays_output(int i);
@@ -925,22 +867,29 @@ int  applet_kbd_width(void);
 int  applet_kbd_draw(Window w, int x);
 void applet_kbd_click(void);
 
-extern Window g_panel_win;
+extern GWindow g_panel_win;
 
-/* XEmbed system-tray host (Applets/tray.c).  It owns the screen's
- * _NET_SYSTEM_TRAY selection, embeds legacy tray icons in a strip that
- * shares the bar's window area, and starts and supervises the nm-applet
- * and pasystray tray applets (see the supervision notes in tray.c). */
+/* XEmbed system-tray host (Applets/tray.c) — a Wayland-native port:
+ * the host X window lives on the XWayland server, whose composited
+ * surface is placed over the panel's tray strip by backend placement
+ * calls (galaxy_xwayland_place_tray).  It still owns the XWayland
+ * display's _NET_SYSTEM_TRAY selection, embeds legacy tray icons and
+ * supervises the nm-applet / pasystray applets. */
 void tray_init(void);
 void tray_shutdown(void);
 bool tray_dispatch(XEvent *e);            /* true: the tray consumed it */
+void tray_reconnect(void);             /* XWayland became ready late    */
 void tray_tick(void);                     /* applet supervision, once a second */
 void tray_panel_update(void);
 void tray_notify_layout(void);              /* SNI icons changed        */
-Window tray_window(void);
-bool tray_owns_window(Window w);            /* the host or one of its plugs */
+GWindow tray_window(void);
+bool tray_owns_window(GWindow w);            /* the host or one of its plugs */
+bool tray_owns_xwayland_window(unsigned long xid);  /* its XWayland XID */
 void tray_restack(void);                    /* raise the host above the panel */
 int  tray_sni_zone_x(void);               /* screen x of the first SNI slot */
+int  tray_fill_fds(fd_set *set);           /* the XWayland X socket    */
+void tray_dispatch_pending(void);           /* drain the X connection   */
+bool tray_wants_pointer_forwarding(void);  /* pointer is over the host */
 
 /* StatusNotifierItem host (Applets/sni.c) — the modern tray protocol
  * (Electron, Qt6, GNOME apps).  Owns org.kde.StatusNotifierWatcher on

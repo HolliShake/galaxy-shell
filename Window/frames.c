@@ -1,20 +1,24 @@
 /*
- * frames.c — frame windows (Window/): Material chrome — rounded cards
- * with solid surface-colored decoration and Mac-style traffic-light
- * controls — plus pointer-driven move/resize, double-click maximize.
+ * frames.c — frame decoration (Window/): Material chrome — rounded
+ * cards with solid surface-colored decoration and Mac-style
+ * traffic-light controls — plus pointer-driven move/resize,
+ * double-click maximize.
  *
- * Every managed client is reparented into a frame window we own.  The
- * frame carries all decoration (title strip, borders, controls)
- * and all pointer interaction (drag-move from the
- * title strip, edge/corner resize, Super+drag anywhere).  The corner
- * radius comes from galaxy.conf ([material] corner_radius).  When the
- * compositor is active the frames are 32-bit ARGB windows, allowing
- * transparent rounded corners around an opaque decoration surface;
- * otherwise they render opaque and square.
+ * The Wayland port: a frame is one scene tree per managed client.  The
+ * tree holds a canvas-backed buffer node (the decoration, painted by
+ * frame_draw exactly like before) with the client's own surface tree
+ * placed above it at the content offset.  The canvas node carries the
+ * CLIENT_DECO tag, the content tree the CLIENT_CONTENT tag, so the
+ * backend's input router can tell a title-bar press from application
+ * content.  Rounded corners are transparent canvas pixels; the input
+ * shape (frame_shape_rectangles) is installed as the frame surface's
+ * input region, exactly the XShape port.
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
-#include <X11/extensions/shape.h>
+#include "galaxy/wayland_internal.h"
+
+#include <wlr/types/wlr_scene.h>
 
 /* What an in-progress pointer drag is doing to a client. */
 enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
@@ -41,58 +45,28 @@ static struct {
 static Client *last_click_client;
 static unsigned last_click_time;
 
-static Cursor cursor_shape(int shape)
+/* The resize cursor matching an edge bitmask (the XCursor name). */
+static const char *cursor_name_for(int edge)
 {
-    enum {
-        CURSOR_LEFT_PTR, CURSOR_FLEUR, CURSOR_TOP_LEFT, CURSOR_TOP_RIGHT,
-        CURSOR_BOTTOM_LEFT, CURSOR_BOTTOM_RIGHT, CURSOR_TOP, CURSOR_BOTTOM,
-        CURSOR_LEFT, CURSOR_RIGHT, CURSOR_COUNT
-    };
-    static const int shapes[CURSOR_COUNT] = {
-        XC_left_ptr, XC_fleur, XC_top_left_corner, XC_top_right_corner,
-        XC_bottom_left_corner, XC_bottom_right_corner, XC_top_side,
-        XC_bottom_side, XC_left_side, XC_right_side
-    };
-    static const char *names[CURSOR_COUNT] = {
-        "left_ptr", "fleur", "top_left_corner", "top_right_corner",
-        "bottom_left_corner", "bottom_right_corner", "top_side",
-        "bottom_side", "left_side", "right_side"
-    };
-    static Cursor cursors[CURSOR_COUNT];
-
-    int index = -1;
-    for (int i = 0; i < CURSOR_COUNT; i++) {
-        if (shapes[i] == shape) {
-            index = i;
-            break;
-        }
+    switch (edge) {
+    case EDGE_T | EDGE_L: return "top_left_corner";
+    case EDGE_T | EDGE_R: return "top_right_corner";
+    case EDGE_B | EDGE_L: return "bottom_left_corner";
+    case EDGE_B | EDGE_R: return "bottom_right_corner";
+    case EDGE_T:          return "top_side";
+    case EDGE_B:          return "bottom_side";
+    case EDGE_L:          return "left_side";
+    case EDGE_R:          return "right_side";
+    case 0:               return "fleur";
+    default:              return "left_ptr";
     }
-    if (index < 0)
-        return None;
-    if (cursors[index] == None)
-        cursors[index] = galaxy_cursor(names[index], (unsigned)shape);
-    return cursors[index];
 }
 
-static Cursor cursor_for(int edge);
-
-/*
- * frame_dragging() — is a pointer drag in progress? The main loop forces
- * continuous repaints while true.
- */
 bool frame_dragging(void)
 {
     return drag.c != nullptr;
 }
 
-/*
- * frame_drag_client() — the client whose frame the active drag is
- * moving/resizing, or nullptr when no drag runs.  The main loop uses
- * this to suppress only the dragged frame's queued ConfigureNotifies
- * (they lag the geometry the drag path installs itself) — every other
- * frame's notifies must still reach the compositor, because a drag can
- * re-tile the rest of the desktop at its very start.
- */
 Client *frame_drag_client(void)
 {
     return drag.c;
@@ -100,9 +74,9 @@ Client *frame_drag_client(void)
 
 /*
  * frame_radius() — the configured window corner radius (galaxy.conf
- * [material] corner_radius, 0..24, default 16), read once.  Rounded
- * corners need the ARGB frame only the composited mode provides, so
- * the software fallback renders square windows.
+ * [material] corner_radius, 0..24, default 16), read once.  The canvas
+ * is always ARGB on the wlroots backend, so rounded corners always
+ * render.
  */
 static int frame_radius(void)
 {
@@ -111,8 +85,6 @@ static int frame_radius(void)
     if (r < 0 || gen != config_generation()) {
         r = cfg_int("material.corner_radius",
                     DEFAULT_CONFIG_MATERIAL_CORNER_RADIUS, 0, 24);
-        if (!(g_composite && g_have_argb))
-            r = 0;                          /* no alpha: square corners */
         gen = config_generation();
     }
     return r;
@@ -125,11 +97,6 @@ int frame_corner_radius(void)
 
 int frame_client_corner_radius(const Client *c)
 {
-    /* Forced internal decoration: framed windows — including those
-     * that carry a _GTK_FRAME_EXTENTS property — get the shell's
-     * rounded corner, exactly like every other decorated window.
-     * (Override-redirect popups are never framed and keep their own
-     * alpha corners; the shell never clips those.) */
     return c && (c->fullscreen || c->dock) ? 0 : frame_radius();
 }
 
@@ -142,11 +109,7 @@ static bool frame_title_left(void)
 static void frame_set_decoration(Client *c)
 {
     if (c->dock) {
-        /* Docks are adopted frameless — the shell's own policy, not a
-         * client decision.  Every other toplevel keeps the full shell
-         * Material chrome regardless of any client-side decoration
-         * declaration (_GTK_FRAME_EXTENTS, MWM hints): the shell never
-         * yields its decoration role to a client (unified desktop). */
+        /* Docks are adopted frameless — the shell's own policy. */
         c->decw = 0;
         c->dech = 0;
         c->offx = 0;
@@ -164,19 +127,6 @@ static void frame_set_decoration(Client *c)
     }
 }
 
-static bool frame_shape_available(void)
-{
-    static int available = -1;
-    if (available < 0) {
-        int event_base, error_base;
-        available = XShapeQueryExtension(dpy, &event_base, &error_base);
-        if (!available)
-            fprintf(stderr, GALAXY_NAME ": X Shape extension unavailable; "
-                    "client corners cannot be clipped\n");
-    }
-    return available != 0;
-}
-
 static int rounded_corner_inset(int radius, int row)
 {
     double dy = radius - row - 0.5;
@@ -185,8 +135,10 @@ static int rounded_corner_inset(int radius, int row)
     return inset > 0 ? inset : 0;
 }
 
+/* The rounded-corner input shape as plain rectangles (the XShape
+ * input-region port: GalaxyRect now, not XRectangle). */
 int frame_shape_rectangles(int width, int height,
-                           XRectangle *rects, int capacity)
+                           GalaxyRect *rects, int capacity)
 {
     int radius = frame_corner_radius();
     if (radius < 1 || width < 2 || height < 2)
@@ -201,25 +153,20 @@ int frame_shape_rectangles(int width, int height,
     int count = 0;
     for (int row = 0; row < radius; row++) {
         int inset = rounded_corner_inset(radius, row);
-        rects[count++] = (XRectangle){
-            .x = (short)inset,
-            .y = (short)row,
-            .width = (unsigned short)(width - 2 * inset),
-            .height = 1
+        rects[count++] = (GalaxyRect){
+            .x = inset, .y = row,
+            .width = width - 2 * inset, .height = 1,
         };
     }
     int middle_height = height - 2 * radius;
     if (middle_height > 0)
-        rects[count++] = (XRectangle){ .x = 0, .y = (short)radius,
-            .width = (unsigned short)width,
-            .height = (unsigned short)middle_height };
+        rects[count++] = (GalaxyRect){ .x = 0, .y = radius,
+            .width = width, .height = middle_height };
     for (int row = 0; row < radius; row++) {
         int inset = rounded_corner_inset(radius, radius - 1 - row);
-        rects[count++] = (XRectangle){
-            .x = (short)inset,
-            .y = (short)(height - radius + row),
-            .width = (unsigned short)(width - 2 * inset),
-            .height = 1
+        rects[count++] = (GalaxyRect){
+            .x = inset, .y = height - radius + row,
+            .width = width - 2 * inset, .height = 1,
         };
     }
     return count;
@@ -227,22 +174,13 @@ int frame_shape_rectangles(int width, int height,
 
 static void frame_apply_shape(Client *c)
 {
-    if (!frame_shape_available())
-        return;
-    XRectangle rects[49];
+    GalaxyRect rects[49];
     int count = frame_client_corner_radius(c) > 0
         ? frame_shape_rectangles(c->w, c->h, rects, 49) : 0;
-    if (count > 0) {
-        /* Keep hit-testing rounded; the compositor applies antialiased pixels. */
-        XShapeCombineRectangles(dpy, c->frame, ShapeInput, 0, 0,
-                                rects, count, ShapeSet, YXBanded);
-    } else {
-        XShapeCombineMask(dpy, c->frame, ShapeInput, 0, 0,
-                          None, ShapeSet);
-    }
-    if (c->fullscreen)
-        XShapeCombineMask(dpy, c->frame, ShapeBounding, 0, 0,
-                          None, ShapeSet);
+    if (count > 0)
+        backend_surface_input_region(c->frame, rects, count);
+    else
+        backend_surface_input_region(c->frame, nullptr, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,42 +190,31 @@ static void frame_apply_shape(Client *c)
 /*
  * frame_create() — build the frame around a new client.
  *
- * Computes the decoration extents (title bar and borders for
- * non-docks; nothing for docks),
- * picks a sensible initial position
- * (the app's USPosition if it gave one, otherwise a small cascade so
- * successive windows don't stack exactly) and clamps it on screen and
- * below the panel. Then creates the frame window — ARGB when the
- * compositor runs, parent-visual otherwise — and reparents the client
- * into it.
+ * Computes the decoration extents, picks a sensible initial position
+ * (a small cascade so successive windows don't stack exactly) and
+ * clamps it on screen and below the panel.  Then creates the client's
+ * scene tree: the decoration canvas at its base and the client's
+ * surface tree above, at the content offset.
  */
-void frame_create(Client *c, XWindowAttributes *wa)
+void frame_create(Client *c)
 {
-    /* All non-dock windows use shell-owned title bars and borders. */
     frame_set_decoration(c);
     c->hovered_control = -1;
 
-    /* The mapped window is content + CSD shadow margins (when the
-     * client publishes _GTK_FRAME_EXTENTS); the frame wraps the
-     * CONTENT: interior = window - insets. */
-    int l = 0, r = 0, t = 0, b = 0;
-    frame_effective_extents(c, &l, &r, &t, &b);
-    c->w = wa->width  - (l + r) + c->decw;    /* frame = content + decor */
-    c->h = wa->height - (t + b) + c->dech;
+    /* the client's current content size */
+    int cw = 1, ch = 1;
+    galaxy_client_content_size(c->gal, &cw, &ch);
+    c->w = cw + c->decw;                    /* frame = content + decor */
+    c->h = ch + c->dech;
     if (c->w < 1) c->w = 1;
     if (c->h < 1) c->h = 1;
 
-    int px = wa->x, py = wa->y;
-    if (!(c->hint_flags & USPosition) || (px == 0 && py == 0)) {
-        static int cascade = 0;               /* successive windows offset */
-        px = 56 + (cascade % 8) * 38;
-        py = panel_height() + 28 + (cascade % 8) * 30;
-        cascade++;
-    }
+    static int cascade = 0;                 /* successive windows offset */
+    int px = 56 + (cascade % 8) * 38;
+    int py = panel_height() + 28 + (cascade % 8) * 30;
+    cascade++;
     /* Keep windows on screen and below the panel.  Overlapping the dock
-     * is allowed — the bar renders above any window (wm_restack_panel
-     * + the compositor's chrome-last paint order), so a window may
-     * extend under it the way it extends under the top panel. */
+     * is allowed — the bar renders above any window. */
     if (px + c->w > sw - 4) px = (c->w < sw - 8) ? 4 : 4;
     if (px < 4) px = 4;
     if (py < panel_height() + 4) py = panel_height() + 4;
@@ -296,293 +223,138 @@ void frame_create(Client *c, XWindowAttributes *wa)
     c->x = px;
     c->y = py;
 
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = False;          /* a normal toplevel      */
-    attrs.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
-                       StructureNotifyMask | EnterWindowMask |
-                       LeaveWindowMask | PointerMotionMask |
-                       SubstructureRedirectMask;
-    /* SubstructureRedirectMask on the FRAME, not just the root: the
-     * reparented client is the frame's child now, so without it the
-     * client's own ConfigureRequest / MapRequest would be applied by
-     * the server directly (VS Code / Chromium resize themselves this
-     * way) and the WM would only see the aftermath — a frame that no
-     * longer contains the client.  With it, every client geometry
-     * request reaches wm_dispatch() and is translated through the
-     * frame model (title bar + borders + CSD insets). */
-    attrs.background_pixmap = None;      /* we paint every pixel ourselves */
-    attrs.colormap = g_argb_cmap;
-    attrs.border_pixel = 0;
+    /* the client's scene tree in the client layer */
+    c->gal->tree = galaxy_clients_tree_at(c);
+    wlr_scene_node_set_position(&c->gal->tree->node, c->x, c->y);
 
-    Window f;
-    if (g_composite && g_have_argb) {
-        /* composited: 32-bit ARGB glass window; the frame paints
-         * every pixel of the Material chrome itself (frame_draw) */
-        f = XCreateWindow(dpy, root, px, py, (unsigned)c->w, (unsigned)c->h, 0,
-                          32, InputOutput, g_argb_visual,
-                          CWEventMask | CWBackPixmap |
-                          CWOverrideRedirect | CWColormap | CWBorderPixel,
-                          &attrs);
-    } else {
-        /* software: inherit the screen visual */
-        f = XCreateWindow(dpy, root, px, py, (unsigned)c->w, (unsigned)c->h, 0,
-                          CopyFromParent, InputOutput, CopyFromParent,
-                          CWEventMask | CWBackPixmap | CWOverrideRedirect,
-                          &attrs);
+    /* the decoration canvas: one shell surface parented inside the
+     * client tree, covering the whole frame */
+    GalaxySurfaceDesc desc = surface_desc(
+        0, 0, c->w, c->h,
+        GEM_PRESS | GEM_RELEASE | GEM_MOTION | GEM_ENTER | GEM_LEAVE,
+        true, true);
+    c->frame = galaxy_surface_create_in(c->gal->tree, &desc);
+    galaxy_surface_set_deco(c->frame, c);
+
+    /* the client's own surface tree, above the decoration */
+    c->gal->content_tree = galaxy_client_attach_content(c->gal,
+                                                        c->gal->tree);
+    if (c->gal->content_tree) {
+        wlr_scene_node_set_position(&c->gal->content_tree->node,
+                                     c->offx, c->offy);
+        galaxy_node_tag(&c->gal->content_tree->node,
+                        GALAXY_NODE_CLIENT_CONTENT, c);
+        /* content sits above the decoration */
+        wlr_scene_node_raise_to_top(&c->gal->content_tree->node);
     }
-    c->frame = f;
 
     frame_apply_shape(c);
-    /* adopted-mapped window: capture the reparent request's serial so
-     * wm_dispatch can drop the UnmapNotify events it generates (the
-     * sentinel was set by wm_manage for a viewable adoptee) */
-    if (c->reparent_unmap_serial)
-        c->reparent_unmap_serial = NextRequest(dpy);
-    XReparentWindow(dpy, c->win, f, c->offx, c->offy);
     frame_sync_client(c);
 }
 
-/*
- * frame_destroy() — drop the frame window (used when the client itself
- * is already dead and nothing needs restoring).
- */
 void frame_destroy(Client *c)
 {
+    if (!c)
+        return;
     if (c->frame) {
-        galaxy_cairo_forget(c->frame);
-        XDestroyWindow(dpy, c->frame);
+        backend_surface_destroy(c->frame);
+        c->frame = 0;
     }
-    c->frame = None;
+    if (c->gal && c->gal->tree) {
+        wlr_scene_node_destroy(&c->gal->tree->node);
+        c->gal->tree = nullptr;
+        c->gal->content_tree = nullptr;
+    }
 }
 
 /* ------------------------------------------------------------------ */
-/* ICCCM show / hide (workspace switching)                              */
+/* Show / hide (workspace switching)                                    */
 /* ------------------------------------------------------------------ */
 
-/*
- * frame_show() — make a hidden client visible again: map the frame and
- * tell the app it is back to NormalState (ICCCM).
- */
 void frame_show(Client *c)
 {
     c->hidden = false;
-    XMapWindow(dpy, c->frame);
-    XMapWindow(dpy, c->win);
-    icccm_set_state(c, NormalState);      /* NormalState == 1 */
+    if (c->gal && c->gal->tree)
+        wlr_scene_node_set_enabled(&c->gal->tree->node, true);
 }
 
-/*
- * frame_hide() — move a client out of sight (workspace switch).
- *
- * Unmap both the frame and client so the client receives a real
- * UnmapNotify and a matching MapNotify when it is shown again.
- */
 void frame_hide(Client *c)
 {
     frame_cancel_drag(c);
     c->hidden = true;
     c->hovered_control = -1;
-    XUnmapWindow(dpy, c->win);
-    XUnmapWindow(dpy, c->frame);
-    icccm_set_state(c, IconicState);     /* IconicState == 3 */
+    if (c->gal && c->gal->tree)
+        wlr_scene_node_set_enabled(&c->gal->tree->node, false);
 }
 
-/*
- * frame_iconify() — minimize without unmapping the client child.
- *
- * Keeping the child mapped avoids a stale client UnmapNotify being
- * mistaken for an application withdrawal if the window is restored
- * before that event is dispatched.
- */
 void frame_iconify(Client *c)
 {
     frame_cancel_drag(c);
     c->hovered_control = -1;
-    XUnmapWindow(dpy, c->frame);
-    icccm_set_state(c, IconicState);
+    if (c->gal && c->gal->tree)
+        wlr_scene_node_set_enabled(&c->gal->tree->node, false);
 }
 
 /* ------------------------------------------------------------------ */
 /* Geometry                                                             */
 /* ------------------------------------------------------------------ */
 
-/*
- * frame_effective_extents() — the CSD insets this shell applies to a
- * client: its published _GTK_FRAME_EXTENTS when it qualifies, zeros
- * otherwise.  One helper, used by every geometry path (sync, frame
- * sizing, ConfigureRequest translation, synthetic ConfigureNotify),
- * so they can never disagree about where the content sits.
- */
 void frame_effective_extents(const Client *c,
                              int *left, int *right,
                              int *top, int *bottom)
 {
-    if (frame_client_extents_supported(c)) {
-        *left   = c->content_left;
-        *right  = c->content_right;
-        *top    = c->content_top;
-        *bottom = c->content_bottom;
-    } else {
-        *left = *right = *top = *bottom = 0;
-    }
+    /* CSD insets are a Wayland-internal matter: the client renders
+     * its own margins inside its buffer.  Zero here, always. */
+    (void)c;
+    if (left) *left = 0;
+    if (right) *right = 0;
+    if (top) *top = 0;
+    if (bottom) *bottom = 0;
 }
 
-/*
- * client_has_own_shape() — did the client install its own bounding
- * shape?  A shaped client (some terminals, video players, games)
- * manages its own outline; overlaying WM insets on top of that would
- * mangle it, so those clients fall back to plain framing.  A shape
- * we installed ourselves (shaped_by_wm) does not count.
- */
-static bool client_has_own_shape(const Client *c)
-{
-    if (c->shaped_by_wm)
-        return false;                       /* ours, not the app's */
-    int bounding = 0, clip = 0;
-    int bx, by, cx, cy;
-    unsigned bw, bh, cw, ch;
-    if (!XShapeQueryExtents(dpy, c->win, &bounding, &bx, &by, &bw, &bh,
-                            &clip, &cx, &cy, &cw, &ch))
-        return false;                      /* no shape at all */
-    if (!bounding)
-        return false;                      /* nothing set */
-    /* "own shape" = a bounding rect smaller than the whole window */
-    XWindowAttributes wa;
-    if (!XGetWindowAttributes(dpy, c->win, &wa))
-        return false;
-    return bx != 0 || by != 0 ||
-           bw < (unsigned)wa.width || bh < (unsigned)wa.height;
-}
-
-/*
- * frame_client_extents_supported() — may the client's _GTK_FRAME_EXTENTS
- * insets be applied?  Only for real CSD toplevels we frame (never
- * docks, never fullscreen — both are covered edge to edge), and only
- * when the read property passed validation.  The decoration policy is
- * unchanged: the insets are a GEOMETRY contract (where the content
- * sits inside the client window), never a decoration request.
- */
 bool frame_client_extents_supported(const Client *c)
 {
-    return c->extents_valid && !c->dock && !c->fullscreen &&
-           !client_has_own_shape(c);
+    (void)c;
+    return false;
 }
 
 /*
- * frame_reset_client_shape() — undo the bounding shape the shell put
- * on a client window (leaving its own shape, if it had one, alone).
- */
-static void frame_reset_client_shape(Client *c)
-{
-    if (!c->shaped_by_wm)
-        return;
-    if (frame_shape_available())
-        XShapeCombineMask(dpy, c->win, ShapeBounding, 0, 0, None, ShapeSet);
-    c->shaped_by_wm = false;
-}
-
-/*
- * frame_sync_client() — fit the client window into the frame interior.
- *
- * The interior is the visible CONTENT area: exactly (c->w - decw) x
- * (c->h - dech).  A plain SSD client fills it directly.  A CSD client
- * (valid _GTK_FRAME_EXTENTS) is placed so its content fills the
- * interior: the window sits at (offx - left, offy - top) and is sized
- * interior + insets, its shadow margins overhanging the frame's
- * chrome.  Those overhang pixels are transparent by CSD design, but
- * a child composites into the frame's redirected pixmap with Src
- * semantics — unclipped they would erase the title bar and borders —
- * so the window gets a Bounding shape of exactly the interior.
- * ShapeBounding (not ShapeClip): it constrains both drawing AND
- * input, so the invisible margins cannot steal clicks from the
- * shell's controls either.  Fullscreen clients cover the whole frame
- * with no insets.
+ * frame_sync_client() — fit the client's surface into the frame
+ * interior: configure the toplevel to (c->w - decw) x (c->h - dech)
+ * and place the content tree at the content offset.
  */
 void frame_sync_client(Client *c)
 {
+    if (!c->gal)
+        return;
     if (c->fullscreen) {
-        XMoveResizeWindow(dpy, c->win, 0, 0, (unsigned)c->w, (unsigned)c->h);
-        frame_reset_client_shape(c);
+        galaxy_client_configure(c->gal, c->x, c->y, c->w, c->h);
+        if (c->gal->content_tree)
+            wlr_scene_node_set_position(&c->gal->content_tree->node,
+                                        0, 0);
         return;
     }
     int width = c->w - c->decw;              /* the content area */
     int height = c->h - c->dech;
-    int l, r, t, b;
-    frame_effective_extents(c, &l, &r, &t, &b);
-    if (l | r | t | b) {
-        XMoveResizeWindow(dpy, c->win,
-                          c->offx - l, c->offy - t,
-                          (unsigned)(width + l + r),
-                          (unsigned)(height + t + b));
-        if (frame_shape_available()) {
-            XRectangle content;
-            content.x = (short)l;
-            content.y = (short)t;
-            content.width = (short)width;
-            content.height = (short)height;
-            XShapeCombineRectangles(dpy, c->win, ShapeBounding,
-                                    0, 0, &content, 1, ShapeSet, Unsorted);
-            c->shaped_by_wm = true;
-        }
-    } else {
-        XMoveResizeWindow(dpy, c->win, c->offx, c->offy,
-                          (unsigned)width, (unsigned)height);
-        frame_reset_client_shape(c);
-    }
+    galaxy_client_configure(c->gal, c->x, c->y, width, height);
+    if (c->gal->content_tree)
+        wlr_scene_node_set_position(&c->gal->content_tree->node,
+                                    c->offx, c->offy);
 }
 
 /*
- * frame_send_configure() — ICCCM 4.1.5: a reparented client never sees
- * the WM's ConfigureNotifies, so the WM must send a synthetic one
- * after every geometry change that matters to the client — the frame
- * moved (menus must open at the right place), a request was refused,
- * or the window was re-synced inside the frame.  The geometry is what
- * the client window really occupies: content + its own CSD insets.
+ * frame_send_configure() — tell the client its geometry (the xdg
+ * configure / the XWayland configure).
  */
 void frame_send_configure(Client *c)
 {
-    XConfigureEvent ev = { 0 };
-    ev.type = ConfigureNotify;
-    ev.display = dpy;
-    ev.event = ev.window = c->win;
-    if (c->fullscreen) {
-        ev.x = c->x;
-        ev.y = c->y;
-        ev.width = c->w;
-        ev.height = c->h;
-    } else {
-        int l, r, t, b;
-        frame_effective_extents(c, &l, &r, &t, &b);
-        ev.x = c->x + c->offx - l;
-        ev.y = c->y + c->offy - t;
-        ev.width = c->w - c->decw + l + r;
-        ev.height = c->h - c->dech + t + b;
-    }
-    xtrap_push();
-    XSendEvent(dpy, c->win, False, StructureNotifyMask, (XEvent *)&ev);
-    xtrap_pop();
+    frame_sync_client(c);
 }
 
-/*
- * frame_set_geometry() — the single funnel for frame geometry changes.
- *
- * Applies the client's ICCCM size hints first (minimum, maximum, and
- * width/height increment snapping measured from the base size), then
- * clamps the position to the screen and below the panel.
- * Skips the XMoveResizeWindow entirely when nothing changed, which
- * keeps callers free to call it defensively.  The client window is
- * re-synced into the resized frame.
- */
 static void frame_constrain_size(Client *c, int *width, int *height)
 {
-    /* ICCCM size hints are in CLIENT-WINDOW units — for a CSD client
-     * that window is content + shadow insets, so every constraint is
-     * translated through the insets before it lands on the frame.
-     * (Plain SSD clients have zero insets and get the classic math.) */
-    int l, r, t, b;
-    frame_effective_extents(c, &l, &r, &t, &b);
-    int win_w = *width  - c->decw + l + r;   /* the hinted window     */
-    int win_h = *height - c->dech + t + b;
+    int win_w = *width - c->decw;        /* the hinted window     */
+    int win_h = *height - c->dech;
 
     win_w = (win_w < c->min_w) ? c->min_w : win_w;
     win_h = (win_h < c->min_h) ? c->min_h : win_h;
@@ -591,11 +363,8 @@ static void frame_constrain_size(Client *c, int *width, int *height)
     if (c->max_h && win_h > c->max_h)
         win_h = c->max_h;
     /* Terminal-style resize increments are honored while the user
-     * resizes, never on a maximized window: snapping a maximized size
-     * to the grid leaves a gap to the work-area edge. */
-    if (!c->maximized && (c->hint_flags & PResizeInc) &&
-            (c->inc_w > 1 || c->inc_h > 1)) {
-        /* snap the client window to base + n*increment */
+     * resizes, never on a maximized window. */
+    if (!c->maximized && (c->inc_w > 1 || c->inc_h > 1)) {
         if (c->inc_w > 1) {
             int interior = win_w - c->base_w;
             if (interior < c->inc_w) interior = c->inc_w;
@@ -607,8 +376,8 @@ static void frame_constrain_size(Client *c, int *width, int *height)
             win_h = c->base_h + (interior / c->inc_h) * c->inc_h;
         }
     }
-    *width  = win_w - (l + r) + c->decw;
-    *height = win_h - (t + b) + c->dech;
+    *width = win_w + c->decw;
+    *height = win_h + c->dech;
 }
 
 void frame_set_geometry(Client *c, int x, int y, int w, int h)
@@ -622,17 +391,15 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     }
     if (c->x == x && c->y == y && c->w == w && c->h == h) {
         frame_apply_shape(c);
-        frame_sync_client(c);           /* offsets may have changed live */
-        frame_send_configure(c);
-        ewmh_set_frame_extents(c);
+        frame_sync_client(c);
         return;                                /* no change, no round trip */
     }
     c->x = x; c->y = y; c->w = w; c->h = h;
-    XMoveResizeWindow(dpy, c->frame, x, y, (unsigned)w, (unsigned)h);
+    if (c->gal && c->gal->tree)
+        wlr_scene_node_set_position(&c->gal->tree->node, x, y);
+    galaxy_surface_resize_canvas(c->frame, w, h);
     frame_apply_shape(c);
     frame_sync_client(c);
-    frame_send_configure(c);
-    ewmh_set_frame_extents(c);
 }
 
 void frame_reconfigure_all(void)
@@ -643,14 +410,6 @@ void frame_reconfigure_all(void)
     wm_arrange();
 }
 
-/*
- * frame_update_decoration() — re-derive a single client's frame insets
- * after a configuration change (titlebar position switched between
- * top and left at runtime).  Keeps the client's interior size stable
- * while the frame grows or shrinks around it, then reapplies shape and
- * chrome.  Safe to call at any time; fullscreen/maximized windows
- * keep their full-geometry sizes.
- */
 void frame_update_decoration(Client *c)
 {
     int client_w = c->w - c->decw, client_h = c->h - c->dech;
@@ -674,10 +433,9 @@ void frame_update_decoration(Client *c)
 
 /*
  * draw_text_clipped() — helper: draw a title truncated (from the
- * right) with no ellipsis when it exceeds <maxw> pixels.  Shortens
- * the buffer one glyph per iteration until it fits.
+ * right) with no ellipsis when it exceeds <maxw> pixels.
  */
-static void draw_text_clipped(Window w, XftFont *f, int x, int y,
+static void draw_text_clipped(GWindow w, GFont *f, int x, int y,
                               const char *s, int maxw, XRenderColor col)
 {
     if (!f || text_width(f, s) <= maxw) {      /* fits as-is */
@@ -686,7 +444,7 @@ static void draw_text_clipped(Window w, XftFont *f, int x, int y,
     }
     char buf[160];
     size_t n = strlen(s);
-    if (n >= sizeof buf) n = sizeof buf - 1;   /* bound the copy */
+    if (n >= sizeof buf) n = sizeof buf - 1;
     memcpy(buf, s, n);
     buf[n] = '\0';
     while (n > 1 && text_width(f, buf) > maxw)
@@ -700,14 +458,14 @@ static void draw_text_clipped(Window w, XftFont *f, int x, int y,
  * The decorated frame is one rounded "card" (corner radius from
  * galaxy.conf [material] corner_radius), using one solid surface color
  * for both its background and edge, with Mac-style controls and a
- * centered clipped title. Fullscreen clients, docks and client-side
- * decorated windows draw no decoration.
+ * centered clipped title.  Fullscreen clients and docks draw no
+ * decoration.
  */
 void frame_draw(Client *c)
 {
     if (!c->frame || c->dock)
         return;
-    Window f = c->frame;
+    GWindow f = c->frame;
     int W = c->w, H = c->h;
     c->frame_draw_w = W;
     c->frame_draw_h = H;
@@ -720,6 +478,7 @@ void frame_draw(Client *c)
 
     if (c->fullscreen) {
         c->hovered_control = -1;
+        galaxy_surface_flush(f, 0, 0, 0, 0);   /* push the clear out */
         return;                          /* client covers everything */
     }
 
@@ -780,7 +539,7 @@ void frame_draw(Client *c)
         galaxy_cairo_end(&canvas);
     }
 
-    XftFont *title_font = font_get(FONT_TITLE);
+    GFont *title_font = font_get(FONT_TITLE);
     if (left) {
         int icon_size = 16;
         int icon_x = (T - icon_size) / 2;
@@ -791,7 +550,8 @@ void frame_draw(Client *c)
                                          DEFAULT_CONFIG_FONTS_FAMILY);
             int size = cfg_int("fonts.size", DEFAULT_CONFIG_FONTS_SIZE, 8, 24) + 1;
             cairo_text_extents_t ext;
-            cairo_select_font_face(canvas.context, family, CAIRO_FONT_SLANT_NORMAL,
+            cairo_select_font_face(canvas.context, family,
+                                   CAIRO_FONT_SLANT_NORMAL,
                                    CAIRO_FONT_WEIGHT_BOLD);
             cairo_set_font_size(canvas.context, size);
             cairo_text_extents(canvas.context, c->name, &ext);
@@ -843,8 +603,8 @@ void frame_draw(Client *c)
             initial = (unsigned char)(initial - 'a' + 'A');
         char label[] = { initial < 0x80 ? (char)initial : '?', '\0' };
         int ix = icon_x + (icon_size - text_width(title_font, label)) / 2;
-        int iy = icon_y + (icon_size - title_font->height) / 2 +
-                 title_font->ascent;
+        int iy = icon_y + (icon_size - font_height(title_font)) / 2 +
+                 font_ascent(title_font);
         draw_text(f, title_font, ix, iy, label, pal(PAL_BG));
     }
     int title_max_w = icon_x - 8 - title_x;
@@ -852,18 +612,22 @@ void frame_draw(Client *c)
         title_max_w = 1;
     draw_text_clipped(f, title_font, title_x, T / 2 + 4, c->name,
                       title_max_w, active ? pal(PAL_TEXT) : pal(PAL_TEXT_DIM));
+
+    /* the title (and fallback initial) are drawn after the last
+     * galaxy_cairo_end, so push the frame's canvas out here */
+    galaxy_surface_flush(f, 0, 0, 0, 0);
 }
 
 /*
  * frame_pointer_hover() — repaint when the pointer enters or leaves one
- * of the three titlebar controls.
+ * of the three titlebar controls, and update the resize cursor.
  */
 void frame_pointer_hover(Client *c, int x, int y)
 {
     if (!c)
         return;
     if (c->fullscreen || c->maximized || c->dock) {
-        XDefineCursor(dpy, c->frame, cursor_shape(XC_left_ptr));
+        galaxy_set_cursor("left_ptr", XC_left_ptr);
         return;
     }
 
@@ -874,7 +638,7 @@ void frame_pointer_hover(Client *c, int x, int y)
         if (y >= c->h - GALAXY_RESIZE_EDGE) edge |= EDGE_B;
         else if (y < GALAXY_RESIZE_EDGE && edge) edge |= EDGE_T;
     }
-    XDefineCursor(dpy, c->frame, cursor_for(edge));
+    galaxy_set_cursor(cursor_name_for(edge), 0);
 
     int hovered = -1;
     const int centers[] = {
@@ -909,30 +673,10 @@ void frame_pointer_hover(Client *c, int x, int y)
 /* ------------------------------------------------------------------ */
 
 /*
- * cursor_for() — the resize cursor matching a drag's edge bitmask
- * (e.g. EDGE_T|EDGE_L → top-left-corner cursor).  Defaults to the
- * plain move cursor (fleur).
- */
-static Cursor cursor_for(int edge)
-{
-    int shape = XC_fleur;
-    if (edge == (EDGE_T | EDGE_L))           shape = XC_top_left_corner;
-    else if (edge == (EDGE_T | EDGE_R))       shape = XC_top_right_corner;
-    else if (edge == (EDGE_B | EDGE_L))      shape = XC_bottom_left_corner;
-    else if (edge == (EDGE_B | EDGE_R))       shape = XC_bottom_right_corner;
-    else if (edge == EDGE_T)                 shape = XC_top_side;
-    else if (edge == EDGE_B)                 shape = XC_bottom_side;
-    else if (edge == EDGE_L)                 shape = XC_left_side;
-    else if (edge == EDGE_R)                 shape = XC_right_side;
-    else if (edge == 0)                      shape = XC_left_ptr;
-    return cursor_shape(shape);
-}
-
-/*
  * drag_begin() — arm one pointer drag: record the client, mode, edges
  * and both the pointer position and the geometry at grab time, then
- * XGrabPointer so every motion event is ours until release.  The grab
- * cursor hints at the operation (move cursor vs. edge cursor).
+ * take the compositor's frame-drag grab (every motion until release
+ * goes to frames.c).  The grab cursor hints at the operation.
  */
 static void drag_begin(Client *c, int mode, int edge, int px, int py)
 {
@@ -940,18 +684,8 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
         c->floating = true;
         wm_arrange();
     }
-    int status = XGrabPointer(dpy, root, False,
-                              ButtonPressMask | ButtonReleaseMask |
-                              PointerMotionMask,
-                              GrabModeAsync, GrabModeAsync, None,
-                              mode == DRAG_MOVE ? cursor_shape(XC_fleur)
-                                                : cursor_for(edge),
-                              CurrentTime);
-    if (status != GrabSuccess) {
-        fprintf(stderr, GALAXY_NAME ": pointer grab for window drag failed "
-                "(status %d)\n", status);
-        return;
-    }
+    galaxy_begin_frame_drag();
+    galaxy_set_cursor(cursor_name_for(mode == DRAG_MOVE ? 0 : edge), 0);
     drag.c = c;
     drag.mode = mode;
     drag.edge = edge;
@@ -973,24 +707,27 @@ static void drag_begin(Client *c, int mode, int edge, int px, int py)
  * then, unless fullscreen/maximized: dragging a tiled window pops it
  * out of the layout, button 1 on the title bar starts a move, button
  * 3 anywhere starts a corner resize; finally plain presses near an
- * edge start an edge resize (only top edges for decor-less windows).
+ * edge start an edge resize.
  */
-void frame_pointer_press(Client *c, XButtonEvent *ev)
+void frame_pointer_press(Client *c, unsigned button, unsigned mods,
+                         int x, int y, int root_x, int root_y)
 {
+    (void)mods;
     wm_focus(c);
-    if (ev->button != 1 && ev->button != 3) {
+    unsigned time_ms = (unsigned)(now_ms() & 0xffffffff);
+    if (button != 1 && button != 3) {
         last_click_client = nullptr;
         last_click_time = 0;
         return;                                /* only left/right buttons */
     }
 
-    int x = ev->x, y = ev->y, W = c->w, H = c->h;
+    int W = c->w, H = c->h;
     bool left = frame_title_left();
     bool on_title = !c->fullscreen &&
         (left ? x < GALAXY_TITLE_H : y < GALAXY_TITLE_H);
 
     /* traffic-light controls: close, minimize, maximize */
-    if (on_title && ev->button == 1) {
+    if (on_title && button == 1) {
         int cx = left ? GALAXY_TITLE_H / 2 : CONTROL_CLOSE_X;
         int cy = left ? CONTROL_CLOSE_X : GALAXY_TITLE_H / 2;
         if (x >= cx - 8 && x < cx + 8 && y >= cy - 8 && y < cy + 8) {
@@ -1018,15 +755,15 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
     }
 
     /* double click on the title bar toggles maximize */
-    if (on_title && ev->button == 1) {
-        if (ev->time - last_click_time < 400 &&
+    if (on_title && button == 1) {
+        if (time_ms - last_click_time < 400 &&
                 last_click_client == c && last_click_time) {
             wm_set_maximized(c, !c->maximized);
             last_click_time = 0;              /* swallow the triple-click too */
             last_click_client = nullptr;
             return;
         }
-        last_click_time = ev->time;           /* remember this click */
+        last_click_time = time_ms;           /* remember this click */
         last_click_client = c;
     } else {
         last_click_time = 0;
@@ -1036,12 +773,12 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
     if (c->fullscreen || c->maximized)
         return;                                /* no drags while pinned */
 
-    if (ev->button == 3) {
+    if (button == 3) {
         /* resize from the nearest corner */
         int edge = 0;
         if (x < c->w / 2)  edge |= EDGE_L; else edge |= EDGE_R;
         if (y < c->h / 2)  edge |= EDGE_T; else edge |= EDGE_B;
-        drag_begin(c, DRAG_RESIZE, edge, ev->x_root, ev->y_root);
+        drag_begin(c, DRAG_RESIZE, edge, root_x, root_y);
         return;
     }
 
@@ -1052,18 +789,17 @@ void frame_pointer_press(Client *c, XButtonEvent *ev)
     if (y >= H - GALAXY_RESIZE_EDGE)                  edge |= EDGE_B;
     else if (y < GALAXY_RESIZE_EDGE && edge)          edge |= EDGE_T;
     if (!edge) {
-        if (on_title && ev->button == 1)               /* title drag */
-            drag_begin(c, DRAG_MOVE, 0, ev->x_root, ev->y_root);
+        if (on_title && button == 1)               /* title drag */
+            drag_begin(c, DRAG_MOVE, 0, root_x, root_y);
         return;
     }
-    drag_begin(c, DRAG_RESIZE, edge, ev->x_root, ev->y_root);
+    drag_begin(c, DRAG_RESIZE, edge, root_x, root_y);
 }
 
 /*
- * frame_begin_super_drag() — Super+button on a window's body (the
- * grab lives on the root, so this arrives from wm_dispatch).  Same
- * semantics as a frame press: focus; pop out of the tile; button 3
- * resizes from the nearest corner, button 1 moves.
+ * frame_begin_super_drag() — Super+button anywhere on a window: focus,
+ * pop out of the tile, button 3 resizes from the nearest corner,
+ * button 1 moves.
  */
 void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root)
 {
@@ -1081,20 +817,21 @@ void frame_begin_super_drag(Client *c, unsigned button, int x_root, int y_root)
 }
 
 /*
- * frame_begin_external_drag() — begin an EWMH move/resize requested by
- * a client-side decorated application (notably GTK CSD).  The app owns
- * the initiating button press; the WM owns the pointer grab and geometry
- * from this point on, preventing the client from independently moving or
- * repainting its content while the frame follows the pointer.
+ * frame_begin_external_drag() — begin an interactive move/resize the
+ * client requested (xdg toplevel request_move/resize and the XWayland
+ * _NET_WM_MOVERESIZE messages).  <direction> is the EWMH direction
+ * code (8 = move, 0..7 = resize edges, 10 = move).  The app owns the
+ * initiating button press; the WM owns everything from here on.
  */
-void frame_begin_external_drag(Client *c, int direction, int root_x,
-                               int root_y)
+void frame_begin_external_drag(Client *c, int direction,
+                               int root_x, int root_y)
 {
     if (!c || c->fullscreen || c->maximized)
         return;
     int mode, edge = 0;
     switch (direction) {
     case 8:
+    case 10:
         mode = DRAG_MOVE;
         break;
     case 0: mode = DRAG_RESIZE; edge = EDGE_T | EDGE_L; break;
@@ -1107,9 +844,6 @@ void frame_begin_external_drag(Client *c, int direction, int root_x,
     case 7: mode = DRAG_RESIZE; edge = EDGE_L; break;
     case 9:
         return;                         /* keyboard resize not implemented */
-    case 10:
-        mode = DRAG_MOVE;
-        break;
     case 11:
         frame_cancel_drag(c);
         return;
@@ -1120,35 +854,50 @@ void frame_begin_external_drag(Client *c, int direction, int root_x,
     drag_begin(c, mode, edge, root_x, root_y);
 }
 
+/* xdg / wlr edge bitmasks (WLR_EDGE_TOP etc.) → the EWMH direction. */
+void frame_begin_edge_drag(Client *c, int edges, int root_x, int root_y)
+{
+    if (!c)
+        return;
+    if (!edges) {
+        frame_begin_external_drag(c, 8, root_x, root_y);
+        return;
+    }
+    /* translate a T/B/L/R bitmask to the EWMH direction code */
+    static const struct { int mask; int dir; } map[] = {
+        { 1 | 4, 0 }, { 1, 1 }, { 1 | 8, 2 }, { 8, 3 },
+        { 2 | 8, 4 }, { 2, 5 }, { 2 | 4, 6 }, { 4, 7 },
+    };
+    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (map[i].mask == edges) {
+            frame_begin_external_drag(c, map[i].dir, root_x, root_y);
+            return;
+        }
+}
+
 /*
  * frame_pointer_motion() — apply the active drag to the client.
  * MOVE: shift the frame by the pointer delta.  RESIZE: only the edges
- * in drag.edge move; the opposite sides stay put, so the window
- * grows/shrinks in the pulled direction (floored at the size hints'
- * minimum).  The client window is re-synced into the resized frame.
+ * in drag.edge move; the opposite sides stay put.
  */
-void frame_pointer_motion(XMotionEvent *m)
+void frame_pointer_motion(int root_x, int root_y)
 {
     if (!drag.c)
         return;                                /* no drag in progress */
-    int dx = m->x_root - drag.px;             /* pointer delta since grab */
-    int dy = m->y_root - drag.py;
-    drag.lx = m->x_root;                       /* edge-tiling wants the   */
-    drag.ly = m->y_root;                       /* release position        */
+    int dx = root_x - drag.px;                 /* pointer delta since grab */
+    int dy = root_y - drag.py;
+    drag.lx = root_x;                          /* edge-tiling wants the   */
+    drag.ly = root_y;                          /* release position        */
     Client *c = drag.c;
 
     if (drag.mode == DRAG_MOVE) {
         c->x = drag.ox + dx;
         c->y = drag.oy + dy;
-        /* macOS-style rule: a window's top never crosses the top panel
-         * (the bar is chrome, always above — see wm_restack_panel).  The
-         * bottom may still extend under the dock: geometry only stops at
-         * the panel, so a dragged window can slide beneath the bar's
-         * strip exactly as far as the panel's own height allows. */
+        /* macOS-style rule: a window's top never crosses the top panel. */
         if (c->y < panel_height())
             c->y = panel_height();
-        XMoveWindow(dpy, c->frame, c->x, c->y);
-        compositor_track_configure(c->frame, c->x, c->y, c->w, c->h);
+        if (c->gal && c->gal->tree)
+            wlr_scene_node_set_position(&c->gal->tree->node, c->x, c->y);
         return;
     }
 
@@ -1163,9 +912,6 @@ void frame_pointer_motion(XMotionEvent *m)
         nx = drag.ox + drag.ow - nw;       /* keep the opposite edge fixed */
     if (drag.edge & EDGE_T)
         ny = drag.oy + drag.oh - nh;
-    /* the panel rule on a top-edge resize: the top edge never rises past
-     * the panel's bottom; the frame stops growing there and the bottom
-     * stays where it was (macOS top-bar behavior) */
     if ((drag.edge & EDGE_T) && ny < panel_height()) {
         ny = panel_height();
         nh = drag.oy + drag.oh - ny;
@@ -1174,12 +920,11 @@ void frame_pointer_motion(XMotionEvent *m)
     }
     frame_set_geometry(c, nx, ny, nw, nh);
     frame_draw(c);
-    compositor_track_configure(c->frame, c->x, c->y, c->w, c->h);
 }
 
 /*
- * frame_pointer_release() — the drag ends: release the pointer grab
- * and clear the drag state.
+ * frame_cancel_drag() — drop the drag state and release the
+ * compositor-side frame-drag grab.
  */
 void frame_cancel_drag(Client *c)
 {
@@ -1192,34 +937,14 @@ void frame_cancel_drag(Client *c)
     Client *dragged = drag.c;                  /* remember across reset */
     if (drag.mode == DRAG_MOVE)
         compositor_end_move_snapshot(drag.c->frame);
-    XUngrabPointer(dpy, CurrentTime);
+    galaxy_end_frame_drag();
+    galaxy_set_cursor("left_ptr", XC_left_ptr);
     drag.c = nullptr;
     drag.mode = DRAG_NONE;
     drag.edge = 0;
 
-    /* ICCCM: the dragged frame moved; the client's own geometry never
-     * changed (its offset inside the frame is constant), so it got no
-     * ConfigureNotify of its own — its idea of its screen position
-     * would go stale, and menus would open at the wrong place.  Only
-     * for a client that survives (c == dragged means it is leaving). */
-    if (dragged && dragged != c && dragged->win)
+    if (dragged && dragged != c)
         frame_send_configure(dragged);
-
-    /* Dragging a tiled client pops it out of the layout and re-tiles
-     * every other window right at drag_begin() — while the drag runs,
-     * the main loop suppresses the dragged frame's queued
-     * ConfigureNotifies (they lag the geometry the drag path installs
-     * itself).  Belt and braces: now that the drag has ended, re-assert
-     * every frame's geometry straight from the WM's own bookkeeping so
-     * no stale compositor state can outlive the drag, whatever notify
-     * was lost or suppressed on the way.  track_configure() is
-     * idempotent: a resize it learns about releases the buffers, a
-     * match is a no-op.  Without this, a dropped notify left its window
-     * drawn at an old tile until some later retile touched it. */
-    for (Client *cc = g_clients; cc; cc = cc->next)
-        if (cc->frame)
-            compositor_track_configure(cc->frame, cc->x, cc->y,
-                                       cc->w, cc->h);
 }
 
 /*

@@ -19,12 +19,13 @@ size = 10
 
 [material]
 # Frosted-glass backdrop blur behind translucent surfaces. Disabled by
-# default because it is expensive on some X11 drivers; enable if smooth.
+# default because it is expensive (CPU blur over the scene readback);
+# enable if smooth.
 blur = false
 # Blur strength in pixels, 0..16.
 blur_strength = 12
 # Window border (corner) radius in pixels, 0..24.  Rounded corners
-# need the composited mode; the fallback renders square windows.
+# are always composited (the scene graph blends real alpha).
 corner_radius = 16
 
 [panel]
@@ -174,9 +175,10 @@ show_applet = true
 #galaxy-test = size 800x600, floating
 
 [displays]
-# Multiple display support (RandR). When a NEW output appears the
-# shell asks what to do with it — Mirror, Extend or Primary only —
-# and applies the choice through xrandr. Set ask_on_connect = false
+# Multiple display support (wlroots output management). When a NEW
+# output appears the shell asks what to do with it — Mirror, Extend or
+# Primary only — and applies the choice through the output layout.
+# Set ask_on_connect = false
 # to stay quiet, or default_action = extend / mirror / primary to
 # apply one arrangement without asking (kiosk setups).
 ask_on_connect = true

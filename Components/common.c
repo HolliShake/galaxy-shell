@@ -17,10 +17,10 @@ int component_shape_radius(int h)
     return radius < 14 ? radius : 14;
 }
 
-int component_text_baseline(XftFont *font, int y, int h)
+int component_text_baseline(GFont *font, int y, int h)
 {
     return font
-        ? y + (h - font->height) / 2 + font->ascent
+        ? y + (h - font_height(font)) / 2 + font_ascent(font)
         : y + h / 2;
 }
 
@@ -31,7 +31,7 @@ void component_draw_label(Window window, const char *text, int x, int y,
                               x, y, w, h, color);
 }
 
-void component_draw_label_font(Window window, XftFont *font, const char *text,
+void component_draw_label_font(Window window, GFont *font, const char *text,
                                int x, int y, int w, int h, XRenderColor color)
 {
     if (!font || !text || w < 1 || h < 1)

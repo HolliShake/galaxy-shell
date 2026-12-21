@@ -137,31 +137,54 @@ static void combo_backspace(GalaxyComboBox *combo)
     combo->open = true;
 }
 
-bool galaxy_combobox_key(GalaxyComboBox *combo, XKeyEvent *event)
+bool galaxy_combobox_key(GalaxyComboBox *combo, const GalaxyKeyEvent *event)
 {
     if (!combo || !event)
         return false;
 
-    char input[32];
-    KeySym key = NoSymbol;
-    int length = XLookupString(event, input, sizeof input - 1, &key, nullptr);
-    if (key == XK_Escape) {
+    uint32_t key = event->keysym;
+    char input[8];
+    int length = 0;
+    if (event->unicode && !(event->modifiers & (GMOD_CONTROL | GMOD_ALT))) {
+        /* encode the produced character as UTF-8 (1..4 bytes) */
+        uint32_t cp = event->unicode;
+        if (cp < 0x80) {
+            input[0] = (char)cp;
+            length = 1;
+        } else if (cp < 0x800) {
+            input[0] = (char)(0xc0 | (cp >> 6));
+            input[1] = (char)(0x80 | (cp & 0x3f));
+            length = 2;
+        } else if (cp < 0x10000) {
+            input[0] = (char)(0xe0 | (cp >> 12));
+            input[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+            input[2] = (char)(0x80 | (cp & 0x3f));
+            length = 3;
+        } else {
+            input[0] = (char)(0xf0 | (cp >> 18));
+            input[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+            input[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+            input[3] = (char)(0x80 | (cp & 0x3f));
+            length = 4;
+        }
+    }
+    if (key == 0xff1b) {                    /* Escape */
         combo->open = false;
         combo->hovered = SIZE_MAX;
         return true;
     }
-    if (key == XK_BackSpace || key == XK_Delete) {
+    if (key == 0xff08 || key == 0xffff) {  /* BackSpace, Delete */
         combo_backspace(combo);
         return true;
     }
-    if (key == XK_Up || key == XK_Down) {
+    if (key == 0xff52 || key == 0xff54) {  /* Up, Down */
         size_t matches = component_combo_match_count(combo);
         if (!matches)
             return true;
         if (!combo->open) {
             combo->open = true;
-            combo->hovered = key == XK_Up ? matches - 1 : 0;
-        } else if (key == XK_Up) {
+            combo->hovered = key == 0xff52 ? matches - 1 : 0;
+        } else if (key == 0xff52) {
             combo->hovered = combo->hovered == SIZE_MAX || combo->hovered == 0
                 ? matches - 1 : combo->hovered - 1;
         } else {
@@ -171,14 +194,14 @@ bool galaxy_combobox_key(GalaxyComboBox *combo, XKeyEvent *event)
         }
         return true;
     }
-    if (key == XK_Return || key == XK_KP_Enter) {
+    if (key == 0xff0d || key == 0xff8d) {  /* Return, KP_Enter */
         size_t matches = component_combo_match_count(combo);
         if (matches)
             component_combo_choose(combo, component_combo_match_at(combo,
                 combo->hovered < matches ? combo->hovered : 0));
         return true;
     }
-    if (length > 0 && !(event->state & (ControlMask | Mod1Mask))) {
+    if (length > 0) {
         input[length] = '\0';
         size_t current = strlen(combo->text);
         size_t available = sizeof combo->text - current - 1;

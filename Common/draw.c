@@ -2,12 +2,13 @@
  * draw.c — the Cairo canvas layer for panel surfaces (Common/).
  *
  * Owns one persistent off-screen ARGB32 image surface (the double
- * buffer) + cairo_t per shell-owned panel-surface window, the Pango
+ * buffer) + cairo_t per shell-owned surface window, the Pango
  * font set and the Gruvbox color bridge.  Primitives draw into the
- * buffer; gdraw_flush() blits it onto the window once per frame.
- * Because the buffer persists, a repaint clipped to a dirty rectangle
- * leaves everything outside the clip exactly as the previous frame
- * painted it, and the flush is still a single full-frame source copy.
+ * buffer; gdraw_flush() hands it to the wlroots backend, which copies
+ * it into the surface's scene canvas (the wl_shm-buffer plan of
+ * Docs/BACKEND.md section 1).  Because the buffer persists, a repaint
+ * clipped to a dirty rectangle leaves everything outside the clip
+ * exactly as the previous frame painted it.
  *
  * The whole shell's panel painting goes through here — Panel/,
  * Applets/, the overflow popover, the session menu and the internal
@@ -16,6 +17,7 @@
  */
 #include "galaxy/draw.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/wayland_internal.h"
 #include <pango/pangocairo.h>
 #include <math.h>
 
@@ -317,6 +319,19 @@ void gdraw_set_scale(double scale)
     }
 }
 
+/*
+ * gdraw_fonts_rebuild() — drop the font set so the next text draw
+ * rebuilds it from the live config (theme_reapply() drives this for a
+ * live font change; the font set also rebuilds by itself when the
+ * config generation moves).
+ */
+void gdraw_fonts_rebuild(void)
+{
+    for (int i = 0; i < FONT_COUNT; i++)
+        font_release(&s_fonts[i]);
+    s_fonts_ready = false;
+}
+
 static void canvas_clear(Canvas *c)
 {
     if (c->cr)
@@ -336,13 +351,14 @@ static Canvas *canvas_find(Window w)
 
 /*
  * canvas_get() — fetch (or lazily create) the double buffer of <w> at
- * the window's CURRENT geometry.  Creation applies the HiDPI device
- * scale; resizing keeps the content policy simple (callers repaint
- * right after a resize anyway) and just reallocates.
+ * the window's CURRENT geometry — the backend's surface table owns
+ * the geometry now (the X11 query replacement).  Creation applies the
+ * HiDPI device scale; resizing keeps the content policy simple
+ * (callers repaint right after a resize anyway) and just reallocates.
  */
 static Canvas *canvas_get(Window w)
 {
-    if (!dpy || w == None)
+    if (w == None || !g_running)
         return nullptr;
     Canvas *c = canvas_find(w);
     if (c && c->buffer) {
@@ -356,8 +372,10 @@ static Canvas *canvas_get(Window w)
         c->buffer = nullptr;
     }
 
-    XWindowAttributes wa;
-    if (!XGetWindowAttributes(dpy, w, &wa) || wa.width < 1 || wa.height < 1)
+    int win_w = 1, win_h = 1;
+    if (!galaxy_surface_size(w, &win_w, &win_h))
+        return nullptr;
+    if (win_w < 1 || win_h < 1)
         return nullptr;
 
     if (!c) {
@@ -374,8 +392,8 @@ static Canvas *canvas_get(Window w)
     }
 
     double scale = gdraw_scale();
-    int pw = (int)(wa.width * scale + 0.5);
-    int ph = (int)(wa.height * scale + 0.5);
+    int pw = (int)(win_w * scale + 0.5);
+    int ph = (int)(win_h * scale + 0.5);
     c->buffer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
     if (cairo_surface_status(c->buffer) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(c->buffer);
@@ -394,8 +412,8 @@ static Canvas *canvas_get(Window w)
         c->window = None;
         return nullptr;
     }
-    c->width = wa.width;
-    c->height = wa.height;
+    c->width = win_w;
+    c->height = win_h;
     c->scale = scale;
     c->last_used = ++s_canvas_clock;           /* fresh: not the LRU victim */
     cairo_set_antialias(c->cr, CAIRO_ANTIALIAS_BEST);
@@ -446,27 +464,17 @@ void gdraw_shutdown(void)
 }
 
 /*
- * gdraw_flush() — blit the buffer onto the window: a full-frame
- * SOURCE copy through the shared Cairo Xlib surface, so translucent
- * pixels (glass) keep their alpha for the compositor.
+ * gdraw_flush() — hand the buffer to the wlroots backend: it is copied
+ * ONCE into the surface's scene canvas (a full-frame SOURCE copy, so
+ * translucent pixels keep their alpha), which is the scene buffer's
+ * own memory.
  */
 void gdraw_flush(Window w)
 {
     Canvas *c = canvas_get(w);
     if (!c || !c->buffer)
         return;
-
-    GalaxyCairo target;
-    if (!galaxy_cairo_begin(&target, w)) {
-        galaxy_cairo_forget(w);
-        return;
-    }
-    cairo_save(target.context);
-    cairo_set_operator(target.context, CAIRO_OPERATOR_SOURCE);
-    cairo_set_source_surface(target.context, c->buffer, 0, 0);
-    cairo_paint(target.context);
-    cairo_restore(target.context);
-    galaxy_cairo_end(&target);
+    galaxy_surface_blit(w, c->buffer, c->scale);
     c->last_used = ++s_canvas_clock;
 }
 
@@ -807,6 +815,37 @@ void gdraw_text(Window w, GFont *f, int x, int y, const char *utf8,
     text_prepare(w, f, x, y, utf8, 0, false, &cr, &pl);
     if (!cr)
         return;
+    gdraw_source(cr, flatten(c));
+    pango_cairo_show_layout(cr, pl);
+    cairo_restore(cr);
+}
+
+/*
+ * gdraw_text_surface() — the direct-canvas variant of gdraw_text: the
+ * glyphs are painted straight onto <w>'s own scene canvas (the buffer
+ * win_fill / galaxy_cairo_begin draw to) instead of the offscreen gdraw
+ * double buffer, which only reaches the screen after gdraw_flush().
+ * Uses the same shared PangoLayout, so metrics (text_width) and paint
+ * stay identical between both entry points.
+ */
+void gdraw_text_surface(Window w, GFont *f, int x, int y, const char *utf8,
+                        GalaxyColor c)
+{
+    if (!f || !f->layout || !utf8 || !*utf8 || w == None)
+        return;
+    cairo_t *cr = galaxy_surface_context(w);
+    if (!cr)
+        return;
+    PangoLayout *pl = f->layout;
+    pango_layout_set_attributes(pl, nullptr);
+    pango_layout_set_text(pl, utf8, -1);
+    pango_layout_set_ellipsize(pl, PANGO_ELLIPSIZE_NONE);
+    pango_layout_set_width(pl, -1);
+    int baseline = PANGO_PIXELS(pango_layout_get_baseline(pl));
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_move_to(cr, x, y - baseline);
+    pango_cairo_update_layout(cr, pl);
     gdraw_source(cr, flatten(c));
     pango_cairo_show_layout(cr, pl);
     cairo_restore(cr);

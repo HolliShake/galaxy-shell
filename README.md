@@ -1,11 +1,11 @@
-# GalaxyShell — a Material, galaxy-themed X11 desktop shell in C23
+# GalaxyShell — a Material, galaxy-themed Wayland desktop shell in C23
 
 Give your Linux desktop a focused, keyboard-driven workflow and a distinctive
-Gruvbox look. **GalaxyShell** is a self-contained X11 desktop shell written in
-C23: window manager, compositor, panel, dock, launcher and settings in one
-process, without a GTK or Qt shell runtime. It combines familiar tiling and
-workspaces with polished animations, useful built-in tools and a live-editable
-desktop you can make your own.
+Gruvbox look. **GalaxyShell** is a self-contained Wayland desktop shell written in
+C23: it is a native wlroots compositor — window manager, panel, dock, launcher
+and settings in one process, without a GTK or Qt shell runtime. It combines
+familiar tiling and workspaces with polished animations, useful built-in tools
+and a live-editable desktop you can make your own.
 
 ![GalaxyShell desktop with its top panel, Gruvbox-styled windows, floating dock, and screenshot dialog](Docs/sample.png)
 
@@ -24,23 +24,57 @@ dialog.
 - **A useful desktop out of the box:** a customizable panel, app dock,
   battery/audio/system status, modern and legacy system trays, notifications,
   and a screenshot app.
-- **Built for responsive X11 sessions:** damage-driven GLX composition,
-  frame-rate-independent motion, optional GPU blur and a software fallback
-  for testing or systems where composition is disabled.
+- **Built for responsive Wayland sessions:** a wlroots 0.18 scene-graph
+  compositor with damage tracking, frame-rate-independent motion, optional
+  frosted-glass blur and a software renderer for testing or GPU-less systems.
 
-**Platform note:** GalaxyShell currently targets X11, not Wayland.
-Multiple displays are supported through RandR: a panel applet shows
-the connected outputs, and when a new monitor appears the shell asks
-what to do with it (Mirror / Extend / Primary only, GNOME-style) and
-applies the layout through xrandr — see [displays] in
-galaxy.conf.example. Its normal composited mode requires a direct hardware
-GLX driver with texture-from-pixmap, swap-control and XDamage support; see
-[Known limitations](#known-limitations) before installing.
+**Platform note:** GalaxyShell is a Wayland compositor (wlroots 0.18,
+  xdg-shell clients). Legacy X11 applications run through the built-in
+  XWayland support, and the classic XEmbed system tray is kept through it.
+Multiple displays are supported through wlroots' output management: a panel
+applet shows the connected outputs, and when a new monitor appears the shell
+asks what to do with it (Mirror / Extend / Primary only, GNOME-style) and
+applies the layout through wlr-output-management — see [displays] in
+galaxy.conf.example. The compositor runs on the GPU (GLES2) renderer when
+available and falls back to the pixman software renderer for headless
+operation; see [Known limitations](#known-limitations) before installing.
+
+### The Wayland port
+
+GalaxyShell was originally an X11 shell (WM + XComposite compositor in
+one process). The current tree is the **pure Wayland / wlroots port of
+the same design** — every visual, every interaction and the whole
+Cairo/Pango UI layer are unchanged; what changed is the foundation:
+
+* The process **is the compositor**: a wlroots 0.18 server owning the
+  display, the seat and the outputs, presenting one scene graph
+  (`wlr_scene`) with the wallpaper, client and shell layers.
+* Shell UI canvases are Cairo ARGB32 memory wrapped as custom
+  `wlr_buffer`s — zero-copy presentation, same double-buffered,
+  dirty-rectangle canvas API (`gdraw_*`).
+* Clients speak **xdg-shell**; X11 apps (and the classic **XEmbed
+  tray**, `nm-applet`/`pasystray`) run through the built-in
+  **XWayland** support. XSETTINGS for GTK apps is published on the
+  XWayland display like before.
+* The effects survived the move: ghost fade-out, minimize genie, layout
+  transitions and frosted blur now run as scene-graph/readback passes
+  (the blur is CPU-side; see *Performance*).
+* Screenshots go through the shell's own composited readback — exposed
+  as the `Screenshot` IPC method (`galaxyctl screenshot FILE`) and the
+  `GalaxyShell Screenshot` app.
+* The neutral seam (`GalaxyEvent`, `backend_surface_*`, the backend
+  vtable) kept its shape, so the UI modules are the same files. The
+  wlroots-private extension lives in `Include/galaxy/wayland_internal.h`;
+  the architecture is documented in [`Docs/BACKEND.md`](Docs/BACKEND.md).
 
 ```
-   Compositor/   XComposite-based compositor (runtime-loaded) + static galaxy wallpaper
-   Window/       reparenting window manager: frames, tiling, EWMH/ICCCM, alt-tab
-   Panel/        the top bar: window creation, glass background, applet layout
+   Backend/     the wlroots server: display, outputs, seat, input grabs,
+                 scene graph; xdg-shell + XWayland toplevels (wlr_clients.c),
+                 the XWayland connection + XSETTINGS (xwayland.c)
+   Compositor/   the effects pass on the scene graph (ghost fade-out, genie,
+                 layout transitions, frosted blur) + static galaxy wallpaper
+   Window/       the WM: shell-drawn frames, tiling, ICCCM, alt-tab
+   Panel/        the top bar: surface creation, glass background, applet layout
    Applets/      panel applets, one file each: logo, pills, title, sysmon,
                  audio, battery, tray, clock, calendar, notify, kbd,
                  session (+ registry)
@@ -53,11 +87,14 @@ GLX driver with texture-from-pixmap, swap-control and XDamage support; see
    OSD/          notification bubbles, workspace/alt-tab pills
    Common/       theme engine, config loader, easing curves, async system
                  poller, icon themes, utilities, state
-   Include/galaxy/  shared internal header (the module contract)
-   Tools/        xshot (test screenshots), galaxy-screenshot (PNG capture),
-                 galaxy-test (test clients + remote control), galaxy-settings
-   Data/         freedesktop.org .desktop entries (X session, Settings, Screenshot)
-   Tests/        smoke.sh — full Xvfb run with screenshot verification
+   Include/galaxy/  shared internal headers (the module contract; backend.h
+                 is the backend-neutral vtable, wayland_internal.h the
+                 wlroots-private seam)
+   Tools/        galaxyctl (remote control), galaxy-screenshot (PNG capture
+                 dialog), galaxy-settings (standalone opener)
+   Data/         freedesktop.org .desktop entries (Settings, Screenshot)
+   Tests/        smoke.sh — headless wlroots run with IPC + screenshot
+                 verification (needs no display at all)
 ```
 
 The code is organized by desktop component, with shared interfaces under
@@ -65,19 +102,39 @@ The code is organized by desktop component, with shared interfaces under
 
 ## Build
 
-Requires Linux with an X11 session, a C23-capable compiler, pkg-config, and
-development packages for
-X11, Xrender, Xft, Xext, Xrandr, OpenGL, D-Bus, Cairo Xlib, PangoCairo and Fontconfig.
+Requires Linux, a C23-capable compiler, pkg-config, and development packages
+for **wlroots 0.18** (libwlroots-0.18-dev), Wayland (wayland-scanner /
+wayland-protocols), xkbcommon, D-Bus, Cairo, PangoCairo and Fontconfig, plus
+the X11 development headers for the XWayland tray island (libX11, libxcb
+*-dev for icccm/res/ewmh).
 Install the matching development packages using your distribution's package
 manager. `make check-deps` verifies the pkg-config modules, headers and
-linkable libraries before compilation. Cairo draws the reusable controls and
-procedural internal icons; the live compositor presentation path is GLX;
-XRender remains for one-time server-side snapshots and static backing-pixmap
-preparation.
-Xcomposite / Xfixes / Xdamage / zlib are **not** required at build time: the
-compositor dlopens `libXcomposite.so.1` and `libXfixes.so.3`, the icon loader
-dlopens `libz.so.1`, and the audio applet dlopens nothing (it shells out to
-`pactl` or `amixer` only when one exists).
+linkable libraries before compilation. Cairo/Pango draw the reusable controls,
+procedural internal icons and every shell surface; wlroots presents the
+composited scene on GLES2 (GPU) or pixman (software).
+
+wlroots' headers `#include` generated protocol headers (`xdg-shell-protocol.h`
+& friends). Most distributions ship them; where they don't (Debian), generate
+them into a directory of their own and point the build at it:
+
+```sh
+mkdir -p proto && cd proto
+for xml in stable/xdg-shell/xdg-shell \
+           staging/tearing-control/tearing-control-v1 \
+           staging/content-type/content-type-v1 \
+           staging/cursor-shape/cursor-shape-v1 \
+           unstable/tablet/tablet-unstable-v2 \
+           unstable/pointer-constraints/pointer-constraints-unstable-v1 \
+           unstable/fullscreen-shell/fullscreen-shell-unstable-v1; do
+  name=$(basename $xml)-protocol.h
+  wayland-scanner server-header /usr/share/wayland-protocols/$xml.xml $name
+done
+cd .. && make GALAXY_PROTO=$PWD/proto galaxy
+```
+
+zlib is **not** required at build time: the icon loader dlopens `libz.so.1`,
+and the audio applet dlopens nothing (it shells out to `pactl` or `amixer`
+only when one exists).
 
 ```sh
 git clone https://github.com/HolliShake/galaxy-shell.git
@@ -87,12 +144,18 @@ make
 ./galaxy
 ```
 
-Run `./galaxy` from an X11 environment where GalaxyShell can become the window
-manager. To install the X session and desktop entries under the default
-`/usr/local` prefix, use `sudo make install`, then choose **GalaxyShell** from
-your display manager's X11 session list. Use `PREFIX` and `DESTDIR` to customize
-the install layout. `make` also builds utilities including `galaxyctl` and
+Run `./galaxy` from a TTY or from a launcher that does not itself own the
+seat — GalaxyShell takes over as the Wayland compositor (DRM backend, or
+nested on another compositor through the Wayland backend). To install the
+session and desktop entries under the default `/usr/local` prefix, use
+`sudo make install`, then choose **GalaxyShell** from your display
+manager's session list. Use `PREFIX` and `DESTDIR` to customize the install
+layout. `make` also builds utilities including `galaxyctl` and
 `galaxy-screenshot`.
+
+The classic environment for a scripted or CI run is headless:
+`WLR_BACKENDS=headless WLR_RENDERER=pixman ./galaxy` (what
+`Tests/smoke.sh` does).
 
 `make install` also installs the bundled Gruvbox cursor themes, the
 **MacTahoe-gruvbox** icon theme and the **Gruvbox-Orange-Dark** GTK theme.
@@ -131,8 +194,9 @@ repositories as needed; `sudo make install` does the same before installing.
 ## Run
 
 ```sh
-./galaxy                     # normal start (composited if COMPOSITE is available)
-GALAXY_NO_COMPOSITE=1 ./galaxy # force the software path (server-side rendering)
+./galaxy                            # normal start (DRM/GLES2 on a real seat)
+WLR_BACKENDS=wayland ./galaxy      # nested inside another Wayland compositor
+WLR_BACKENDS=headless WLR_RENDERER=pixman ./galaxy   # headless / CI
 ```
 
 ## Configuration
@@ -221,48 +285,28 @@ mid-flight, and a 5-second frame.
 
 ### Performance
 
-The compositor is damage-tracked and GLX-based.  It redirects root
-subwindows manually, acquires the XComposite overlay, and binds each
-`XCompositeNameWindowPixmap` directly with
-`GLX_EXT_texture_from_pixmap`.  XDamage controls when a new frame is
-submitted; window pixmaps are renamed only on map/resize and no window
-contents are copied into client memory during the live render path.
-Textured quads are drawn onto the overlay and swapped through an active
-GLX vsync interval.  Fullscreen clients are unredirected while active.
+The compositor is a wlroots scene graph (`wlr_scene`): every shell surface
+and every client buffer is a node in one tree, damage-tracked and presented
+by wlroots on the output's frame clock — GLES2 when a GPU is present,
+pixman otherwise. Shell UI canvases are Cairo ARGB32 images wrapped as
+custom `wlr_buffer`s (zero-copy), so a repaint uploads straight pixels
+and no window contents are copied into client memory during the live
+render path.
 
-Because the X server composites a redirected client window into its
-frame's offscreen pixmap with Src semantics, any pixel a client leaves
-transparent — the CSD shadow margins of Electron/GTK windows, plain
-unpainted padding — erases the frame's own surface in the texture.  The
-compositor therefore paints an opaque Material surface backing (the same
-color `frame_draw()` uses, the frame's exact rounded outline) under
-every WM-framed window before blending its texture, so transparent
-client padding reads as shell surface instead of letting the desktop
-bleed through the decoration; the backing follows every animation
-(pop-in, move snapshots, fades, genie warps) with the same rect, alpha
-and radius as the window itself.
+The GTK-CSD transparency contract carries over on Wayland: any pixel a
+client leaves transparent — the CSD shadow margins of Electron/GTK
+windows, plain unpainted padding — is composited over the frame's own
+backing, so transparent client padding reads as shell surface instead of
+letting the desktop bleed through the decoration; the backing follows
+every animation (pop-in, move snapshots, fades, genie warps) with the
+same rect, alpha and radius as the window itself.
 
-Normal startup fails if the GLX context is indirect, the renderer is
-identified as llvmpipe/softpipe/software, texture-from-pixmap is
-unavailable, vsync is unavailable, or XDamage is missing.  This prevents
-silently falling back to a CPU-bound compositor.  `GALAXY_ALLOW_SOFTWARE_GL=1`
-is reserved for the Xvfb smoke test.
-
-Frosted surfaces use a dual-Kawase shader pipeline on the GPU.  The
-current framebuffer region is captured into an RGBA8 texture, downsampled
-through a persistent FBO chain with five-tap filters, then restored with
-eight-tap upsample filters.  Textures and framebuffer objects are grown
-and reused rather than allocated per frame; `GL_CLAMP_TO_EDGE`,
-region-sized viewports, and scissored presentation avoid wraparound and
-unnecessary pixels.  The blur path contains no `glReadPixels`, XImage
-readback, or CPU pixel loop, and skips opaque 24-bit windows.
-
-Measured on a 1280×800 software-rendered X server (one core's worth of
-CPU; shell process + X server): idle desktop 69% → 30%, three tiled
-clients 87% → 31%, a continuous window drag 101% → 32% — the drag no
-longer saturates a core, which is what made the shell feel laggy.
-Set `GALAXY_PERF_DEBUG=1` for a once-per-5 s stderr report of paints,
-skips, damage events and per-section timings.
+Frosted surfaces blur with a CPU box-blur chain: the compositor reads
+back the scene region under the surface (excluding the surface itself),
+downsamples it progressively, and blits the blurred result under the
+glass. On a desktop (panel/dock/launcher over a static wallpaper) this
+matches the original dual-Kawase look at a fraction of the code; GPU
+shader blur is a future item.
 
 ## Features
 
@@ -308,26 +352,23 @@ skips, damage events and per-section timings.
 - **Window management and stacking**: raise-on-focus, title-bar drags, edge
   and Super+drag resize, edge and keyboard snapping to halves or quarters,
   double-click maximize, master/stack tiling, configurable named workspaces,
-  focus cycling, Alt-Tab, fullscreen (per-monitor through
-  `_NET_WM_FULLSCREEN_MONITORS`), per-window opacity and rebindable
-  shortcuts. Sticky windows (`Super+P`, `_NET_WM_STATE_STICKY`) live on
-  every workspace; show-desktop (`Super+D`, `_NET_SHOWING_DESKTOP`)
-  minimizes everything and restores exactly what it hid. Per-window rules
-  in `[rules]` assign workspace / floating / sticky / size by WM_CLASS. Implements ICCCM
-  (WM_DELETE, WM_TAKE_FOCUS, WM_STATE, size hints) and EWMH client lists,
-  desktop state and `_NET_SUPPORTING_WM_CHECK`. Non-dock app windows are
-  decorated regardless of client decoration hints.  A fullscreen window —
-  whether it asks by ClientMessage, gets Super+F, or maps with
-  `_NET_WM_STATE_FULLSCREEN` already set, as video players and games do —
-  covers the whole screen with neither a border nor a corner radius.  In
-  composited mode the top panel stays above the fullscreen window
-  (i3-style, `[panel] fullscreen_show`); set it to `false` to let a
-  fullscreen window cover the panel completely and bypass composition
-  (the lower-GPU unredirect fast path).
-- **Robust by design**: a client that dies without the WM ever seeing its
-  destruction notification is caught by the X error handler and unmanaged
-  automatically; the harness (`--state`) tolerates dead windows; children
-  are reaped, never zombie.
+  focus cycling, Alt-Tab, fullscreen (per-output), per-window opacity and
+  rebindable shortcuts. Sticky windows (Super+P) live on every workspace;
+  show-desktop (Super+D) minimizes everything and restores exactly what it
+  hid. Per-window rules in `[rules]` assign workspace / floating / sticky /
+  size by app_id or XWayland WM_CLASS. xdg-shell clients speak xdg-shell
+  (with foreign-toplevel-management for bars and pagers); XWayland clients
+  keep their ICCCM contract (WM_DELETE, WM_TAKE_FOCUS, size hints).
+  Non-dock app windows are decorated regardless of client decoration hints.
+  A fullscreen window — whether it asks by protocol, gets Super+F, or maps
+  fullscreen already set, as video players and games do — covers the whole
+  screen with neither a border nor a corner radius.  When the top panel
+  stays above the fullscreen window (i3-style, `[panel] fullscreen_show`),
+  set it to `false` to let a fullscreen window cover the panel completely.
+- **Robust by design**: a client that dies mid-conversation (its
+  Wayland connection drops, its XWayland window vanishes) is unmanaged
+  automatically from the destroy signal; children are reaped, never
+  zombie.
 - **Compiz-style minimize/restore genie**: the window funnels into its dock
   button through smoothly scaled bands (configurable count and duration)
   on an out-cubic curve that is under way from the first frame, and
@@ -337,38 +378,29 @@ skips, damage events and per-section timings.
   zoom from a snapshot of the window's last painted pixels (see
   *Animation*), soft shadows, frosted blur, rounded antialiased corners, and
   an optional repaint-rate cap.
-- **GTK CSD transparency, with forced internal window decoration** — the
-  shell speaks the GTK client-side decoration contract
-  (`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED`, plus the `_NET_WM_CM_S0` root
-  property), so gtk.css `border-radius` on GTK app windows and menus
-  (nm-applet, pasystray, ...) renders with real alpha corners instead of
-  black squares. Decoration policy is unified-desktop: the shell forces
+- **Client-side decoration transparency, with forced internal window
+  decoration** — the shell composites client buffers with real alpha
+  (the wlroots scene blends ARGB buffers under the frame's backing), so
+  gtk.css `border-radius` on GTK app windows and menus (nm-applet,
+  pasystray, ...) renders with real alpha corners instead of black
+  squares. Decoration policy is unified-desktop: the shell forces
   its OWN Material frame (title strip, traffic lights, borders, rounded
   corners, shadow) on every non-dock toplevel — non-overridable, NO CSD:
-  a client's `_GTK_FRAME_EXTENTS` declaration or MWM decorations=0 hint
-  never lifts the shell chrome, headerbar apps render their content
-  inside the shell frame, and the session exports `GTK_CSD=0` so plain
-  GTK windows stay server-side decorated. Menu item hover highlights
+  a client's decoration hint never lifts the shell chrome, headerbar apps
+  render their content inside the shell frame. Menu item hover highlights
   carry a matching corner radius (GTK never clips children to the
   parent's `border-radius`), so the first/last item's hover background
-  stays inside the rounded corner instead of poking out of it. See
-  [Docs/gtk-csd-alpha-corners.md](Docs/gtk-csd-alpha-corners.md).
+  stays inside the rounded corner instead of poking out of it.
 - **CSD content geometry — the app fills the frame** — a client that
   draws its own shadow (VS Code/Electron, GTK-CSD windows) sizes its
-  window to *content + shadow margins*; the shell reads the client's
-  `_GTK_FRAME_EXTENTS` and frames the **content**: the client window is
-  placed so its content area exactly fills the frame interior, its
-  shadow margins hanging outside the interior under a
-  `ShapeBounding` clip (they never paint over — or steal clicks from —
-  the shell's title bar and borders). The frame's own
-  `SubstructureRedirectMask` routes the client's self-resize requests
-  through the WM (translated through the same inset model instead of
-  being applied raw by the server), refused requests and frame moves
-  get the ICCCM 4.1.5 synthetic `ConfigureNotify` (menus open at the
-  right position after a move), size hints are re-read when a client
-  rewrites `WM_NORMAL_HINTS`, and `_NET_FRAME_EXTENTS` is published per
-  client. The decoration policy is unchanged — the insets are a
-  geometry contract, not a decoration request.
+  window to *content + shadow margins*; the shell frames the **content**:
+  the configured content area exactly fills the frame interior, its
+  shadow margins hanging outside the interior (they never paint over —
+  or steal clicks from — the shell's title bar and borders), size hints
+  are honored from every configure request, and the frame geometry
+  contract is the same inset model the WM always used. The decoration
+  policy is unchanged — the insets are a geometry contract, not a
+  decoration request.
 - **Static galaxy wallpaper**: the default Gruvbox technical line-art
   wallpaper, or a procedural nebula / plain gradient / solid color.
   The galaxy mode adds two static aurora curtains and a static starfield of up
@@ -383,10 +415,11 @@ skips, damage events and per-section timings.
   window thumbnails. Dock icons are clipped and painted into one buffered
   frame for clean edges. Right-click a running desktop application to pin it
   persistently; right-click a pinned item to remove it. Pins are stored in the
-  user's XDG config; pinned items use their desktop-entry icon, while unpinned
-  running windows use `_NET_WM_ICON` with the matched desktop-entry icon as
-  fallback. Window matching uses `StartupWMClass` and WM_CLASS, not the
-  mutable title.
+  user's XDG config; pinned items use their desktop-entry icon, while
+  unpinned running windows use the client's own icon (XWayland
+  `_NET_WM_ICON` readback) with the matched desktop-entry icon as
+  fallback. Window matching uses `StartupWMClass` and app_id/WM_CLASS,
+  not the mutable title.
 - **Top panel — two segments, no collisions**: the bar is laid out as
   left (launcher button, workspace pills — always rounded chips, evenly
   spaced at the same 8 px gap the layout uses between applets) and
@@ -446,10 +479,10 @@ skips, damage events and per-section timings.
   toggles, steppers and choice chips, applied the instant they change,
   persisted on demand. Open with Super+S or the galaxyshell-settings
   application. The standalone opener talks to the shell over the
-  `_GALAXY_COMMAND` root ClientMessage (the same guaranteed-delivery
-  channel pagers use for EWMH requests), so it works no matter what owns
-  the keyboard focus — and exits with a clear message when no window
-  manager is running. `galaxy-settings --launcher` opens the app launcher
+  `org.galaxyshell.Control` D-Bus interface (the same guaranteed-delivery
+  channel galaxyctl uses), so it works no matter what owns
+  the keyboard focus — and exits with a clear message when the shell
+  is not running. `galaxy-settings --launcher` opens the app launcher
   the same way, for scripts.
 - **Application launcher and icons**: Super+Space opens a fuzzy-search
   launcher for `.desktop` apps in the system and user application folders,
@@ -458,7 +491,8 @@ skips, damage events and per-section timings.
   XPM and SVG are supported (SVG uses optional GdkPixbuf). App icons come
   from the selected `.desktop` entry on a uniform rounded tile; XDG
   user/system priority and hidden duplicate entries are respected. Missing
-  icons fall back to `_NET_WM_ICON` or letter tiles. Rofi-style matching,
+  icons fall back to the client's own icon readback or letter tiles.
+  Rofi-style matching,
   frecency ranking, desktop actions, a calculator, unit conversion and
   web-search shortcuts are available in the same launcher.
   `Terminal=true` entries use `x-terminal-emulator -e`.
@@ -474,11 +508,10 @@ skips, damage events and per-section timings.
   popups without dropping notifications from history. Do not run a second
   notification daemon in the same session; only one service can own this
   standard bus name.
-- **freedesktop.org compliance**: EWMH and ICCCM support, the XEmbed system
-  tray, the Icon Theme and Desktop Entry specifications, XDG config/data
-  dirs, and an install target that lays out an X session entry
-  (`Data/galaxyshell.desktop`) and the Settings application entry
-  (`Data/galaxyshell-settings.desktop`).
+- **freedesktop.org compliance**: the XEmbed system tray (through
+  XWayland), StatusNotifierItem, the Icon Theme and Desktop Entry
+  specifications, XDG config/data dirs, and an install target that lays
+  out the Settings and Screenshot application entries.
 
 ## Key bindings (Super = Mod4)
 
@@ -513,63 +546,48 @@ make check-cairo # panel surfaces draw through Cairo only (no display needed)
 make check-anim  # numerical checks of Common/anim.c (no display needed)
 ```
 
-`make test` runs the shell inside Xvfb, drives it with `Tools/galaxy-test`
-(sample clients with `_NET_WM_ICON`s, synthetic key presses, EWMH messages)
-and captures screenshots into `Tests/artifacts/`: tiling, workspace
-switch, launcher, filtered launcher, a **real external app** (a Tk window
-launched through the launcher's "Run:" row, verified to be managed *and*
-decorated), OSD bubbles, the taskbar with icon buttons, the minimize genie
-caught mid-warp, the **Settings GUI opened by the standalone
-galaxy-settings tool**, and the software fallback — plus a narrow-screen
-(640 px) run for the three-segment layout: the overflow chevron must
-really paint, its popover must open below the bar and toggle closed
-again. The suite also verifies edge resizing, client-content anchoring,
-left titlebar geometry, OSD body text, audio mute state, session actions,
-notification actions, and dock/taskbar behavior. The tray is asserted with
-two test items from `Tools/`: a plain StatusNotifierItem (`sni-test`) must
-paint and receive `Activate` when clicked, and an item that publishes a
-DBusMenu (`sni-menu-test`, what pasystray and nm-applet do) must get the
-shell's own menu on a click while the shell never calls the `Activate` it
-does not have; a double click on it may activate no row and must leave the
-session commands alone. The main lifecycle assertions are:
-`_NET_CLIENT_LIST` must grow from 3 to 4 clients after launch and shrink
-back after Super+Q (external apps open, get managed and close cleanly), the
-genie step must leave exactly one window iconic while all three stay
-managed, the settings frame must differ substantially from the frame
-before it (the dialog really paints), the narrow-screen chevron must be
-found by a color scan, its popover must change the pixels below the bar,
-the toggle must close it again, and the whole run must survive querying
-a dead window.
+`make test` runs the shell on the **headless** wlroots backend
+(`WLR_BACKENDS=headless WLR_RENDERER=pixman` — no DRM master, no Xvfb,
+no display at all) inside a private `dbus-run-session`, drives it through
+`galaxyctl` (the `org.galaxyshell.Control` IPC) and asserts every step:
+the compositor boots and stays up, GetState answers, workspaces round-trip,
+DND round-trips, the launcher opens and closes, and the **Screenshot**
+IPC method returns a real PNG of the composited scene — decoded and
+asserted non-blank with the panel band actually painted (the top rows must
+use the panel's palette, not the wallpaper's). A final SIGTERM must shut
+the compositor down gracefully. XWayland is intentionally absent in this
+environment: the shell must boot without it (the XEmbed tray stays empty
+until a display server exists). The old Xvfb/GUI-driving suite kept as
+reference: `Tools/galaxy-test.c` was an X11 sample-client driver and is
+not part of the Wayland smoke run.
 
 `make asan` rebuilds everything from scratch with `-fsanitize=address,
 undefined -fno-omit-frame-pointer` and reruns the same suite underneath.
-One such run here reported **no memory errors and no undefined behavior**
-(no AddressSanitizer or UBSan finding anywhere in the suite). LeakSanitizer
-is quiet now as well: the shutdown path releases the process-wide
-PangoCairo font map (it owned every loaded face and its fontconfig
-patterns), resets cairo's static font-face cache, and `dbus_shutdown()`
-runs after the last connection closes, and every test tool closes its X
-display on each exit path. What remains at exit is a residue inside
-libdbus itself — 7,955 bytes in 15 blocks for the composited run, 208
-bytes for the 640 px run, none for the software fallback and none for the
-tools — with no GalaxyShell frame in any of its stacks.
+`make check-cairo` (panel surfaces draw through Cairo only, no display
+needed) and `make check-anim` (numerical checks of `Common/anim.c`, no
+display needed) still apply verbatim — the UI layer is exactly the code
+that ran under X11.
 
-`Tools/xshot` dumps the root window to a PPM for quick manual checks.
 `GalaxyShell Screenshot` is available in the app launcher after installation.
-It captures the whole screen or active window and saves PNGs under
-`$XDG_PICTURES_DIR` (or the configured XDG Pictures directory, falling back
-to `~/Pictures`); it creates the directory when needed and adds a numeric
-suffix rather than overwriting a screenshot from the same day.
+It captures the whole screen or active window (through the shell's own
+composited readback — `galaxyctl screenshot FILE` is the scriptable form)
+and saves PNGs under `$XDG_PICTURES_DIR` (or the configured XDG Pictures
+directory, falling back to `~/Pictures`); it creates the directory when
+needed and adds a numeric suffix rather than overwriting a screenshot from
+the same day.
 
 ## Known limitations
 
-- Single monitor, fixed screen size at startup (refresh-rate changes are
-  detected through RandR, but screen-size changes are not applied yet).
-- The compositor submits frames only for XDamage, geometry changes, or
-  active window animations.  A direct hardware GLX context,
-  `GLX_EXT_texture_from_pixmap`, `GLX_EXT_swap_control`, and XDamage are
-  mandatory.  The XRender/Cairo surface path remains available only when
-  compositing is explicitly disabled for fallback/testing.
+- External layer-shell clients (bars and docks from other projects) are
+  not adopted; v1 intentionally manages xdg-shell toplevels plus XWayland
+  windows only.
+- Frosted-glass blur is a CPU box-blur over the scene readback; on a
+  mostly-static desktop it matches the original look, but a GPU shader
+  path is future work.
+- The screenshot path is the shell's internal IPC readback; an external
+  `wlr-screencopy` client tool is not provided.
+- DPMS blanking through wlr-output-power-management is not wired; the
+  idle timers lock and blank through the shell's own surfaces.
 - SVG rasterization uses the optional GdkPixbuf runtime and installed SVG
   loader.
 - `Terminal=true` .desktop entries need an `x-terminal-emulator` on PATH;
@@ -594,6 +612,7 @@ galaxyctl dnd on
 galaxyctl state
 galaxyctl history
 galaxyctl reload
+galaxyctl screenshot /tmp/desktop.png
 ```
 
 `kill -HUP <pid>` also reloads `galaxy.conf` live. See

@@ -205,7 +205,8 @@ void session_menu_toggle(int anchor_x, int anchor_w)
     if (y < 8)
         y = 8;
     backend_surface_move(s_window, x, y);
-    XMapRaised(dpy, s_window);
+    backend_surface_raise(s_window);
+    backend_surface_map(s_window);
     s_mapped = true;
     s_confirm = SESSION_ACTION_NONE;
 

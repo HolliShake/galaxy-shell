@@ -81,6 +81,9 @@ void gdraw_resize(Window w, int width, int height);
 void gdraw_forget(Window w);
 void gdraw_set_scale(double scale);               /* rebuilds buffers */
 double gdraw_scale(void);
+/* Drop the font set so the next text draw rebuilds it from the live
+ * config (theme_reapply() drives the live font edits). */
+void gdraw_fonts_rebuild(void);
 
 /* Blit the off-screen buffer onto the window.  One call per frame,
  * after the primitives; a full-frame source copy, so translucent
@@ -132,6 +135,15 @@ void gdraw_panel_module(Window w, int x, int y, int wd, int ht, PalId accent);
  * legacy Xft draw_text() had, so ported call sites keep their math. */
 void gdraw_text(Window w, GFont *f, int x, int y, const char *utf8,
                 GalaxyColor c);
+
+/* Direct-canvas variant: paint the glyphs straight onto <w>'s own
+ * scene canvas — the same buffer win_fill/galaxy_cairo_begin draw to —
+ * instead of the offscreen gdraw double buffer.  The legacy-API
+ * surfaces (launcher, frames, settings) mix win_* shapes with text;
+ * this keeps their whole paint on one buffer.  Flushing stays the
+ * caller's job, exactly as with win_*. */
+void gdraw_text_surface(Window w, GFont *f, int x, int y, const char *utf8,
+                         GalaxyColor c);
 
 /* Same, but ellipsize ("…") the tail so it never exceeds <max_w> —
  * end-ellipsis without the byte-trim loop. */

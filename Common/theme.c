@@ -1,16 +1,17 @@
 /*
- * theme.c — the galaxy drawing engine (Common/): fonts, palette and the
- * XRender/Xft primitives used by every shell module.
+ * theme.c — the galaxy drawing engine (Common/): fonts, palette and
+ * the win_* Cairo primitives used by every shell module.
  *
- * All drawing goes through the win_* helpers so that everything
- * degrades to opaque rendering automatically when no compositor (hence
- * no visible alpha channel) is available.  Xft text goes through the
- * per-window XftDraw cache; XRender shapes go through the per-window
- * Picture cache — both are keyed by window id and evicted oldest-first.
+ * The wlroots port: every primitive paints into the shell surface's
+ * scene canvas (the X11 per-window XftDraw / XRender Picture caches
+ * are gone — the canvas is the scene buffer's memory), and text goes
+ * through the canvas layer's Pango font set.  The win_* API is
+ * unchanged, so the ported call sites keep their drawing math.
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/cairo_draw.h"
 #include "galaxy/draw.h"
+#include "galaxy/wayland_internal.h"
 #include <cairo.h>                    /* cairo_debug_reset_static_data    */
 #include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
@@ -252,447 +253,225 @@ const char *pal_name(PalId id)
 }
 
 /* ------------------------------------------------------------------ */
-/* Fonts                                                               */
+/* Fonts (Pango, via the canvas layer's font set)                     */
 /* ------------------------------------------------------------------ */
 
-/* fonts — one open Xft font per GalaxyFont id (galaxy.h). */
-static XftFont *fonts[FONT_COUNT];
+/* The Xft font set moved to the Pango font set of the canvas layer
+ * (Common/draw.c): same ids, same (family, bold, size) ramp.  The
+ * wrappers below keep the theme.c API — font_get() / text_width() /
+ * draw_text() — so the ported call sites keep their math. */
 
-/* font_pats — fontconfig patterns for each GalaxyFont id, built at
- * startup from the configured family and base size (galaxy.conf
- * [fonts] family = / mono_family = / size =). */
-static char font_pats[FONT_COUNT][96];
-
-/*
- * build_font_patterns() — derive every font pattern from the config:
- * one family + one base size, with a Material-style type ramp (the
- * query line and the OSD pill step up, footnotes step down, the clock
- * uses the mono family).
- */
-static void build_font_patterns(void)
-{
-    const char *fam = cfg_str("fonts.family", DEFAULT_CONFIG_FONTS_FAMILY);
-    const char *mono = cfg_str("fonts.mono_family",
-                               DEFAULT_CONFIG_FONTS_MONO_FAMILY);
-    int sz = cfg_int("fonts.size", DEFAULT_CONFIG_FONTS_SIZE, 8, 24);
-
-    snprintf(font_pats[FONT_PANEL_BOLD],  96, "%s:weight=bold:size=%d", fam, sz);
-    snprintf(font_pats[FONT_PANEL],       96, "%s:size=%d", fam, sz);
-    snprintf(font_pats[FONT_CLOCK],       96, "%s:weight=bold:size=%d", mono, sz + 1);
-    snprintf(font_pats[FONT_TITLE],       96, "%s:weight=bold:size=%d", fam, sz + 1);
-    snprintf(font_pats[FONT_LAUNCH_QUERY],96, "%s:weight=bold:size=%d", fam, sz + 5);
-    snprintf(font_pats[FONT_LAUNCH],      96, "%s:size=%d", fam, sz + 1);
-    snprintf(font_pats[FONT_LAUNCH_BOLD], 96, "%s:weight=bold:size=%d", fam, sz + 1);
-    snprintf(font_pats[FONT_LAUNCH_TINY], 96, "%s:size=%d", fam, sz - 1);
-    snprintf(font_pats[FONT_OSD_TITLE],   96, "%s:weight=bold:size=%d", fam, sz + 1);
-    snprintf(font_pats[FONT_OSD_BODY],    96, "%s:size=%d", fam, sz);
-    snprintf(font_pats[FONT_OSD_BIG],     96, "%s:weight=bold:size=%d", fam, sz + 10);
-}
-
-/*
- * theme_init() — build the palette from the config (Gruvbox, or the
- * active GTK theme's colors when [gtk] follow_theme is on) and open
- * every font once.  Each pattern gets two fallbacks (generic DejaVu
- * Sans, then the classic fixed X font) so a missing style degrades to
- * a readable font instead of disabling all text on that surface.
- */
 void theme_init(void)
 {
     theme_palette_setup();
-    build_font_patterns();                    /* fonts from galaxy.conf  */
-
-    for (int i = 0; i < FONT_COUNT; i++) {    /* one slot per font id */
-        fonts[i] = XftFontOpenName(dpy, nscreen, font_pats[i]);
-        if (!fonts[i])
-            fonts[i] = XftFontOpenName(dpy, nscreen, "DejaVu Sans:size=10");
-        if (!fonts[i])
-            fonts[i] = XftFontOpenXlfd(dpy, nscreen, "-misc-fixed-medium-r-*--14-*-*-*-*-*-*-*");
-        if (!fonts[i])
-            fprintf(stderr, GALAXY_NAME ": cannot load font '%s', text disabled\n",
-                    font_pats[i]);
-    }
+    /* fonts build lazily with the canvas layer's font set (gdraw's
+     * gfont_get), from the live config */
 }
 
-/*
- * theme_reapply() — re-read the theme config and reopen everything it
- * drives: the palette (Gruvbox or the GTK theme's colors) and the
- * font set.  Used by the Settings GUI for live theme flips; callers
- * repaint their surfaces afterwards.  Fonts are closed before
- * reopening so nothing leaks.
- */
 void theme_reapply(void)
 {
     theme_palette_setup();
-    build_font_patterns();
-    for (int i = 0; i < FONT_COUNT; i++) {
-        if (fonts[i]) {
-            XftFontClose(dpy, fonts[i]);
-            fonts[i] = nullptr;
-        }
-    }
-    for (int i = 0; i < FONT_COUNT; i++) {
-        fonts[i] = XftFontOpenName(dpy, nscreen, font_pats[i]);
-        if (!fonts[i])
-            fonts[i] = XftFontOpenName(dpy, nscreen, "DejaVu Sans:size=10");
-        if (!fonts[i])
-            fonts[i] = XftFontOpenXlfd(dpy, nscreen,
-                "-misc-fixed-medium-r-*--14-*-*-*-*-*-*-*");
-    }
+    gdraw_fonts_rebuild();          /* live font edits re-apply */
 }
 
-/*
- * font_get() — fetch an open font by id.  Callers must handle nullptr
- * (a failed load) by skipping the text draw.
- */
-XftFont *font_get(enum GalaxyFont id)
+GFont *font_get(enum GalaxyFont id)
 {
-    if (id < 0 || id >= FONT_COUNT)
-        return nullptr;
-    return fonts[id];
+    return gfont_get(id);
+}
+
+int font_ascent(GFont *f)
+{
+    return gfont_ascent(f);
+}
+
+int font_height(GFont *f)
+{
+    return gfont_height(f);
 }
 
 /*
  * text_width() — advance width of a UTF-8 string in pixels; measures
- * with Xft so it matches what draw_text() actually paints.
+ * with Pango so it matches what draw_text() actually paints.
  */
-int text_width(XftFont *f, const char *utf8)
+int text_width(GFont *f, const char *utf8)
 {
     if (!f || !utf8)
         return 0;
-    XGlyphInfo ext;
-    XftTextExtentsUtf8(dpy, f, (const FcChar8 *)utf8, (int)strlen(utf8), &ext);
-    return ext.xOff;
+    return gfont_text_width(f, utf8);
 }
 
 /*
  * draw_text() — draw UTF-8 text with its baseline at (x, y) on window
- * <w>, in premultiplied XRender color <c>.  Skips silently on a NULL
- * font/window/empty string so callers need no guards.
+ * <w>, in XRender color <c> (converted to the canvas color space).
+ * Painted straight onto the surface's scene canvas — the same buffer
+ * the other legacy wrappers (win_fill/win_rounded) draw to — so a
+ * legacy-API surface mixes shapes and text on one buffer.  Skips
+ * silently on a NULL font/window/empty string so callers need no
+ * guards.
  */
-void draw_text(Window w, XftFont *f, int x, int y, const char *utf8, XRenderColor c)
+void draw_text(GWindow w, GFont *f, int x, int y, const char *utf8,
+               XRenderColor c)
 {
-    if (!f || !utf8 || !*utf8)
+    if (!f || !utf8 || !*utf8 || w == None)
         return;
-    XftDraw *d = xft_for(w);                  /* cached per-window draw */
-    if (!d)
+    double a = c.alpha / 65535.0;
+    if (a <= 0.0)
         return;
-    XftColor fc;
-    fc.pixel = 0;                             /* pixel unused by XRender */
-    fc.color = c;
-    XftDrawStringUtf8(d, &fc, f, x, y, (const FcChar8 *)utf8, (int)strlen(utf8));
-}
-
-/* ------------------------------------------------------------------ */
-/* Per-window XftDraw / Picture caches                                 */
-/* ------------------------------------------------------------------ */
-
-/* Cache capacity for both caches; 64 windows is far more than the shell
- * itself ever creates (panel + launcher + OSD + frames). */
-#define WIN_CACHE 64
-
-/* ft_cache — window → open XftDraw, created on first text draw. */
-static struct { Window w; XftDraw *d; } ft_cache[WIN_CACHE];
-static int n_ft = 0;                          /* entries in use */
-
-/* pic_cache — window → open XRender Picture, created on first shape. */
-static struct { Window w; Picture p; } pic_cache[WIN_CACHE];
-static int n_pic = 0;                        /* entries in use */
-
-/*
- * xft_for() — fetch (or lazily create) the XftDraw for window <w>.
- * The draw object binds Xft text rendering to the window's visual and
- * colormap, which is why it cannot be shared across windows.  When the
- * cache is full the oldest entry is evicted — created first, dropped
- * first keeps the hot surfaces (panel, launcher) resident.
- */
-XftDraw *xft_for(Window w)
-{
-    /* linear scan: the cache is tiny; a hash would cost more than it
-     * saves for a few dozen entries at most */
-    for (int i = 0; i < n_ft; i++)
-        if (ft_cache[i].w == w)
-            return ft_cache[i].d;
-    XWindowAttributes wa;
-    if (!XGetWindowAttributes(dpy, w, &wa))
-        return nullptr;
-    Colormap cm = (wa.colormap && wa.colormap != None) ? wa.colormap
-                                                       : DefaultColormap(dpy, nscreen);
-    XftDraw *d = XftDrawCreate(dpy, w, wa.visual, cm);
-    if (!d)
-        return nullptr;
-    if (n_ft == WIN_CACHE) {          /* evict the oldest entry */
-        XftDrawDestroy(ft_cache[0].d);
-        memmove(&ft_cache[0], &ft_cache[1], sizeof ft_cache - sizeof ft_cache[0]);
-        n_ft--;
-    }
-    ft_cache[n_ft].w = w;
-    ft_cache[n_ft].d = d;
-    n_ft++;
-    return d;
-}
-
-/*
- * xft_forget() — drop window <w> from the XftDraw cache.
- * Must be called before destroying the window, or the stale draw
- * would keep referencing a dead resource.
- */
-void xft_forget(Window w)
-{
-    for (int i = 0; i < n_ft; i++) {
-        if (ft_cache[i].w == w) {
-            XftDrawDestroy(ft_cache[i].d);
-            memmove(&ft_cache[i], &ft_cache[i + 1],
-                    (n_ft - i - 1) * sizeof ft_cache[0]);
-            n_ft--;
-            return;
-        }
-    }
-}
-
-/*
- * win_pic() — fetch (or lazily create) the XRender Picture for window
- * <w>.  All shape drawing (win_fill/grad/rounded/diamond) goes through
- * this picture; eviction works exactly like the XftDraw cache above.
- */
-Picture win_pic(Window w)
-{
-    for (int i = 0; i < n_pic; i++)
-        if (pic_cache[i].w == w)
-            return pic_cache[i].p;
-    XWindowAttributes wa;
-    if (!XGetWindowAttributes(dpy, w, &wa))
-        return None;
-    XRenderPictFormat *fmt = XRenderFindVisualFormat(dpy, wa.visual);
-    if (!fmt)
-        return None;
-    Picture p = XRenderCreatePicture(dpy, w, fmt, 0, nullptr);
-    if (n_pic == WIN_CACHE) {         /* evict the oldest entry */
-        XRenderFreePicture(dpy, pic_cache[0].p);
-        memmove(&pic_cache[0], &pic_cache[1], sizeof pic_cache - sizeof pic_cache[0]);
-        n_pic--;
-    }
-    pic_cache[n_pic].w = w;
-    pic_cache[n_pic].p = p;
-    n_pic++;
-    return p;
-}
-
-/*
- * pic_forget() — drop window <w> from the Picture cache; the counter-
- * part of xft_forget() for shapes.
- */
-void pic_forget(Window w)
-{
-    galaxy_cairo_forget(w);
-    gdraw_forget(w);                           /* the canvas double buffer */
-    for (int i = 0; i < n_pic; i++) {
-        if (pic_cache[i].w == w) {
-            XRenderFreePicture(dpy, pic_cache[i].p);
-            memmove(&pic_cache[i], &pic_cache[i + 1],
-                    (n_pic - i - 1) * sizeof pic_cache[0]);
-            n_pic--;
-            return;
-        }
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Fills, gradients, rounded rectangles                                */
-/* ------------------------------------------------------------------ */
-
-/*
- * force() — make a color renderable without a compositor.
- * With compositing (g_composite) colors pass through untouched.  On
- * the software path there is no visible alpha channel, so translucent
- * colors are made opaque and un-premultiplied — otherwise every glass
- * surface would render as a dark smear.
- */
-static XRenderColor force(XRenderColor c)
-{
-    if (g_composite)
-        return c;
-    if (c.alpha == 0)
-        return (XRenderColor){ 0, 0, 0, 0xffff };   /* fully transparent → black */
-    unsigned long r = (unsigned long)c.red   * 0xffffUL / c.alpha;
-    unsigned long g = (unsigned long)c.green * 0xffffUL / c.alpha;
-    unsigned long b = (unsigned long)c.blue  * 0xffffUL / c.alpha;
-    return (XRenderColor){
-        (unsigned short)(r > 0xffff ? 0xffff : r),
-        (unsigned short)(g > 0xffff ? 0xffff : g),
-        (unsigned short)(b > 0xffff ? 0xffff : b),
-        0xffff,
+    GalaxyColor color = {
+        c.red / 65535.0 / a,
+        c.green / 65535.0 / a,
+        c.blue / 65535.0 / a,
+        a,
     };
+    if (color.r > 1.0) color.r = 1.0;
+    if (color.g > 1.0) color.g = 1.0;
+    if (color.b > 1.0) color.b = 1.0;
+    gdraw_text_surface(w, f, x, y, utf8, color);
 }
 
+/* ------------------------------------------------------------------ */
+/* Fills, gradients, rounded rectangles (the Cairo canvas)            */
+/* ------------------------------------------------------------------ */
+
 /*
- * win_fill() — solid rectangle, PictOpSrc (replaces every pixel).
+ * canvas_op() — run one Cairo operation on window <w>'s scene canvas
+ * with a straight-alpha color converted from the XRender premultiplied
+ * form.  With g_composite always true on this backend there is no
+ * "flatten alpha" path any more.
  */
-void win_fill(Window w, XRenderColor c, int x, int y, int wd, int ht)
+static void color_to_straight(XRenderColor c, GalaxyColor *out)
 {
-    Picture p = win_pic(w);
-    if (p) {
-        XRenderColor cc = force(c);
-        XRenderFillRectangle(dpy, PictOpSrc, p, &cc, x, y,
-                             (unsigned)wd, (unsigned)ht);
+    double a = c.alpha / 65535.0;
+    if (a <= 0.0) {
+        *out = (GalaxyColor){ 0, 0, 0, 0 };
+        return;
     }
+    double r = c.red / 65535.0 / a;
+    double g = c.green / 65535.0 / a;
+    double b = c.blue / 65535.0 / a;
+    if (r > 1.0) r = 1.0;
+    if (g > 1.0) g = 1.0;
+    if (b > 1.0) b = 1.0;
+    *out = (GalaxyColor){ r, g, b, a };
 }
 
 /*
- * win_fill_over() — solid rectangle, PictOpOver (source-over blend).
- * Used where the background underneath must show through.
+ * win_fill() — solid rectangle, SOURCE semantics (replaces every
+ * pixel; a transparent color clears).
  */
-void win_fill_over(Window w, XRenderColor c, int x, int y, int wd, int ht)
+void win_fill(GWindow w, XRenderColor c, int x, int y, int wd, int ht)
 {
-    Picture p = win_pic(w);
-    if (p) {
-        XRenderColor cc = force(c);
-        XRenderFillRectangle(dpy, PictOpOver, p, &cc, x, y,
-                             (unsigned)wd, (unsigned)ht);
-    }
+    if (w == None || wd < 1 || ht < 1)
+        return;
+    cairo_t *cr = galaxy_surface_context(w);
+    if (!cr)
+        return;
+    GalaxyColor color;
+    color_to_straight(c, &color);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, color.r, color.g, color.b, color.a);
+    cairo_rectangle(cr, x, y, wd, ht);
+    cairo_fill(cr);
+    cairo_restore(cr);
 }
 
 /*
- * win_grad() — linear gradient drawn as 1-px strips.
- *
- * XRender's gradient pictures were avoided on purpose: per-strip
- * fills let us keep exact control of the (premultiplied) ramp and work
- * everywhere.  One strip per row (vertical) or column (horizontal);
- * a 1-px strip count degenerates to a plain fill.  Drawing to a parent
- * window is clipped by children, so callers keep gradients clear of
- * client areas.
+ * win_fill_over() — solid rectangle, source-over blend.  Used where
+ * the background underneath must show through.
  */
-void win_grad(Window w, int x, int y, int wd, int ht,
+void win_fill_over(GWindow w, XRenderColor c, int x, int y, int wd, int ht)
+{
+    if (w == None || wd < 1 || ht < 1)
+        return;
+    cairo_t *cr = galaxy_surface_context(w);
+    if (!cr)
+        return;
+    GalaxyColor color;
+    color_to_straight(c, &color);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_set_source_rgba(cr, color.r, color.g, color.b, color.a);
+    cairo_rectangle(cr, x, y, wd, ht);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+/*
+ * win_grad() — linear gradient (a real Cairo linear gradient now —
+ * the X11 original drew it as 1-px strips because XRender gradients
+ * were deliberately avoided; the Cairo ramp matches that lerp).
+ */
+void win_grad(GWindow w, int x, int y, int wd, int ht,
               XRenderColor c0, XRenderColor c1, bool horizontal)
 {
-    Picture p = win_pic(w);
-    if (!p)
+    if (w == None || wd < 1 || ht < 1)
         return;
-    c0 = force(c0);
-    c1 = force(c1);
-    int n = horizontal ? wd : ht;             /* number of strips */
-    if (n <= 1) {                             /* degenerate: solid fill */
-        XRenderFillRectangle(dpy, PictOpSrc, p, &c0, x, y, (unsigned)wd, (unsigned)ht);
+    cairo_t *cr = galaxy_surface_context(w);
+    if (!cr)
         return;
-    }
-    for (int i = 0; i < n; i++) {             /* one strip per step */
-        double t = (double)i / (n - 1);      /* 0..1 along the gradient */
-        XRenderColor c = {                   /* lerp every channel */
-            (unsigned short)(c0.red   + (c1.red   - c0.red)   * t),
-            (unsigned short)(c0.green + (c1.green - c0.green) * t),
-            (unsigned short)(c0.blue  + (c1.blue  - c0.blue)  * t),
-            (unsigned short)(c0.alpha + (c1.alpha - c0.alpha) * t),
-        };
-        XRenderFillRectangle(dpy, PictOpSrc, p, &c,
-                             horizontal ? x + i : x,
-                             horizontal ? y : y + i,
-                             horizontal ? 1u : (unsigned)wd,
-                             horizontal ? (unsigned)ht : 1u);
-    }
+    GalaxyColor s0, s1;
+    color_to_straight(c0, &s0);
+    color_to_straight(c1, &s1);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_pattern_t *pat;
+    if (horizontal)
+        pat = cairo_pattern_create_linear(x, y, x + wd, y);
+    else
+        pat = cairo_pattern_create_linear(x, y, x, y + ht);
+    cairo_pattern_add_color_stop_rgba(pat, 0.0, s0.r, s0.g, s0.b, s0.a);
+    cairo_pattern_add_color_stop_rgba(pat, 1.0, s1.r, s1.g, s1.b, s1.a);
+    cairo_set_source(cr, pat);
+    cairo_rectangle(cr, x, y, wd, ht);
+    cairo_fill(cr);
+    cairo_pattern_destroy(pat);
+    cairo_restore(cr);
 }
 
 /*
- * tri_batch() — render a batch of triangles in one call, solid color.
- * PictOpOver, not PictOpSrc: masked Src operations overwrite everything
- * outside the mask with the op's neutral element (transparent black),
- * erasing the window.  For opaque colors Over is identical inside the
- * mask and leaves dst untouched outside it.
+ * win_rounded() — filled rounded rectangle with an optional 1-px
+ * border ring: the ring shape first, the inset fill on top (radius
+ * shrunk by the 1-px inset), the same visual the XRender triangle fan
+ * produced.  border.alpha == 0 skips the ring entirely.
  */
-static void tri_batch(Picture dst, XRenderColor c, XTriangle *tris, int n)
-{
-    Picture src = XRenderCreateSolidFill(dpy, &c);
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    XRenderCompositeTriangles(dpy, PictOpOver, src, dst, fmt, 0, 0, tris, n);
-    XRenderFreePicture(dpy, src);
-}
-
-/*
- * px() — pack pixel coordinates into the fixed-point type XRender
- * triangles want.
- */
-static XPointFixed px(double x, double y)
-{
-    return (XPointFixed){ XDoubleToFixed(x), XDoubleToFixed(y) };
-}
-
-/*
- * rounded_shape() — filled rounded rectangle, no border.
- *
- * Strategy: disjoint center and side bands plus a fan of SEG triangles
- * for each quarter disc.  Every part uses source-over so translucent
- * fills do not acquire a cross-shaped overdraw pattern.
- */
-static void rounded_shape(Window w, XRenderColor c, int x, int y, int wd, int ht, int r)
-{
-    if (r * 2 > wd)                          /* keep the radius inside */
-        r = wd / 2;
-    if (r * 2 > ht)
-        r = ht / 2;
-    if (r < 1 || wd - 2 * r < 0 || ht - 2 * r < 0) {
-        win_fill_over(w, c, x, y, wd, ht);    /* too small: plain fill */
-        return;
-    }
-    c = force(c);
-    Picture p = win_pic(w);
-    if (!p)
-        return;
-
-    if (wd - 2 * r > 0)
-        win_fill_over(w, c, x + r, y, wd - 2 * r, ht);
-    if (ht - 2 * r > 0)
-    {
-        win_fill_over(w, c, x, y + r, r, ht - 2 * r);
-        win_fill_over(w, c, x + wd - r, y + r, r, ht - 2 * r);
-    }
-
-    enum { SEG = 32 };                       /* smoother quarter-disc edges */
-    XTriangle tris[4 * SEG];
-    int n = 0;
-    const double corners[4][4] = {
-        /* { cx, cy, start_angle_deg, dir }   quarter discs */
-        { x + r,         y + r,          180.0,  1.0 },  /* top-left     */
-        { x + wd - r,    y + r,          270.0,  1.0 },  /* top-right     */
-        { x + wd - r,    y + ht - r,       0.0,  1.0 },  /* bottom-right  */
-        { x + r,         y + ht - r,      90.0,  1.0 },  /* bottom-left   */
-    };
-    for (int k = 0; k < 4; k++) {            /* walk the four corners */
-        double cx = corners[k][0], cy = corners[k][1], a0 = corners[k][2];
-        for (int i = 0; i < SEG; i++) {      /* fan triangles */
-            double a1 = (a0 + (double)i * 90.0 / SEG)       * M_PI / 180.0;
-            double a2 = (a0 + (double)(i + 1) * 90.0 / SEG) * M_PI / 180.0;
-            tris[n].p1 = px(cx, cy);                          /* the center */
-            tris[n].p2 = px(cx + r * cos(a1), cy + r * sin(a1));
-            tris[n].p3 = px(cx + r * cos(a2), cy + r * sin(a2));
-            n++;
-        }
-    }
-    tri_batch(p, c, tris, n);
-}
-
-/*
- * win_rounded() — filled rounded rectangle with an optional 1-px border
- * ring.  A border is drawn simply by rendering the ring shape first
- * and the inset fill shape on top (radius shrunk by the 1-px inset).
- * border.alpha == 0 skips the ring entirely.
- */
-void win_rounded(Window w, XRenderColor fill, XRenderColor border,
+void win_rounded(GWindow w, XRenderColor fill, XRenderColor border,
                  int x, int y, int wd, int ht, int r)
 {
-    if (wd < 2 || ht < 2)
+    if (w == None || wd < 2 || ht < 2)
         return;
+    cairo_t *cr = galaxy_surface_context(w);
+    if (!cr)
+        return;
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     if (border.alpha) {
-        rounded_shape(w, border, x, y, wd, ht, r);
+        GalaxyColor ring;
+        color_to_straight(border, &ring);
+        galaxy_cairo_rounded_path(cr, x, y, wd, ht, r);
+        cairo_set_source_rgba(cr, ring.r, ring.g, ring.b, ring.a);
+        cairo_fill(cr);
         int ir = (r > 1) ? r - 1 : 0;
-        rounded_shape(w, fill, x + 1, y + 1, wd - 2, ht - 2, ir);
+        GalaxyColor body;
+        color_to_straight(fill, &body);
+        galaxy_cairo_rounded_path(cr, x + 1, y + 1, wd - 2, ht - 2, ir);
+        cairo_set_source_rgba(cr, body.r, body.g, body.b, body.a);
+        cairo_fill(cr);
     } else {
-        rounded_shape(w, fill, x, y, wd, ht, r);
+        GalaxyColor body;
+        color_to_straight(fill, &body);
+        galaxy_cairo_rounded_path(cr, x, y, wd, ht, r);
+        cairo_set_source_rgba(cr, body.r, body.g, body.b, body.a);
+        cairo_fill(cr);
     }
+    cairo_restore(cr);
 }
 
 /*
  * win_panel_module() — compact status-block styling for the right
  * panel segment: raised surface, quiet outline and a narrow accent rail.
  */
-void win_panel_module(Window w, int x, int y, int wd, int ht, PalId accent)
+void win_panel_module(GWindow w, int x, int y, int wd, int ht, PalId accent)
 {
     if (wd < 8 || ht < 8)
         return;
@@ -710,55 +489,50 @@ void win_panel_module(Window w, int x, int y, int wd, int ht, PalId accent)
  * triangles from the center to the points (cx±r, cy) / (cx, cy±r).
  * The shell's star motif for logos, tray dots and title-bar glyphs.
  */
-void win_diamond(Window w, int cx, int cy, int r, XRenderColor c)
+void win_diamond(GWindow w, int cx, int cy, int r, XRenderColor c)
 {
-    Picture p = win_pic(w);
-    if (!p || r < 1)
+    if (w == None || r < 1)
         return;
-    c = force(c);
-    XTriangle fan[4];
-    fan[0].p1 = px(cx, cy);         fan[0].p2 = px(cx - r, cy);     fan[0].p3 = px(cx, cy - r);
-    fan[1].p1 = px(cx, cy - r);     fan[1].p2 = px(cx + r, cy);     fan[1].p3 = px(cx, cy);
-    fan[2].p1 = px(cx, cy);         fan[2].p2 = px(cx + r, cy);     fan[2].p3 = px(cx, cy + r);
-    fan[3].p1 = px(cx, cy + r);     fan[3].p2 = px(cx - r, cy);     fan[3].p3 = px(cx, cy);
-    tri_batch(p, c, fan, 4);
+    cairo_t *cr = galaxy_surface_context(w);
+    if (!cr)
+        return;
+    GalaxyColor color;
+    color_to_straight(c, &color);
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_set_source_rgba(cr, color.r, color.g, color.b, color.a);
+    cairo_move_to(cr, cx, cy);
+    cairo_line_to(cr, cx - r, cy);
+    cairo_line_to(cr, cx, cy - r);
+    cairo_close_path(cr);
+    cairo_move_to(cr, cx, cy - r);
+    cairo_line_to(cr, cx + r, cy);
+    cairo_line_to(cr, cx, cy);
+    cairo_close_path(cr);
+    cairo_move_to(cr, cx, cy);
+    cairo_line_to(cr, cx + r, cy);
+    cairo_line_to(cr, cx, cy + r);
+    cairo_close_path(cr);
+    cairo_move_to(cr, cx, cy + r);
+    cairo_line_to(cr, cx - r, cy);
+    cairo_line_to(cr, cx, cy);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+    cairo_restore(cr);
 }
 
 /*
- * theme_shutdown() — release every font, cached XftDraw and cached
- * Picture at shell exit so the process ends with no live allocations
- * (this is what keeps the build clean under AddressSanitizer).
+ * theme_shutdown() — release the canvas layer's buffers and fonts at
+ * shell exit so the process ends with no live allocations (this is
+ * what keeps the build clean under AddressSanitizer).
  */
 void theme_shutdown(void)
 {
     gdraw_shutdown();         /* Cairo buffers + Pango fonts first (they
                                * may still hold fontconfig patterns) */
-    for (int i = 0; i < FONT_COUNT; i++) {
-        if (fonts[i]) {
-            XftFontClose(dpy, fonts[i]);
-            fonts[i] = nullptr;
-        }
-    }
-    for (int i = 0; i < n_ft; i++) {
-        XftDrawDestroy(ft_cache[i].d);
-        ft_cache[i].w = None;
-        ft_cache[i].d = nullptr;
-    }
-    n_ft = 0;
-    for (int i = 0; i < n_pic; i++) {
-        if (pic_cache[i].p)
-            XRenderFreePicture(dpy, pic_cache[i].p);
-        pic_cache[i].w = None;
-        pic_cache[i].p = None;
-    }
-    n_pic = 0;
-    /* Release fontconfig's own caches (Xft allocates through it); the
+    /* Release fontconfig's own caches (Pango allocates through it); the
      * pattern allocations LSan reports without this are all inside
-     * libfontconfig.  Safe after every Xft font is closed. */
+     * libfontconfig. */
     FcFini();
-    /* cairo also keeps a static cache of "toy" font faces — the two the
-     * wallpaper's cairo_select_font_face() calls created stay in it until
-     * this.  Only valid after the last surface and context are gone; this
-     * is the final module shutdown, so nothing of ours is alive. */
     cairo_debug_reset_static_data();
 }

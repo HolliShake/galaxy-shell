@@ -112,6 +112,6 @@ bool galaxy_combobox_init(GalaxyComboBox *combo, int x, int y, int w, int h,
 void galaxy_combobox_set_text(GalaxyComboBox *combo, const char *text);
 void galaxy_combobox_draw(Window window, const GalaxyComboBox *combo);
 bool galaxy_combobox_pointer(GalaxyComboBox *combo, int x, int y);
-bool galaxy_combobox_key(GalaxyComboBox *combo, XKeyEvent *event);
+bool galaxy_combobox_key(GalaxyComboBox *combo, const GalaxyKeyEvent *event);
 
 #endif

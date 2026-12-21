@@ -6,7 +6,7 @@
 
 enum { CHOICE_PAD_X = 7, CHOICE_GAP = 6 };
 
-static int choice_width(XftFont *font, const char *label)
+static int choice_width(GFont *font, const char *label)
 {
     int width = text_width(font, label);
     if (width < 0 || width > INT_MAX - CHOICE_PAD_X * 2)
@@ -26,7 +26,7 @@ bool galaxy_choice_group_init(GalaxyChoiceGroup *group, int right, int y, int h,
             !component_options_valid(options, option_count, h))
         return false;
 
-    XftFont *font = font_get(FONT_PANEL_BOLD);
+    GFont *font = font_get(FONT_PANEL_BOLD);
     int width = 0;
     for (size_t i = 0; i < option_count; i++) {
         int option_w = choice_width(font, options[i]);
@@ -67,7 +67,7 @@ int galaxy_choice_group_measure(const char *const *options,
 {
     if (!options || option_count == 0)
         return -1;
-    XftFont *font = font_get(FONT_PANEL_BOLD);
+    GFont *font = font_get(FONT_PANEL_BOLD);
     int width = 0;
     for (size_t i = 0; i < option_count; i++) {
         int option_w = choice_width(font, options[i]);
@@ -124,7 +124,7 @@ void galaxy_choice_group_draw(Window window, const GalaxyChoiceGroup *group)
             !group->options || !group->option_count)
         return;
 
-    XftFont *font = font_get(FONT_PANEL_BOLD);
+    GFont *font = font_get(FONT_PANEL_BOLD);
     int x = group->x;
     GalaxyCairo canvas;
     bool drawing = galaxy_cairo_begin(&canvas, window);
@@ -169,7 +169,7 @@ bool galaxy_choice_group_hit(const GalaxyChoiceGroup *group, int x, int y,
             !component_inside(x, y, group->x, group->y, group->w, group->h))
         return false;
 
-    XftFont *font = font_get(FONT_PANEL_BOLD);
+    GFont *font = font_get(FONT_PANEL_BOLD);
     int option_x = group->x;
     for (size_t i = 0; i < group->option_count; i++) {
         int width = choice_width(font, group->options[i]);

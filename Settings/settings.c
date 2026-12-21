@@ -26,6 +26,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/components.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/wayland_internal.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include <ctype.h>
@@ -253,7 +254,6 @@ static bool row_stacks(const SettingRow *r)
 /* ------------------------------------------------------------------ */
 
 static Window set_win = None;
-static Window s_previous_focus = None;
 static bool   set_open = false;
 static int    set_w, set_h;             /* current dialog size        */
 static int    s_row_y[N_ROWS];          /* y of each row top          */
@@ -716,7 +716,7 @@ void settings_reset(void)
 /* Drawing                                                              */
 /* ------------------------------------------------------------------ */
 
-static void draw_row_label(Window w, XftFont *font, int x, int baseline,
+static void draw_row_label(Window w, GFont *font, int x, int baseline,
                            const char *label, int max_width)
 {
     if (max_width <= 0)
@@ -758,9 +758,9 @@ void settings_paint(void)
     else
         win_fill(w, pal(PAL_FRAME_BG), 0, 0, set_w, set_h);
 
-    XftFont *ft = font_get(FONT_LAUNCH_QUERY);     /* the title strip */
+    GFont *ft = font_get(FONT_LAUNCH_QUERY);     /* the title strip */
     draw_text(w, ft, 24, 36, "Settings", pal(PAL_TEXT));
-    XftFont *fhint = font_get(FONT_LAUNCH_TINY);
+    GFont *fhint = font_get(FONT_LAUNCH_TINY);
     draw_text(w, fhint, 24 + text_width(ft, "Settings") + 12, 36,
               "· changes apply live", pal(PAL_TEXT_DIM));
 
@@ -912,7 +912,7 @@ void settings_paint(void)
 
     /* footer: Save + Reset to defaults + hint */
     int button_y = set_h - BOTTOM_H + 20;
-    XftFont *fb = font_get(FONT_PANEL_BOLD);
+    GFont *fb = font_get(FONT_PANEL_BOLD);
     int reset_w = 30 + text_width(fb, "Reset to defaults");
     int reset_x = set_w - 24 - reset_w;
     int save_w = 30 + text_width(fb, "Save");
@@ -932,6 +932,10 @@ void settings_paint(void)
     draw_text(w, font_get(FONT_LAUNCH_TINY), 24, button_y - 5,
               "changes save automatically · Esc closes",
               pal(PAL_TEXT_DIM));
+
+    /* the whole dialog went onto the surface's own canvas (win_* +
+     * draw_text); push it out to the scene in one piece */
+    galaxy_surface_flush(w, 0, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -943,12 +947,10 @@ void settings_toggle(void)
     if (set_open) {
         set_open = false;
         backend->ungrab_keyboard();         /* modal no more: keys are the
-                                              * WM's and the clients' again */
+                                              * WM's and the clients' again
+                                              * (the WM re-seats the
+                                              * focused client itself) */
         backend_surface_unmap(set_win);
-        Window focus = s_previous_focus;
-        s_previous_focus = None;
-        XSetInputFocus(dpy, focus ? focus : PointerRoot,
-                       RevertToPointerRoot, CurrentTime);
         return;
     }
     compute_layout();
@@ -966,13 +968,10 @@ void settings_toggle(void)
                           (unsigned)set_h);
         galaxy_cairo_resize(set_win, set_w, set_h);
     }
-    int revert_to;
-    XGetInputFocus(dpy, &s_previous_focus, &revert_to);
     set_open = true;
     settings_paint();
     backend_surface_map(set_win);
     backend_surface_raise(set_win);
-    XSetInputFocus(dpy, set_win, RevertToPointerRoot, backend_x11_timestamp());
     /*
      * The dialog is MODAL, so the keyboard is grabbed for its whole
      * lifetime — the same contract as the launcher, the polkit dialog
