@@ -24,7 +24,7 @@ LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
 # wlroots or wayland-protocols packages — where they don't, drop the
 # generated files into a directory of their own and point GALAXY_PROTO
 # at it.
-GALAXY_PROTO ?= /usr/include
+GALAXY_PROTO ?= $(if $(wildcard $(CURDIR)/proto/xdg-shell-protocol.h),$(CURDIR)/proto,/usr/include)
 CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude -I$(GALAXY_PROTO) $(INCLUDES) \
 	     -DWLR_USE_UNSTABLE -D_GNU_SOURCE \
 	     -DGALAXY_DATA_DIR='"$(DATADIR)"'
@@ -498,6 +498,7 @@ RUNTIME_LINK_LIBS := libwlroots-0.18.so libwayland-server.so.0 \
 		     libfontconfig.so.1 libfreetype.so.6 libharfbuzz.so.0
 RUNTIME_DLOPEN_LIBS := libXss.so.1 libXcursor.so.1 \
 		       libz.so.1 libgdk_pixbuf-2.0.so.0
+RUNTIME_PKG_LIBDIRS := $(shell $(PKG_CONFIG) --variable=libdir wlroots-0.18 2>/dev/null)
 RUNTIME_HELPER_BINS := /usr/sbin/unix_chkpwd \
 		       /usr/lib/polkit-1/polkit-agent-helper-1
 
@@ -533,6 +534,11 @@ check-runtime:
 		fi; \
 		if [ "$$found" -eq 0 ] && [ -n "$${LD_LIBRARY_PATH:-}" ]; then \
 			for dir in $$(echo "$$LD_LIBRARY_PATH" | tr ':' ' '); do \
+				if [ -e "$$dir/$$lib" ]; then found=1; break; fi; \
+			done; \
+		fi; \
+		if [ "$$found" -eq 0 ]; then \
+			for dir in $(RUNTIME_PKG_LIBDIRS); do \
 				if [ -e "$$dir/$$lib" ]; then found=1; break; fi; \
 			done; \
 		fi; \
