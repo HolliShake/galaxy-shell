@@ -131,6 +131,7 @@ static void session_menu_close(void)
     if (!s_mapped)
         return;
     backend->ungrab_pointer();
+    compositor_clear_glass(s_window);     /* drop the frosted backdrop */
     backend_surface_unmap(s_window);
     s_mapped = false;
     s_confirm = SESSION_ACTION_NONE;
@@ -205,9 +206,16 @@ void session_menu_toggle(int anchor_x, int anchor_w)
     if (y < 8)
         y = 8;
     backend_surface_move(s_window, x, y);
-    XMapRaised(dpy, s_window);
+    backend_surface_raise(s_window);
+    /* the frosted backdrop (macOS/Hyprland glass) behind the menu */
+    if (g_composite && g_have_argb)
+        compositor_set_glass(s_window, x, y, SESSION_MENU_W, SESSION_MENU_H);
+    backend_surface_map(s_window);
     s_mapped = true;
     s_confirm = SESSION_ACTION_NONE;
+    /* open animation: materialize like a macOS popover */
+    if (g_composite)
+        compositor_fade_in(s_window, 0.0, 1.0);
 
     bool grab = backend->grab_pointer(s_window,
                                        GEM_PRESS | GEM_RELEASE | GEM_MOTION);

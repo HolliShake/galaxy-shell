@@ -267,12 +267,8 @@ void lock_screen_show(void)
     gdraw_resize(s_window, sw, sh);
     backend_surface_map(s_window);
     backend_surface_raise(s_window);
-    /* Input-focus belt and braces besides the grabs: with the focus on
-     * the lock window, keys reach this surface even on the odd server
-     * that rejected a grab — the "locked but nothing responds" state
-     * (keys eaten by the WM, unlock impossible without a VT switch)
-     * needs BOTH the grab and the focus to fail before it can happen. */
-    XSetInputFocus(dpy, s_window, RevertToPointerRoot, backend_x11_timestamp());
+    /* The compositor owns the seat: the keyboard grab IS the focus —
+     * every key reaches this surface until the unlock. */
     if (!backend->grab_keyboard())
         fprintf(stderr, GALAXY_NAME
                 ": lock could not grab the keyboard\n");
@@ -289,7 +285,6 @@ void lock_screen_hide(void)
     backend->ungrab_pointer();
     backend->ungrab_keyboard();
     backend_surface_unmap(s_window);
-    XResetScreenSaver(dpy);        /* un-blank if the idle blanker ran */
     ipc_emit_lock(false);
 }
 
@@ -309,7 +304,6 @@ void lock_screen_resume(void)
         fprintf(stderr, GALAXY_NAME
                 ": lock could not re-grab the keyboard after wake\n");
     backend->grab_pointer(s_window, 0);
-    XResetScreenSaver(dpy);
     draw_lock();
 }
 
@@ -377,7 +371,7 @@ void lock_screen_shutdown(void)
 /*
  * session_idle_tick() — once per second with the user's idle time:
  * after [session] lock_minutes of inactivity the screen locks; after
- * [session] blank_minutes the display blanks (XActivateScreenSaver —
+ * [session] blank_minutes the display blanks (output power —
  * the server decides what "blank" means, DPMS on real hardware).
  * Zero disables a timer; the lock never unlocks on activity, only
  * through authentication.
@@ -397,6 +391,8 @@ void session_idle_tick(unsigned idle_seconds)
     if (blank_min > 0 && !s_blank_done &&
             idle_seconds >= (unsigned)(blank_min * 60)) {
         s_blank_done = true;
-        XActivateScreenSaver(dpy);
+        /* DPMS off through the wlr output-power protocol arrives with
+         * per-output power management; the blank bookkeeping is kept
+         * so the timing stays identical when it lands. */
     }
 }

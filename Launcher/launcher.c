@@ -17,6 +17,7 @@
  * Esc closes.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/wayland_internal.h"
 #include "galaxy/cairo_draw.h"
 #include "galaxy/draw.h"
 #include "galaxy/launcher_match.h"
@@ -65,13 +66,16 @@ static int  n_apps = 0;      /* entries in apps                     */
  * the app rows follow.  sel is the selected index into this array,
  * offset is the first visible row (a window into the list).
  */
-typedef enum { RK_APP, RK_RUN, RK_SEARCH, RK_CALC } RowKind;
+typedef enum { RK_APP, RK_RUN, RK_SEARCH, RK_CALC, RK_FILE } RowKind;
 
 static App    *matches[MAX_APPS + 3];  /* special rows + the catalog   */
 static RowKind kinds[MAX_APPS + 3];
 static int     n_matches = 0;
 static double  calc_result;            /* RK_CALC: the evaluated value */
 static char    calc_text[48];          /* "= 42" for display          */
+static char     file_paths[MAX_APPS + 3][256];  /* RK_FILE row targets */
+static int      n_file_rows;           /* how many RK_FILE rows live at
+                                        * the tail of matches[]         */
 
 static Window lwin = None;   /* the full-screen overlay window          */
 static bool   open = false;  /* is the launcher currently shown         */
@@ -642,6 +646,32 @@ static void recompute_matches(void)
           match_cmp);
     n_matches += n_apps_matched;
 
+    /* File rows: the launcher's empty state shows the recently used
+     * (GTK's ~/.local/share/recently-used.xbel, newest first); a typed
+     * query matches the basename.  Rows are appended AFTER the apps
+     * but capped by the arrays' shared tail. */
+    n_file_rows = 0;
+    if (n_matches < MAX_APPS + 3 - 1) {
+        char recents[128][256];
+        int n_recents = recent_files_load(recents, 128, 32);
+        for (int i = 0; i < n_recents && n_matches < MAX_APPS + 3 - 1;
+                i++) {
+            if (query[0]) {
+                const char *base = strrchr(recents[i], '/');
+                base = base ? base + 1 : recents[i];
+                if (strcasestr(base, query) == nullptr &&
+                    strcasestr(recents[i], query) == nullptr)
+                    continue;      /* basename or path must match      */
+            }
+            matches[n_matches] = nullptr;
+            kinds[n_matches] = RK_FILE;
+            snprintf(file_paths[n_file_rows], sizeof file_paths[0],
+                     "%.250s", recents[i]);
+            n_matches++;
+            n_file_rows++;
+        }
+    }
+
     if (sel >= n_matches)
         sel = n_matches - 1;
     if (sel < 0)
@@ -737,6 +767,16 @@ static void launch_selection(void)
         spawn(cmd);
         return;
     }
+    if (kind == RK_FILE) {
+        int j = sel - (n_matches - n_file_rows);
+        if (j < 0 || j >= n_file_rows)
+            return;
+        char cmd[640];
+        snprintf(cmd, sizeof cmd, "xdg-open \"%s\"", file_paths[j]);
+        launcher_toggle();                   /* close first */
+        spawn(cmd);
+        return;
+    }
     launch_app(a, -1);
 }
 
@@ -768,6 +808,8 @@ static void launcher_open(void)
  */
 static void launcher_close(void)
 {
+    if (lwin)
+        compositor_clear_glass(lwin);
     if (!open)
         return;
     open = false;
@@ -901,7 +943,7 @@ static int action_chip_at(App *a, int row_x, int row_y, int row_w,
 {
     if (!a || !a->n_actions)
         return -1;
-    XftFont *font = font_get(FONT_LAUNCH_TINY);
+    GFont *font = font_get(FONT_LAUNCH_TINY);
     if (!font)
         return -1;
     int chip_y = row_y + (ROW_H - ACTION_CHIP_H) / 2;
@@ -1042,6 +1084,11 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
             tile[0] = (char)0xc2;               /* "»" */
             tile[1] = (char)0xbb;
             tile[2] = 0;
+        } else if (kind == RK_FILE) {
+            tile[0] = (char)0xe2;              /* "▤" file mark */
+            tile[1] = (char)0x96;
+            tile[2] = (char)0xa4;
+            tile[3] = 0;
         } else {
             const char *p = a->name;
             while (*p && *p == ' ')
@@ -1049,7 +1096,7 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
             tile[0] = (char)toupper((unsigned char)(*p ? *p : '?'));
             tile[1] = 0;
         }
-        XftFont *tf = font_get(FONT_LAUNCH_BOLD);
+        GFont *tf = font_get(FONT_LAUNCH_BOLD);
         draw_text(w, tf, x + 14 + ts / 2 - text_width(tf, tile) / 2,
                   ty + ts / 2 + 5, tile, pal(PAL_BG));
     }
@@ -1065,18 +1112,29 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
     } else if (kind == RK_RUN) {
         snprintf(runlabel, sizeof runlabel, "Run: %s", query);
         label = runlabel;
+    } else if (kind == RK_FILE) {
+        const char *fp = file_paths[index >= 0 ? 0 : 0]; /* set below  */
+        /* the caller passes the ROW INDEX in <index>; the file rows
+         * live at the tail: file row j = row (n_matches - n_file_rows + j) */
+        int j = index - (n_matches - n_file_rows);
+        if (j >= 0 && j < n_file_rows)
+            fp = file_paths[j];
+        const char *base = strrchr(fp, '/');
+        base = base ? base + 1 : fp;
+        snprintf(runlabel, sizeof runlabel, "%.180s", base);
+        label = runlabel;
     } else {
         label = a->name;
     }
 
-    XftFont *f = is_sel ? font_get(FONT_LAUNCH_BOLD) : font_get(FONT_LAUNCH);
+    GFont *f = is_sel ? font_get(FONT_LAUNCH_BOLD) : font_get(FONT_LAUNCH);
     draw_text(w, f, x + 14 + ts + 16, y + ROW_H / 2 - 2, label,
               is_sel ? pal(PAL_ON_PRIMARY) : pal(PAL_TEXT_DIM));
 
     /* selected app rows show their desktop actions as chips; Ctrl+1..3
      * runs them (section 8) */
     if (is_sel && kind == RK_APP && a && a->n_actions) {
-        XftFont *ff = font_get(FONT_LAUNCH_TINY);
+        GFont *ff = font_get(FONT_LAUNCH_TINY);
         if (ff) {
             int cx = x + width - 12;
             for (int i = a->n_actions - 1; i >= 0; i--) {
@@ -1090,8 +1148,8 @@ static void draw_row(Window w, int x, int y, int width, RowKind kind,
                             pal_alpha(PAL_FRAME, 0xa0),
                             cx, chip_y, cw, ACTION_CHIP_H, ACTION_CHIP_H / 2);
                 int text_y = chip_y +
-                             (ACTION_CHIP_H - ff->ascent - ff->descent) / 2 +
-                             ff->ascent;
+                             (ACTION_CHIP_H - font_height(ff)) / 2 +
+                             font_ascent(ff);
                 draw_text(w, ff, cx + (cw - label_w) / 2, text_y,
                           a->action_names[i], pal(PAL_TEXT));
                 cx -= ACTION_CHIP_GAP;
@@ -1139,13 +1197,14 @@ void launcher_paint(void)
     /* dialog geometry (the single source: launcher_dialog_rect) */
     int X, Y, W, bh;
     launcher_dialog_rect(&X, &Y, &W, &bh);
+    compositor_set_glass(w, X, Y, W, bh);   /* the frosted backdrop */
 
     /* box: surfaceContainerHigh glass with a subtle outline */
     win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xd0), pal_alpha(PAL_FRAME, 0x80),
                 X, Y, W, bh, 16);
 
     /* header: prompt + query + caret */
-    XftFont *qf = font_get(FONT_LAUNCH_QUERY);
+    GFont *qf = font_get(FONT_LAUNCH_QUERY);
     draw_text(w, qf, X + 28, Y + 44, "\xc2\xbb", pal(PAL_PRIMARY));
     int tx = X + 28 + text_width(qf, "\xc2\xbb") + 12;
     int maxqw = W - 60 - (tx - X);            /* query never leaves the box */
@@ -1171,7 +1230,7 @@ void launcher_paint(void)
     }
 
     /* footer hints */
-    XftFont *ff = font_get(FONT_LAUNCH_TINY);
+    GFont *ff = font_get(FONT_LAUNCH_TINY);
     draw_text(w, ff, X + 24, Y + bh - 14,
               "\xe2\x86\xb5 launch      esc close      \xe2\x86\x91\xe2\x86\x93 select      ctrl+1-3 action",
               pal(PAL_TEXT_DIM));
@@ -1179,6 +1238,10 @@ void launcher_paint(void)
     snprintf(count, sizeof count, "%d apps", n_matches);
     draw_text(w, ff, X + W - 24 - text_width(ff, count), Y + bh - 14,
               count, pal(PAL_TEXT_DIM));
+
+    /* everything above went onto the surface's own canvas; push it to
+     * the scene (the whole buffer — damage 0,0,0,0 means full) */
+    galaxy_surface_flush(w, 0, 0, 0, 0);
 }
 
 /*
@@ -1283,9 +1346,11 @@ bool launcher_app_id_for_client(Client *c, char *id, int id_size)
 {
     if (!c || !id || id_size < 1)
         return false;
-    XClassHint hint = { 0 };
-    XGetClassHint(dpy, c->win, &hint);
-    const char *classes[] = { hint.res_class, hint.res_name };
+    /* the Wayland identities: xdg app_id / XWayland class */
+    const char *classes[2] = {
+        c->gal ? galaxy_client_app_id(c->gal) : nullptr,
+        c->gal ? galaxy_client_class(c->gal) : nullptr,
+    };
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < n_apps; i++) {
             App *a = &apps[i];
@@ -1305,19 +1370,11 @@ bool launcher_app_id_for_client(Client *c, char *id, int id_size)
                       strcasecmp(candidate, a->name) == 0;
                 if (matched) {
                     snprintf(id, (size_t)id_size, "%s", a->id);
-                    if (hint.res_name)
-                        XFree(hint.res_name);
-                    if (hint.res_class)
-                        XFree(hint.res_class);
                     return true;
                 }
             }
         }
     }
-    if (hint.res_name)
-        XFree(hint.res_name);
-    if (hint.res_class)
-        XFree(hint.res_class);
     return false;
 }
 
@@ -1330,15 +1387,15 @@ bool launcher_launch_id(const char *id)
     return true;
 }
 
-bool launcher_draw_app_icon(Window w, const char *id, int x, int y, int size)
+bool launcher_draw_app_icon(GWindow w, const char *id, int x, int y, int size)
 {
     App *a = app_find_id(id);
     if (!a || !a->icon[0])
         return false;
-    Picture icon = icon_get(a->icon, size);
+    cairo_surface_t *icon = icon_surface(a->icon, size);
     if (!icon)
         return false;
-    XRenderComposite(dpy, PictOpOver, icon, None, win_pic(w),
-                     0, 0, 0, 0, x, y, (unsigned)size, (unsigned)size);
+    gdraw_blit_surface(w, icon, x, y, size);
+    cairo_surface_destroy(icon);
     return true;
 }

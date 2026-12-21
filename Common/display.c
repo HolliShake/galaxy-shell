@@ -29,6 +29,7 @@
  *                           %W %H are substituted for the new output
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/wayland_internal.h"
 #include "galaxy/draw.h"
 #include "../Applets/applets.h"
 #include "../Icons/internal/icons.h"
@@ -62,7 +63,6 @@ static int s_new_index = -1;        /* which output the question is about */
 static int s_dlg_hover = -1;
 
 /* One async xrandr application in flight. */
-static bool s_applying;
 
 /* ------------------------------------------------------------------ */
 /* Enumeration + change detection                                      */
@@ -136,73 +136,7 @@ const GalaxyOutput *displays_output(int i)
 /* Applying an arrangement (async, via xrandr + syspoll)               */
 /* ------------------------------------------------------------------ */
 
-/*
- * displays_apply_done() — the xrandr child exited: nothing to parse
- * (the RandR notify is the real source of truth), but a failure is
- * worth a bubble.  After a success the shell may still need a nudge:
- * some servers deliver the ScreenChange notify before the WM's select
- * loop notices the new root size, so the geometry re-derivation is
- * also run from here once.
- */
-static void displays_apply_done(void *user, const char *out)
-{
-    (void)user;
-    s_applying = false;
-    if (out && *out) {
-        char first[160];
-        snprintf(first, sizeof first, "%s", out);
-        char *nl = strchr(first, '\n');
-        if (nl)
-            *nl = '\0';
-        if (*first)
-            osd_message("Displays", first);
-    }
-    /* re-derive everything from the (possibly new) screen geometry */
-    if (sw != DisplayWidth(dpy, nscreen) || sh != DisplayHeight(dpy, nscreen)) {
-        sw = DisplayWidth(dpy, nscreen);
-        sh = DisplayHeight(dpy, nscreen);
-        panel_resize();
-        taskbar_update();
-        wallpaper_reapply();
-        frame_reconfigure_all();
-        ewmh_update_desktop_geometry();   /* EWMH desktop size moved */
-        ewmh_update_workarea();           /* ...and the work area with it */
-    }
-    displays_enumerate();
-}
 
-/*
- * run_xrandr() — build and launch one xrandr command through the
- * async syspoll runner.  The command string is caller-owned.
- */
-static void run_xrandr(const char *cmd)
-{
-    if (s_applying)
-        return;                         /* one change at a time */
-    if (!syspoll_start(cmd, displays_apply_done, nullptr)) {
-        osd_message("Displays", "could not start the layout change");
-        return;
-    }
-    s_applying = true;
-    osd_message("Displays", "applying the new layout…");
-}
-
-/* Shell-quote <in> into <out>; xrandr arguments are plain names, but
- * a hostile output name must not be able to leave the argument. */
-static void quote_arg(const char *in, char *out, size_t size)
-{
-    size_t n = 0;
-    out[n++] = '\'';
-    for (const char *p = in; *p && n + 3 < size; p++) {
-        if (*p == '\'') {               /* close-quote, escaped, reopen */
-            out[n++] = '\\'; out[n++] = '\''; out[n++] = '\'';
-        } else {
-            out[n++] = *p;
-        }
-    }
-    out[n++] = '\'';
-    out[n] = '\0';
-}
 
 /*
  * displays_apply_choice() — turn one of the dialog's answers into an
@@ -218,54 +152,10 @@ void displays_apply_choice(int choice)
 {
     if (choice < DLG_MIRROR || choice > DLG_PRIMARY || s_new_index < 0)
         return;
-    const GalaxyOutput *extra = &s_outputs[s_new_index];
-    if (choice == DLG_PRIMARY)
-        goto apply;                     /* disable the new output */
-
-    int cw = 0, ch = 0;                 /* the common mirror mode */
-    for (int i = 0; i < s_output_count; i++) {
-        if (i == s_new_index)
-            continue;
-        cw = s_outputs[i].width;
-        ch = s_outputs[i].height;
-    }
-
-    char name_q[64];
-    quote_arg(extra->name, name_q, sizeof name_q);
-
-    if (choice == DLG_MIRROR) {
-        char cmd[256];
-        snprintf(cmd, sizeof cmd,
-                 "xrandr --output %s --auto --same-as primary 2>&1 "
-                 "|| xrandr --output %s --mode %dx%d --pos 0x0 2>&1",
-                 name_q, name_q,
-                 cw ? cw : extra->width, ch ? ch : extra->height);
-        run_xrandr(cmd);
-        return;
-    }
-
-    /* Extend: right of the current union's right edge. */
-    int right_edge = 0;
-    for (int i = 0; i < s_output_count; i++)
-        if (s_outputs[i].x + s_outputs[i].width > right_edge &&
-                i != s_new_index)
-            right_edge = s_outputs[i].x + s_outputs[i].width;
-
-    char cmd[192];
-    snprintf(cmd, sizeof cmd,
-             "xrandr --output %s --auto --right-of primary 2>&1 "
-             "|| xrandr --output %s --auto --pos %dx0 2>&1",
-             name_q, name_q, right_edge);
-    run_xrandr(cmd);
-    return;
-
-apply:;                                /* Primary only / disable */
-    {
-        char cmd[128];
-        snprintf(cmd, sizeof cmd, "xrandr --output %s --off 2>&1",
-                 name_q);
-        run_xrandr(cmd);
-    }
+    /* the compositor arranges its own outputs (the xrandr CLI went
+     * with the X server); the backend moves the wlr output layout */
+    galaxy_output_arrange(choice, s_outputs[s_new_index].name,
+                          s_output_count, s_outputs);
 }
 
 /* ------------------------------------------------------------------ */

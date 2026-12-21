@@ -20,12 +20,17 @@
  *                   and unmaps the plug, and never guesses: the echo of our
  *                   own XUnmapWindow is ignored, so an icon hidden by the
  *                   200 px cap can come back later.
- *   stacking        The host is a separate override-redirect window sharing
- *                   the bar's strip.  It is raised together with the panel
- *                   (wm_restack_panel() → tray_restack()), because raising
- *                   only the full-width panel would bury it.
- *   event ownership tray_dispatch() consumes every event of the host and of
- *                   its plugs, so the window manager never frames a plug.
+ *   stacking        The host is a separate override-redirect window of the
+ *                   XWayland server.  Its composited surface is placed by
+ *                   the backend over the strip this module paints on its
+ *                   own scene canvas (the two share one rectangle: the
+ *                   canvas carries the panel styling + the SNI icons, the
+ *                   X window carries the embedded plugs on top).
+ *   event ownership tray_dispatch() consumes every X event of the host and
+ *                   of its plugs (delivered through our own XWayland
+ *                   connection), so the compositor never frames a plug;
+ *                   the SNI zone's presses arrive through the shell's own
+ *                   surface and router.
  *   applets         nm-applet and pasystray are started with the tray and
  *                   supervised: a crash or a failed start is followed by a
  *                   restart after an exponential delay, while a clean exit
@@ -33,6 +38,7 @@
  */
 #include "applets.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/wayland_internal.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -99,7 +105,11 @@ typedef struct {
     bool user_quit;                /* exited cleanly: stay down              */
 } TrayApplet;
 
-static Window s_traywin;
+static Window s_traywin;          /* the XEmbed host (an XWayland window)  */
+static GWindow s_surf;           /* the strip's own scene canvas          */
+static bool s_tray_pending;      /* XWayland not up when tray_init ran    */
+static Visual *s_argb_visual;    /* a 32-bit visual on the XWayland display */
+static Colormap s_argb_cmap;
 static Atom s_selection, s_manager, s_opcode, s_orientation;
 static Atom s_visual, s_xembed, s_xembed_info;
 static TrayIcon s_icons[TRAY_MAX_ICONS];
@@ -696,6 +706,9 @@ static void tray_layout(void)
         XMoveResizeWindow(dpy, s_traywin, sw + 1, 0, 1,
                           (unsigned)panel_height());
         XMapWindow(dpy, s_traywin);
+        backend_surface_unmap(s_surf);
+        galaxy_xwayland_place_tray(s_traywin, sw + 1, 0, 1,
+                                   panel_height());
         return;
     }
     int x = s_pos_x;
@@ -706,21 +719,19 @@ static void tray_layout(void)
     int H = panel_height();
     XMoveResizeWindow(dpy, s_traywin, x, 0, (unsigned)width,
                       (unsigned)H);
+    /* keep the backend's scene placement of the host in step */
+    galaxy_xwayland_place_tray(s_traywin, x, 0, width, H);
 
-    /* Keep the Cairo canvas the same size as the window.  Without
-     * this the canvas stays at its old width when an icon docks, the
-     * new strip is never painted, and the ARGB window shows it black. */
+    /* Keep the strip's scene canvas the same size as the module. */
+    backend_surface_configure(s_surf, x, 0, width, H);
     if (width != s_cv_w || H != s_cv_h) {
-        gdraw_resize(s_traywin, width, H);
-        galaxy_cairo_resize(s_traywin, width, H);
+        gdraw_resize(s_surf, width, H);
+        galaxy_cairo_resize(s_surf, width, H);
         s_cv_w = width;
         s_cv_h = H;
     }
 
-    gdraw_fill(s_traywin,
-               g_composite && g_have_argb
-                   ? gcolor(0, 0, 0, 0) : theme_color(PAL_PANEL),
-               0, 0, width, H);
+    gdraw_fill(s_surf, gcolor(0, 0, 0, 0), 0, 0, width, H);
     if (applet_status_powerline()) {
         int depth = applet_status_chevron_depth();
         GalaxyPoint points[6] = {
@@ -731,9 +742,9 @@ static void tray_layout(void)
             { 0, H },
             { depth, H / 2 },
         };
-        gdraw_polygon(s_traywin, points, 6, theme_color(PAL_AQUA));
+        gdraw_polygon(s_surf, points, 6, theme_color(PAL_AQUA));
     } else {
-        gdraw_panel_module(s_traywin, 0, (H - 24) / 2, width, 24, PAL_AQUA);
+        gdraw_panel_module(s_surf, 0, (H - 24) / 2, width, 24, PAL_AQUA);
     }
 
     int slot = 0;
@@ -743,8 +754,9 @@ static void tray_layout(void)
         if (icon->visible && slot < max_fit) {
             int ix = tray_pad_left() + slot * (TRAY_ICON_SIZE + TRAY_ICON_GAP);
             int iy = (panel_height() - TRAY_ICON_SIZE) / 2;
-            XMoveResizeWindow(dpy, icon->win, ix, iy,
-                              TRAY_ICON_SIZE, TRAY_ICON_SIZE);
+            /* plugs position INSIDE the host window's X space */
+            XMoveResizeWindow(dpy, icon->win,
+                              ix, iy, TRAY_ICON_SIZE, TRAY_ICON_SIZE);
             if (!icon->shown)
                 XMapWindow(dpy, icon->win);
             icon->shown = true;
@@ -762,11 +774,12 @@ static void tray_layout(void)
         ? xembed - tray_pad_right() + TRAY_ICON_GAP
         : tray_pad_left();
 
-    gdraw_flush(s_traywin);
+    gdraw_flush(s_surf);
     if (sni_icons)
-        sni_paint(s_traywin, s_xembed_end,
+        sni_paint(s_surf, s_xembed_end,
                   (panel_height() - TRAY_ICON_SIZE) / 2);
 
+    backend_surface_map(s_surf);
     XMapWindow(dpy, s_traywin);
 }
 
@@ -915,6 +928,14 @@ static void tray_dock_icon(Window w)
  */
 void tray_init(void)
 {
+    /* XWayland may not be up yet (the server is spawned asynchronously):
+     * remember the request and come back when the connection exists —
+     * backend_xwayland_connect() calls tray_reconnect() then. */
+    if (!dpy) {
+        s_tray_pending = true;
+        return;
+    }
+    s_tray_pending = false;
     char name[64];
     snprintf(name, sizeof name, "_NET_SYSTEM_TRAY_S%d", nscreen);
     s_selection = XInternAtom(dpy, name, False);
@@ -925,21 +946,30 @@ void tray_init(void)
     s_xembed = XInternAtom(dpy, "_XEMBED", False);
     s_xembed_info = XInternAtom(dpy, "_XEMBED_INFO", False);
 
+    /* a 32-bit visual on the XWayland display for the transparent host */
+    XVisualInfo vinfo;
+    if (XMatchVisualInfo(dpy, nscreen, 32, TrueColor, &vinfo)) {
+        s_argb_visual = vinfo.visual;
+        s_argb_cmap = XCreateColormap(dpy, root, vinfo.visual, AllocNone);
+    }
+
     XSetWindowAttributes attrs = {0};
     attrs.override_redirect = True;
     attrs.event_mask = SubstructureRedirectMask | SubstructureNotifyMask |
                        StructureNotifyMask | PropertyChangeMask |
                        ButtonPressMask | ButtonReleaseMask |
                        PointerMotionMask | LeaveWindowMask;
-    attrs.background_pixmap = None;
-    attrs.colormap = g_argb_cmap;
     attrs.border_pixel = 0;
-
-    if (g_composite && g_have_argb) {
+    if (s_argb_visual) {
+        attrs.colormap = s_argb_cmap;
+        attrs.background_pixel = 0;   /* fully transparent: the strip this
+                                       * module paints lives UNDER the X
+                                       * host on our own scene canvas, so
+                                       * the host shows only the plugs */
         s_traywin = XCreateWindow(dpy, root, 0, 0, 1,
                                   panel_height(), 0, 32, InputOutput,
-                                  g_argb_visual,
-                                  CWEventMask | CWBackPixmap |
+                                  s_argb_visual,
+                                  CWEventMask | CWBackPixel |
                                   CWOverrideRedirect | CWColormap |
                                   CWBorderPixel, &attrs);
     } else {
@@ -959,6 +989,13 @@ void tray_init(void)
                                   CWEventMask | CWBackPixel |
                                   CWOverrideRedirect, &attrs);
     }
+
+    /* the strip this module paints: our own scene canvas surface */
+    GalaxySurfaceDesc desc = surface_desc(0, 0, 1, panel_height(),
+                                          GEM_EXPOSE | GEM_PRESS |
+                                          GEM_RELEASE | GEM_MOTION,
+                                          true, true);
+    s_surf = backend_surface_create(&desc);
     s_cv_w = s_cv_h = 0;                      /* canvas not sized yet */
 
     XSetSelectionOwner(dpy, s_selection, s_traywin, CurrentTime);
@@ -992,8 +1029,10 @@ void tray_init(void)
     unsigned long orientation = 0;
     XChangeProperty(dpy, s_traywin, s_orientation, XA_CARDINAL, 32,
                     PropModeReplace, (unsigned char *)&orientation, 1);
+    /* XWayland always composites, so an ARGB visual is available
+     * whenever the display has one (see tray_visual_setup). */
     unsigned long visual_id = XVisualIDFromVisual(
-        g_composite && g_have_argb ? g_argb_visual : DefaultVisual(dpy, nscreen));
+        s_argb_visual ? s_argb_visual : DefaultVisual(dpy, nscreen));
     XChangeProperty(dpy, s_traywin, s_visual,
                     XInternAtom(dpy, "VISUALID", False), 32,
                     PropModeReplace, (unsigned char *)&visual_id, 1);
@@ -1009,6 +1048,16 @@ void tray_init(void)
     tray_scan_applets();
     for (size_t i = 0; i < sizeof s_applets / sizeof s_applets[0]; i++)
         tray_start_applet(&s_applets[i]);
+}
+
+/*
+ * tray_reconnect() — XWayland became ready after tray_init() ran: run
+ * the deferred startup now.
+ */
+void tray_reconnect(void)
+{
+    if (s_tray_pending && dpy)
+        tray_init();
 }
 
 /*
@@ -1039,9 +1088,18 @@ void tray_tick(void)
 /*
  * tray_window() — return the root child used to host embedded icons.
  */
-Window tray_window(void)
+GWindow tray_window(void)
 {
     return s_traywin;
+}
+
+/*
+ * tray_surface() — the strip's scene canvas (the shell's own surface).
+ * The SNI zone is drawn and clicked here; the plugs live on the X side.
+ */
+GWindow tray_surface(void)
+{
+    return s_surf;
 }
 
 /*
@@ -1049,9 +1107,60 @@ Window tray_window(void)
  * window manager leaves these alone: a plug is content of the bar, not a
  * toplevel application window.
  */
-bool tray_owns_window(Window w)
+bool tray_owns_window(GWindow w)
 {
-    return w != None && (w == s_traywin || tray_find_icon(w) != nullptr);
+    return w != None && (w == s_traywin || w == s_surf ||
+                         tray_find_icon((Window)w) != nullptr);
+}
+
+/* The XWayland XID side of the ownership question: the compositor must
+ * not adopt the host window as a managed client — the backend places
+ * its surface over this module's strip instead.  The tray HOST window
+ * only; docked XEmbed plugs are answered by tray_embeds_xwayland_window
+ * (they are managed by this module's host, not the WM and not the
+ * backend's scene chrome — routing them into the backend's host watch
+ * used to tear the host scene node down again on every plug). */
+bool tray_owns_xwayland_window(unsigned long xid)
+{
+    return xid != 0 && xid == s_traywin;
+}
+
+/* A docked XEmbed plug: the compositor must leave it alone entirely. */
+bool tray_embeds_xwayland_window(unsigned long xid)
+{
+    return xid != 0 && xid != s_traywin &&
+           tray_find_icon((Window)xid) != nullptr;
+}
+
+/*
+ * tray_fill_fds() — the XWayland connection's fd (the XEmbed events).
+ */
+int tray_fill_fds(fd_set *set)
+{
+    (void)set;
+    if (!dpy || !s_selection_owned)
+        return -1;
+    int fd = ConnectionNumber(dpy);
+    if (fd >= 0)
+        FD_SET(fd, set);
+    return fd;
+}
+
+/*
+ * tray_dispatch_pending() — drain the XWayland connection: every
+ * queued X event goes through tray_dispatch (dock requests, plug
+ * notifications, plug input echoes).
+ */
+void tray_dispatch_pending(void)
+{
+    if (!dpy || !s_selection_owned)
+        return;
+    while (XPending(dpy)) {
+        XEvent e;
+        XNextEvent(dpy, &e);
+        tray_dispatch(&e);
+    }
+    XFlush(dpy);
 }
 
 /*
@@ -1061,8 +1170,14 @@ bool tray_owns_window(Window w)
  */
 void tray_restack(void)
 {
-    if (s_traywin && s_selection_owned)
+    if (s_traywin && s_selection_owned) {
         XRaiseWindow(dpy, s_traywin);
+        /* the backend re-places the host's scene surface on top of the
+         * client layer, next to this strip */
+        galaxy_xwayland_raise_tray();
+    }
+    if (s_surf)
+        backend_surface_raise(s_surf);
 }
 
 /*
@@ -1249,9 +1364,13 @@ void tray_shutdown(void)
     }
     if (XGetSelectionOwner(dpy, s_selection) == s_traywin)
         XSetSelectionOwner(dpy, s_selection, None, CurrentTime);
-    gdraw_forget(s_traywin);
     XDestroyWindow(dpy, s_traywin);
     s_traywin = None;
+    if (s_surf) {
+        gdraw_forget(s_surf);
+        backend_surface_destroy(s_surf);
+        s_surf = 0;
+    }
     s_icon_count = 0;
     s_selection_owned = false;
     s_cv_w = s_cv_h = 0;
@@ -1264,7 +1383,7 @@ void tray_shutdown(void)
  * The next layout pass re-reads applet_tray_width(), so the neighbors
  * shift when an icon docks or undocks.
  */
-int applet_tray_draw(Window w, int x)
+int applet_tray_draw(GWindow w, int x)
 {
     (void)w;
     if (!s_traywin || !s_selection_owned)

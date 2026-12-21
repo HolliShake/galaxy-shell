@@ -148,6 +148,7 @@ static void notify_popup_close(void)
     if (!s_mapped)
         return;
     backend->ungrab_pointer();
+    compositor_clear_glass(s_window);     /* drop the frosted backdrop */
     backend_surface_unmap(s_window);
     s_mapped = false;
 }
@@ -173,8 +174,13 @@ void notify_popup_toggle(void)
     if (y < 8)
         y = 8;
     backend_surface_move(s_window, x, y);
-    XMapRaised(dpy, s_window);
+    backend_surface_raise(s_window);
+    backend_surface_map(s_window);
     s_mapped = true;
+    /* the frosted backdrop (macOS/Hyprland glass) behind the center */
+    if (g_composite && g_have_argb)
+        compositor_set_glass(s_window, x, y, NOTIFY_POPUP_W,
+                             NOTIFY_POPUP_H);
     if (!backend->grab_pointer(s_window,
                                GEM_PRESS | GEM_RELEASE | GEM_MOTION)) {
         backend_surface_unmap(s_window);

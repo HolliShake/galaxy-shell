@@ -11,6 +11,7 @@
  * SIGHUP (see main.c).
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/wayland_internal.h"
 #include <dbus/dbus.h>
 
 static DBusConnection *bus;
@@ -224,6 +225,26 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
         if (!has_no_arguments(m))
             return reply_invalid_args(m, "Lock takes no arguments");
         lock_screen_show();
+        return reply_ok(m);
+    }
+    if (strcmp(member, "Screenshot") == 0) {
+        /* one argument: the file to write (the screenshot tool's
+         * request); the compositor renders the scene to a PNG */
+        DBusMessageIter it;
+        const char *path = nullptr;
+        if (!dbus_message_iter_init(m, &it) ||
+                dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_STRING)
+            return reply_invalid_args(m,
+                    "Screenshot expects one file path argument");
+        dbus_message_iter_get_basic(&it, &path);
+        if (dbus_message_iter_next(&it))
+            return reply_invalid_args(m,
+                    "Screenshot expects one file path argument");
+        if (!path || !*path)
+            return reply_invalid_args(m, "Screenshot needs a file path");
+        if (!galaxy_screenshot_to_png(path))
+            return reply_invalid_args(m,
+                                      "the screenshot could not be written");
         return reply_ok(m);
     }
     if (strcmp(member, "Suspend") == 0) {

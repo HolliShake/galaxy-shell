@@ -10,6 +10,7 @@
  * small, and partial redraws would cost more than they save.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/wayland_internal.h"
 #include "galaxy/cairo_draw.h"
 #include "galaxy/draw.h"
 #include "../Icons/internal/icons.h"
@@ -80,7 +81,7 @@ static int s_preview_n;
 static int s_preview_offset;
 static char s_pins[TB_MAX_PINS][96];
 static int s_pin_n;
-static cairo_user_data_key_t s_client_icon_data_key;
+
 
 /*
  * s_prev — a copy of the previous rebuild's buttons, taken before
@@ -317,24 +318,18 @@ static bool taskbar_client_app_id(Client *c, char *id, int id_size)
     if (launcher_app_id_for_client(c, id, id_size))
         return true;
 
-    XClassHint hint = {0};
-    if (!XGetClassHint(dpy, c->win, &hint))
+    /* the Wayland identity: the xdg app_id, or the XWayland class */
+    const char *app_id = c->gal ? galaxy_client_app_id(c->gal) : nullptr;
+    if (!app_id && c->gal)
+        app_id = galaxy_client_class(c->gal);
+    if (!app_id || !*app_id)
         return false;
-    const char *class_name = hint.res_class && *hint.res_class
-        ? hint.res_class : hint.res_name;
-    bool found = class_name && *class_name;
-    if (found) {
-        int written = snprintf(id, (size_t)id_size, "wmclass:%s", class_name);
-        found = written >= 0 && written < id_size;
-        if (found)
-            for (char *p = id; *p; p++)
-                *p = (char)tolower((unsigned char)*p);
-    }
-    if (hint.res_name)
-        XFree(hint.res_name);
-    if (hint.res_class)
-        XFree(hint.res_class);
-    return found;
+    int written = snprintf(id, (size_t)id_size, "wmclass:%s", app_id);
+    if (written < 0 || written >= id_size)
+        return false;
+    for (char *p = id; *p; p++)
+        *p = (char)tolower((unsigned char)*p);
+    return true;
 }
 
 static void taskbar_button_add_member(int index, Client *c)
@@ -467,29 +462,15 @@ void taskbar_init(void)
 {
     taskbar_load_pins();
     int H = taskbar_height() - TB_BOTTOM_GAP;
-    XSetWindowAttributes attrs;
-    attrs.override_redirect = True;
-    attrs.event_mask = ExposureMask | ButtonPressMask |
-                       PointerMotionMask | LeaveWindowMask;
-    attrs.background_pixmap = None;
-    attrs.colormap = g_argb_cmap;
-    attrs.border_pixel = 0;
-
-    if (g_composite && g_have_argb) {
-        tb_win = XCreateWindow(dpy, root, (sw - 64) / 2, sh - taskbar_height(),
-                               64, (unsigned)H, 0,
-                               32, InputOutput, g_argb_visual,
-                               CWEventMask | CWBackPixmap | CWOverrideRedirect |
-                               CWColormap | CWBorderPixel, &attrs);
-    } else {
-        tb_win = XCreateWindow(dpy, root, (sw - 64) / 2, sh - taskbar_height(),
-                               64, (unsigned)H, 0,
-                               CopyFromParent, InputOutput, CopyFromParent,
-                               CWEventMask | CWBackPixmap | CWOverrideRedirect,
-                               &attrs);
-    }
+    GalaxySurfaceDesc desc = surface_desc((sw - 64) / 2,
+                                          sh - taskbar_height(), 64, H,
+                                          GEM_EXPOSE | GEM_PRESS |
+                                          GEM_RELEASE | GEM_MOTION |
+                                          GEM_LEAVE | GEM_ENTER,
+                                          true, true);
+    tb_win = backend_surface_create(&desc);
     taskbar_update();
-    XMapWindow(dpy, tb_win);
+    backend_surface_map(tb_win);
 }
 
 void taskbar_shutdown(void)
@@ -520,24 +501,34 @@ void taskbar_shutdown(void)
  */
 static cairo_surface_t *load_client_icon(Client *c)
 {
-    Atom type;
-    int fmt;
-    unsigned long nitems, bytes;
-    unsigned char *data = nullptr;
-    if (XGetWindowProperty(dpy, c->win, a_net_wm_icon, 0, 1UL << 18, False,
-                           XA_CARDINAL, &type, &fmt, &nitems, &bytes,
-                           &data) != Success || !data || type != XA_CARDINAL ||
-            fmt != 32) {
-        if (data)
-            XFree(data);
+    /* the xdg-toplevel icon / XWayland _NET_WM_ICON, decoded by the
+     * backend into a ready Cairo surface */
+    cairo_surface_t *icon = c->gal
+        ? galaxy_client_icon(c->gal, taskbar_max_icon_size()) : nullptr;
+    if (!icon)
         return nullptr;                      /* no usable icon */
+    int best_w = cairo_image_surface_get_width(icon);
+    int best_h = cairo_image_surface_get_height(icon);
+    if (best_w < 1 || best_h < 1) {
+        cairo_surface_destroy(icon);
+        return nullptr;
     }
+    c->icon_surface = icon;
+    c->icon_w = best_w;
+    c->icon_h = best_h;
+    return icon;
+}
 
-    unsigned long *d = (unsigned long *)data;
+#if 0                          /* the X11 property walker, kept for reference
+                              * until the xdg toplevel icon protocol carries
+                              * multi-size icon lists everywhere */
+static void __unused_load_client_icon_tail(Client *c)
+{
     unsigned long pos = 0;
     int best_w = 0, best_h = 0, best_off = 0;
     int target = taskbar_max_icon_size();
     int best_edge = 0;
+    unsigned long *d = nullptr;
     bool best_large_enough = false;
     while (pos + 2 < nitems) {               /* walk every icon in the list */
         /* Range-check as unsigned long before narrowing: the values come
@@ -589,6 +580,7 @@ static cairo_surface_t *load_client_icon(Client *c)
     XFree(data);
     return c->icon_surface;
 }
+#endif
 
 /*
  * client_icon() — resolve a client's icon once, in the order the dock
@@ -628,29 +620,25 @@ static cairo_surface_t *client_icon(Client *c)
     if (!c->icon_surface)
         load_client_icon(c);   /* (b): _NET_WM_ICON fills the fields */
 
-    if (!c->icon_surface) {                /* (c): theme by WM_CLASS */
-        XClassHint hint = {0};
-        if (XGetClassHint(dpy, c->win, &hint)) {
-            const char *names[2] = {hint.res_class, hint.res_name};
-            for (int i = 0; i < 2 && !c->icon_surface; i++) {
-                if (!names[i] || !*names[i])
-                    continue;
-                c->icon_surface = icon_surface(names[i],
-                                                taskbar_max_icon_size());
-                if (!c->icon_surface) {  /* theme names are lowercase */
-                    char lower[96];
-                    if (snprintf(lower, sizeof lower, "%s", names[i]) > 0) {
-                        for (char *p = lower; *p; p++)
-                            *p = (char)tolower((unsigned char)*p);
-                        c->icon_surface = icon_surface(lower,
-                                                        taskbar_max_icon_size());
-                    }
+    if (!c->icon_surface) {                /* (c): theme by app identity */
+        const char *names[2] = {
+            c->gal ? galaxy_client_class(c->gal) : nullptr,
+            c->gal ? galaxy_client_app_id(c->gal) : nullptr,
+        };
+        for (int i = 0; i < 2 && !c->icon_surface; i++) {
+            if (!names[i] || !*names[i])
+                continue;
+            c->icon_surface = icon_surface(names[i],
+                                            taskbar_max_icon_size());
+            if (!c->icon_surface) {  /* theme names are lowercase */
+                char lower[96];
+                if (snprintf(lower, sizeof lower, "%s", names[i]) > 0) {
+                    for (char *p = lower; *p; p++)
+                        *p = (char)tolower((unsigned char)*p);
+                    c->icon_surface = icon_surface(lower,
+                                                    taskbar_max_icon_size());
                 }
             }
-            if (hint.res_name)
-                XFree(hint.res_name);
-            if (hint.res_class)
-                XFree(hint.res_class);
         }
     }
 
@@ -804,8 +792,8 @@ static void taskbar_preview_show(int button)
         s_preview_n = count;
         for (int i = 0; i < count; i++) {
             s_preview_clients[i] = s_btn[button].members[i];
-            s_preview_images[i] = compositor_window_preview(
-                s_preview_clients[i]->frame, TB_PREVIEW_THUMB_W,
+            s_preview_images[i] = compositor_client_preview(
+                s_preview_clients[i], TB_PREVIEW_THUMB_W,
                 TB_PREVIEW_THUMB_H);
             if (!s_preview_images[i]) {
                 s_preview_retry[i] = true;
@@ -822,8 +810,8 @@ static void taskbar_preview_show(int button)
         for (int i = 0; i < count; i++) {
             if (!s_preview_retry[i])
                 continue;
-            cairo_surface_t *preview = compositor_window_preview(
-                s_preview_clients[i]->frame, TB_PREVIEW_THUMB_W,
+            cairo_surface_t *preview = compositor_client_preview(
+                s_preview_clients[i], TB_PREVIEW_THUMB_W,
                 TB_PREVIEW_THUMB_H);
             if (preview) {
                 if (s_preview_images[i])
@@ -1216,7 +1204,7 @@ void taskbar_update(void)
     tb_x = (sw - tb_w) / 2;
     tb_home_y = sh - taskbar_height();
     tb_y = tb_home_y + (int)(tb_slide + 0.5);
-    XMoveResizeWindow(dpy, w, tb_x, tb_y, (unsigned)tb_w, (unsigned)tb_h);
+    backend_surface_configure(w, tb_x, tb_y, tb_w, tb_h);
     gdraw_resize(w, tb_w, tb_h);
     galaxy_cairo_resize(w, tb_w, tb_h);
 
@@ -1311,12 +1299,12 @@ void taskbar_update(void)
  * The launcher item opens the app launcher. Window items restore a
  * minimized client, minimize the focused client, or focus another one.
  */
-void taskbar_click(XButtonEvent *ev)
+void taskbar_click(const GalaxyPointerEvent *ev)
 {
     if (ev->window == tb_preview_win) {
-        if (ev->button == Button4 || ev->button == Button5) {
+        if (ev->button == GBUTTON_WHEEL_UP || ev->button == GBUTTON_WHEEL_DN) {
             if (s_hover_index > 0) {
-                int step = ev->button == Button4 ? -1 : 1;
+                int step = ev->button == GBUTTON_WHEEL_UP ? -1 : 1;
                 int max_offset = s_preview_n - taskbar_preview_capacity();
                 if (max_offset < 0)
                     max_offset = 0;
@@ -1329,7 +1317,7 @@ void taskbar_click(XButtonEvent *ev)
             }
             return;
         }
-        if (ev->button != Button1)
+        if (ev->button != GBUTTON_LEFT)
             return;
         if (ev->x < TB_PREVIEW_PAD)
             return;
@@ -1354,17 +1342,17 @@ void taskbar_click(XButtonEvent *ev)
         }
         return;
     }
-    if (ev->button != Button1 && ev->button != Button3)
+    if (ev->button != GBUTTON_LEFT && ev->button != GBUTTON_RIGHT)
         return;
     int x = ev->x;
     for (int i = 0; i < s_btn_n; i++) {
         if (x >= s_btn[i].x && x < s_btn[i].x + s_btn[i].w) {
             if (s_btn[i].launcher) {
-                if (ev->button == Button1)
+                if (ev->button == GBUTTON_LEFT)
                     launcher_toggle();
                 return;
             }
-            if (ev->button == Button3) {
+            if (ev->button == GBUTTON_RIGHT) {
                 char id[96] = "";
                 if (s_btn[i].pinned)
                     snprintf(id, sizeof id, "%s", s_btn[i].app_id);
@@ -1409,7 +1397,7 @@ void taskbar_click(XButtonEvent *ev)
     }
 }
 
-void taskbar_motion(XMotionEvent *ev)
+void taskbar_motion(const GalaxyPointerEvent *ev)
 {
     if (!ev)
         return;
@@ -1465,11 +1453,8 @@ void taskbar_tick(void)
     if (redraw_icons)
         taskbar_update();
 
-    Window root_return, child_return;
-    int px, py, wx, wy;
-    unsigned mask;
-    bool pointer = XQueryPointer(dpy, root, &root_return, &child_return,
-                                 &px, &py, &wx, &wy, &mask);
+    int px, py;
+    bool pointer = galaxy_pointer_position(&px, &py);
     /* Bottom-edge reveal: only within the dock's own width — a
      * pointer touching the bottom edge anywhere else on the screen
      * must not summon the dock (it used to trigger screen-wide). */
@@ -1531,7 +1516,7 @@ void taskbar_tick(void)
     if (hidden != tb_hidden) {
         tb_hidden = hidden;
         if (show)
-            XRaiseWindow(dpy, tb_win);
+            backend_surface_raise(tb_win);
     }
 
     /* The dock slides on the same kind of spring: the glide that was
@@ -1545,7 +1530,7 @@ void taskbar_tick(void)
     int y = tb_home_y + (int)(tb_slide + 0.5);
     if (y != tb_y) {
         tb_y = y;
-        XMoveWindow(dpy, tb_win, tb_x, tb_y);
+        backend_surface_move(tb_win, tb_x, tb_y);
     }
 }
 

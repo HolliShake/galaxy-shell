@@ -16,9 +16,11 @@
  * Settings GUI calls wallpaper_reapply() and the next frame shows it.
  *
  * The static part is generated once at startup (or on reapply) and
- * uploaded as a pixmap; no wallpaper layer advances over time.
+ * painted into the scene's wallpaper canvas; no wallpaper layer
+ * advances over time.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/wayland_internal.h"
 #include <ctype.h>
 #include <cairo/cairo.h>
 
@@ -39,12 +41,14 @@ typedef struct Star {
 
 static uint8_t  *neb          = nullptr;   /* BGRA scanlines */
 static int       neb_w, neb_h;             /* buffer size     */
-static Pixmap    neb_pix     = None;       /* uploaded base   */
-static Picture   neb_pic     = None;       /* render source   */
 static Star     *stars       = nullptr;    /* the starfield   */
 static int       n_stars     = 0;          /* stars in use    */
-/* perf counters shared with the compositor (GALAXY_PERF_DEBUG=1) */
-extern unsigned long long dbg_ticks;
+
+/* The wallpaper's scene canvas — one full-screen, click-through shell
+ * surface in the wallpaper layer. */
+static GWindow s_wall_surface;
+
+static void paint_canvas(void);
 
 /* deterministic PRNG so the galaxy is the same every launch */
 static uint32_t rs = 0x6d2b79f5;
@@ -435,162 +439,67 @@ static void roll_starfield(void)
     }
 }
 
-/*
- * upload() — hand the software buffer to the server as a pixmap.
- *
- * Handles both server byte orders: LSB servers take our BGRA buffer
- * directly (XDestroyImage frees it), MSB servers get a byte-swapped
- * copy first.  Optionally wraps the pixmap in a Picture for XRender.
- */
-static void upload(int depth, Visual *visual, Pixmap *pm_out, Picture *pic_out)
-{
-    bool msb = (ImageByteOrder(dpy) == MSBFirst);
-    XImage *img;
-    void *data;
+/* ================================================================== */
+/* The scene canvas (the X11 pixmap / Picture replacement)            */
+/* ================================================================== */
 
-    if (!msb) {
-        data = neb;                           /* native order already */
-        img = XCreateImage(dpy, visual, depth, ZPixmap, 0, (char *)data,
-                           neb_w, neb_h, 32, neb_w * 4);
-    } else {
-        data = xmalloc((size_t)neb_w * neb_h * 4);   /* swapped copy */
-        uint8_t *src = neb, *dst = data;
-        for (size_t i = 0; i < (size_t)neb_w * neb_h; i++) {   /* every px */
-            dst[i * 4 + 0] = src[i * 4 + 2];   /* B */
-            dst[i * 4 + 1] = src[i * 4 + 1];   /* G */
-            dst[i * 4 + 2] = src[i * 4 + 0];   /* R */
-            dst[i * 4 + 3] = 0xff;            /* A */
-        }
-        img = XCreateImage(dpy, visual, depth, ZPixmap, 0, (char *)data,
-                           neb_w, neb_h, 32, neb_w * 4);
-    }
-    if (!img)
+/*
+ * paint_canvas() — blit the generated buffer into the wallpaper
+ * surface's scene canvas: our BGRA scanlines are Cairo's premultiplied
+ * ARGB32 layout byte for byte, so this is one memcpy per row.
+ */
+static void paint_canvas(void)
+{
+    if (!s_wall_surface || !neb)
         return;
-    img->byte_order = ImageByteOrder(dpy);
+    cairo_t *cr = galaxy_surface_context(s_wall_surface);
+    if (!cr)
+        return;
+    cairo_surface_t *img =
+        cairo_image_surface_create_for_data(neb, CAIRO_FORMAT_ARGB32,
+                                             neb_w, neb_h, neb_w * 4);
+    if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(img);
+        return;
+    }
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_surface(cr, img, 0, 0);
+    cairo_paint(cr);
+    cairo_surface_destroy(img);
+    galaxy_surface_flush(s_wall_surface, 0, 0, 0, 0);
+    compositor_note_backdrop_changed();
+}
 
-    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)neb_w, (unsigned)neb_h,
-                              (unsigned)depth);
-    GC gc = XCreateGC(dpy, pm, 0, nullptr);
-    XPutImage(dpy, pm, gc, img, 0, 0, 0, 0, (unsigned)neb_w, (unsigned)neb_h);
-    XFreeGC(dpy, gc);
-    XDestroyImage(img);              /* frees data (our buffer for LSB) */
-    if (msb) {
-        free(neb);
-        neb = nullptr;
+/*
+ * ensure_surface() — create (or re-fit) the wallpaper's canvas surface
+ * at the current screen size.  Click-through: the backdrop never
+ * intercepts input.
+ */
+static void ensure_surface(void)
+{
+    if (!s_wall_surface) {
+        GalaxySurfaceDesc desc = surface_desc(0, 0, sw, sh, 0, false,
+                                              true);
+        s_wall_surface = galaxy_surface_create_in(galaxy_wallpaper_tree(),
+                                                  &desc);
+        if (!s_wall_surface)
+            return;
+        backend_surface_map(s_wall_surface);
+        /* click-through everywhere (the scrim / wallpaper pattern) */
+        backend_surface_input_region(s_wall_surface, nullptr, 0);
     } else {
-        neb = nullptr;               /* ownership moved to the XImage */
-    }
-
-    if (pic_out) {                  /* optional XRender wrapper */
-        XRenderPictFormat *fmt;
-        if (depth == 32)
-            fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-        else
-            fmt = XRenderFindVisualFormat(dpy, visual);
-        if (fmt)
-            *pic_out = XRenderCreatePicture(dpy, pm, fmt, 0, nullptr);
-    }
-    *pm_out = pm;
-}
-
-static void bake_static_overlays(void);
-
-/*
- * release_static() — free the current static base and its uploads.
- */
-static void release_static(void)
-{
-    compositor_release_wallpaper_texture();
-    if (neb_pic)
-        XRenderFreePicture(dpy, neb_pic);
-    if (neb_pix)
-        XFreePixmap(dpy, neb_pix);
-    neb_pic = None;
-    neb_pix = None;
-    free(neb);
-    neb = nullptr;
-}
-
-Pixmap wallpaper_pixmap(void)
-{
-    return neb_pix;
-}
-
-/*
- * build_static() — (re)generate everything the current config asks
- * for: the base buffer at the exact screen size, the starfield, and
- * — on the composited path — the uploaded nebula picture.
- */
-static void build_static(void)
-{
-    release_static();
-    neb_w = sw;
-    neb_h = sh;
-
-    int mode = wallpaper_mode();
-    gen_base(neb_w, neb_h, mode, 0.0);
-    if (mode != 4)                        /* no stars over a user image */
-        roll_starfield();
-
-    if (g_composite) {
-        upload(32, g_argb_visual, &neb_pix, &neb_pic);
-        bake_static_overlays();
-        /* a fresh backdrop means every pixel on screen is wrong */
-        compositor_damage_rect(0, 0, sw, sh);
+        backend_surface_configure(s_wall_surface, 0, 0, sw, sh);
     }
 }
-
-/*
- * wallpaper_init() — one-time entry point from the compositor setup.
- */
-void wallpaper_init(void)
-{
-    build_static();
-    if (!g_composite)
-        wallpaper_install_root_background();
-}
-
-/*
- * wallpaper_reapply() — the Settings GUI changed a [wallpaper] key:
- * regenerate the static base and, on the software path, reinstall it
- * as the root background.  On the composited path the next painted
- * frame simply uses the new pictures.
- */
-void wallpaper_reapply(void)
-{
-    build_static();
-    if (!g_composite)
-        wallpaper_install_root_background();
-}
-
-/*
- * wallpaper_install_root_background() — software fallback: upload the
- * base in the screen's depth and make it the root background so
- * something galaxy-colored shows behind uncomposited windows.
- */
-void wallpaper_install_root_background(void)
-{
-    if (neb)
-        upload(24, DefaultVisual(dpy, nscreen), &neb_pix, nullptr);
-    if (neb_pix) {
-        XSetWindowBackgroundPixmap(dpy, root, neb_pix);
-        XClearWindow(dpy, root);
-    }
-}
-
-/* ------------------------------------------------------------------ */
-/* Static overlays: curtains and stars                                  */
-/* ------------------------------------------------------------------ */
 
 /*
  * curtain() — draw one aurora ribbon: a wavy horizontal band whose top
- * edge undulates (two fixed sine waves) and whose color
- * lerps from (r0,g0,b0) to (r1,g1,b1) across the screen.  Drawn as 4 px
- * wide slices, PictOpOver the backdrop, alpha <alpha> breathing with a
- * slow sine.  Called twice by wallpaper_paint: violet/pink behind,
- * cyan/violet in front.
+ * edge undulates (two fixed sine waves) and whose color lerps from
+ * (r0,g0,b0) to (r1,g1,b1) across the screen.  Drawn as 4 px wide
+ * slices over the backdrop, alpha breathing with a slow sine. Called
+ * twice: violet/pink behind, cyan/violet in front.
  */
-static void curtain(Picture onto, double t, double ybase, double band,
+static void curtain(cairo_t *cr, double t, double ybase, double band,
                     double a1, double f1, double s1,
                     double a2, double f2, double s2,
                     int r0, int g0, int b0,     /* curtain color start (RGB)  */
@@ -603,31 +512,39 @@ static void curtain(Picture onto, double t, double ybase, double band,
                    + a2 * sin(x * f2 - t * s2);    /* secondary wave */
         double hh = band + 30.0 * sin(x * 0.017 + t * 1.35);   /* thickness */
         double mix = (double)x / sw;          /* 0..1 across the screen */
-        int a = alpha + (int)(16.0 * sin(x * 0.011 + t * 0.7));   /* breathe */
+        int a = alpha + (int)(16.0 * sin(x * 0.011 + t * 0.7)); /* breathe */
         if (a < 8)
             a = 8;                            /* keep a visible floor */
-        XRenderColor c = rc8(
-            (int)(r0 + (r1 - r0) * mix),
-            (int)(g0 + (g1 - g0) * mix),
-            (int)(b0 + (b1 - b0) * mix),
-            a);                             /* rc8 premultiplies by alpha */
+        if (a > 255)
+            a = 255;
+        int rr = r0 + (int)((r1 - r0) * mix);
+        int gg = g0 + (int)((g1 - g0) * mix);
+        int bb = b0 + (int)((b1 - b0) * mix);
+        double ad = a / 255.0;
+        cairo_set_source_rgba(cr, rr / 255.0, gg / 255.0, bb / 255.0, ad);
         if (top < -hh) top = -hh;             /* keep a minimal band */
-        XRenderFillRectangle(dpy, PictOpOver, onto, &c, x, (int)top, 4,
-                             (unsigned)(hh > 12 ? hh : 12));
+        cairo_rectangle(cr, x, top, 4, hh > 12 ? hh : 12);
+        cairo_fill(cr);
     }
 }
 
-static void bake_static_overlays(void)
+/* ------------------------------------------------------------------ */
+/* Static overlays: curtains and stars                                  */
+/* ------------------------------------------------------------------ */
+
+static void bake_static_overlays(cairo_t *cr)
 {
     /* tech and image modes own every pixel — no aurora or stars over
      * a user picture or the line-art wallpaper */
-    if (!neb_pic || wallpaper_mode() == 3 || wallpaper_mode() == 4)
+    int mode = wallpaper_mode();
+    if (mode == 3 || mode == 4)
         return;
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     if (aurora_enabled()) {
-        curtain(neb_pic, 0.0, sh * 0.24, 130,
+        curtain(cr, 0.0, sh * 0.24, 130,
                 34, 0.0089, 0.55, 22, 0.0041, 0.33,
                 0x7b, 0x4d, 0xff, 0xff, 0x4d, 0x9d, 34);
-        curtain(neb_pic, 0.0, sh * 0.13, 95,
+        curtain(cr, 0.0, sh * 0.13, 95,
                 46, 0.0072, 0.71, 28, 0.0053, 0.47,
                 0x00, 0xd4, 0xff, 0x7b, 0x4d, 0xff, 46);
     }
@@ -642,31 +559,91 @@ static void bake_static_overlays(void)
         case 2:  r = br;        g = br * 0.78; b = br * 0.92; break;
         default: r = br;        g = br;        b = br;         break;
         }
-        XRenderColor c = rc8(r, g, b, br);
-        XRenderFillRectangle(dpy, PictOpOver, neb_pic, &c,
-                             s->x, s->y, (unsigned)s->size,
-                             (unsigned)s->size);
+        double a = br / 255.0;
+        cairo_set_source_rgba(cr, r / 255.0, g / 255.0, b / 255.0, a);
+        cairo_rectangle(cr, s->x, s->y, s->size, s->size);
+        cairo_fill(cr);
     }
-    XFlush(dpy);
 }
 
 /*
- * wallpaper_paint() — redraw the static backdrop into damaged regions.
+ * build_static() — (re)generate everything the current config asks
+ * for: the base buffer at the exact screen size, the starfield, and
+ * the painted canvas (base + baked overlays).
  */
-void wallpaper_paint(Picture onto)
+static void build_static(void)
 {
-    if (neb_pic) {                            /* static base */
-        XRenderComposite(dpy, PictOpSrc, neb_pic, None, onto,
-                          0, 0, 0, 0, 0, 0, (unsigned)sw, (unsigned)sh);
+    free(neb);
+    neb = nullptr;
+    neb_w = sw;
+    neb_h = sh;
+
+    int mode = wallpaper_mode();
+    gen_base(neb_w, neb_h, mode, 0.0);
+    if (mode != 4)                        /* no stars over a user image */
+        roll_starfield();
+
+    ensure_surface();
+    paint_canvas();
+
+    /* the baked overlays go straight onto the canvas, over the base */
+    if (neb) {
+        cairo_t *cr = galaxy_surface_context(s_wall_surface);
+        if (cr) {
+            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+            cairo_paint(cr);               /* keep the base intact    */
+            bake_static_overlays(cr);
+            galaxy_surface_flush(s_wall_surface, 0, 0, 0, 0);
+        }
     }
+    compositor_note_backdrop_changed();
 }
 
-/*
- * wallpaper_shutdown() — free every pixel of the backdrop at exit.
- */
+/* ------------------------------------------------------------------ */
+/* Public API                                                           */
+/* ------------------------------------------------------------------ */
+
+void wallpaper_init(void)
+{
+    build_static();
+}
+
+void wallpaper_resize(void)
+{
+    build_static();                 /* screen geometry changed           */
+}
+
+void wallpaper_reapply(void)
+{
+    build_static();                 /* Settings changed a [wallpaper] key */
+}
+
+void wallpaper_tick(double t)
+{
+    (void)t;                        /* every mode is static today         */
+}
+
+/* A borrowed snapshot of the composited backdrop (the frost and the
+ * screenshot readback read it; valid until the next build). */
+cairo_surface_t *wallpaper_readback(void)
+{
+    if (!s_wall_surface)
+        return nullptr;
+    cairo_surface_t *canvas = galaxy_surface_canvas(s_wall_surface);
+    if (!canvas)
+        return nullptr;
+    cairo_surface_reference(canvas);
+    return canvas;
+}
+
 void wallpaper_shutdown(void)
 {
-    release_static();
+    if (s_wall_surface) {
+        backend_surface_destroy(s_wall_surface);
+        s_wall_surface = 0;
+    }
+    free(neb);
+    neb = nullptr;
     free(stars);
     stars = nullptr;
     n_stars = 0;

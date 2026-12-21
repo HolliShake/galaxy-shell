@@ -108,4 +108,33 @@ int  applet_session_width(void);
 int  applet_session_draw(Window w, int x);
 void applet_session_click(void);
 
+/* Applets/settings.c — the Settings gear button, pinned beside the
+ * session button (opens the Settings GUI). */
+int  applet_settings_width(void);
+int  applet_settings_draw(Window w, int x);
+void applet_settings_click(void);
+
 #endif
+
+/* Applets/brightness.c — backlight percent; wheel/± and click tiers. */
+int  applet_brightness_width(void);
+int  applet_brightness_draw(Window w, int x);
+void applet_brightness_click(void);
+void applet_brightness_wheel(int up);
+
+/* Applets/network.c — NetworkManager state + Wi-Fi strength. */
+int  applet_network_width(void);
+int  applet_network_draw(Window w, int x);
+void applet_network_click(void);
+
+/* Applets/bluetooth.c — BlueZ powered + connected count. */
+int  applet_bluetooth_width(void);
+int  applet_bluetooth_draw(Window w, int x);
+void applet_bluetooth_click(void);
+
+/* Applets/mpris.c — media transport (MPRIS over the session bus). */
+int  applet_mpris_width(void);
+int  applet_mpris_draw(Window w, int x);
+void applet_mpris_click(void);
+void applet_mpris_wheel(int up);
+void mpris_refresh(void);

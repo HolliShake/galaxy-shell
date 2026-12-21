@@ -1,0 +1,31 @@
+Source: galaxyshell
+Section: x11
+Priority: optional
+Maintainer: GalaxyShell <noreply@example.invalid>
+Build-Depends: debhelper-compat (= 13),
+ libwlroots-0.18-dev, wayland-protocols, libwayland-dev,
+ libcairo2-dev, libpango1.0-dev, libdbus-1-dev,
+ libxkbcommon-dev, libinput-dev, libpng-dev,
+ pkg-config
+Standards-Version: 4.7.0
+Homepage: https://github.com/galaxyshell/galaxyshell
+
+Package: galaxyshell
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends},
+ galaxyshell-assets (= ${source:Version}),
+ libwlroots-0.18-0
+Recommends: polkitd, xdg-utils
+Suggests: nm-connection-editor, blueman, pipewire-pulse
+Description: Material, galaxy-themed Wayland desktop shell in C23
+ GalaxyShell is a native wlroots compositor: window manager, panel,
+ dock, launcher and settings in one process, with a Cairo/Pango UI
+ layer, Gruvbox theming and a built-in XWayland fallback for legacy
+ X11-only applications.
+
+Package: galaxyshell-assets
+Architecture: all
+Depends: ${misc:Depends}
+Description: bundled themes, cursors and icons for GalaxyShell
+ The Gruvbox GTK theme, cursor theme and icon theme shipped with
+ GalaxyShell and installed into /usr/share.

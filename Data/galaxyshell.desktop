@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=GalaxyShell Session
-GenericName=X11 Desktop Shell
-Comment=Galaxy-themed desktop shell: panel, dock, compositor and window manager in one process
+GenericName=Wayland Desktop Shell
+Comment=Galaxy-themed Wayland compositor and desktop shell: panel, dock and window manager in one process
 Exec=galaxy-session
 TryExec=galaxy
 Icon=preferences-desktop-display

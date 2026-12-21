@@ -318,6 +318,76 @@ void logind_shutdown(void)
     }
 }
 
+
+/*
+ * logind_set_brightness() — Manager.SetBrightness (the GNOME path; it
+ * needs no udev rules and honors multi-seat).  Fire-and-forget with a
+ * sysfs fallback for logind-less systems or a declining polkit: the
+ * brightness applet re-reads sysfs on its next tick either way.
+ * Signature: (u type, s name, u brightness) — type 2 = "raw" backlight
+ * as GNOME's gsd uses with the sysfs class name.
+ */
+void logind_set_brightness(int percent, const char *device)
+{
+    if (percent < 0)
+        percent = 0;
+    if (percent > 100)
+        percent = 100;
+    char path[192];
+    snprintf(path, sizeof path, "/sys/class/backlight/%s/brightness",
+             device && *device ? device : "");
+    char maxpath[192];
+    snprintf(maxpath, sizeof maxpath,
+             "/sys/class/backlight/%s/max_brightness",
+             device && *device ? device : "");
+
+    if (logind_available()) {
+        DBusConnection *bus = sbus_connection();
+        if (bus) {
+            DBusMessage *call = dbus_message_new_method_call(
+                LOGIN1_DEST, LOGIN1_PATH, LOGIN1_IFACE, "SetBrightness");
+            if (call) {
+                dbus_uint32_t kind = 2;            /* "raw" backlight   */
+                char *name = (char *)(uintptr_t)device;
+                long maxv = 0;
+                FILE *f = fopen(maxpath, "r");
+                if (f) {
+                    if (fscanf(f, "%ld", &maxv) != 1)
+                        maxv = 0;
+                    fclose(f);
+                }
+                if (maxv < 2)
+                    maxv = 100;
+                dbus_uint32_t value =
+                    (dbus_uint32_t)(percent * maxv / 100);
+                dbus_message_append_args(call,
+                        DBUS_TYPE_UINT32, &kind,
+                        DBUS_TYPE_STRING, &name,
+                        DBUS_TYPE_UINT32, &value,
+                        DBUS_TYPE_INVALID);
+                dbus_connection_send(bus, call, nullptr);
+                dbus_message_unref(call);
+                return;
+            }
+        }
+    }
+    /* fallback: write sysfs directly (unprivileged setups where udev
+     * tags the file to the logged-in user) */
+    FILE *f = fopen(maxpath, "r");
+    long maxv = 0;
+    if (f) {
+        if (fscanf(f, "%ld", &maxv) != 1)
+            maxv = 0;
+        fclose(f);
+    }
+    if (maxv < 2)
+        return;
+    f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "%ld", (long)(percent * maxv / 100));
+        fclose(f);
+    }
+}
 void logind_suspend(LogindDone done, void *user)
 {
     if (logind_available()) {

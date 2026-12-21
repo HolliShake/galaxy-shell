@@ -1,10 +1,16 @@
 /*
- * stepper.c — reusable decrement/value/increment control.
+ * stepper.c — Material 3 number stepper.
+ *
+ * The M3 shape: two tonal-container ICON BUTTONS — square
+ * semi-rounded (side/4, the shell's macOS/Hyprland control look) —
+ * and between them the value as plain label text (M3 steppers keep
+ * the value unboxed).  The +/- glyphs use the on-container color on
+ * the tonal surface.
  */
 #include "components_internal.h"
 #include <limits.h>
 
-enum { STEPPER_BUTTON_W = 26, STEPPER_GAP = 6 };
+enum { STEPPER_BUTTON_W = 26, STEPPER_GAP = 8 };
 
 bool galaxy_stepper_init(GalaxyStepper *stepper, int right, int y, int h,
                          const char *value)
@@ -18,7 +24,7 @@ bool galaxy_stepper_init(GalaxyStepper *stepper, int right, int y, int h,
     if (length >= sizeof stepper->value)
         return false;
 
-    XftFont *font = font_get(FONT_PANEL);
+    GFont *font = font_get(FONT_PANEL);
     int value_w = text_width(font, value);
     if (value_w < 0 || value_w > INT_MAX - 2 * STEPPER_BUTTON_W -
                                       2 * STEPPER_GAP)
@@ -33,7 +39,8 @@ bool galaxy_stepper_init(GalaxyStepper *stepper, int right, int y, int h,
         .w = width,
         .h = h,
     };
-    memcpy(stepper->value, value, length + 1);
+    memcpy(stepper->value, value, length);
+    stepper->value[length] = '\0';
     return true;
 }
 
@@ -42,43 +49,42 @@ void galaxy_stepper_draw(Window window, const GalaxyStepper *stepper)
     if (!stepper || stepper->w < 2 || stepper->h < 2)
         return;
 
-    int button_h = stepper->h - 4;
-    if (button_h < 1)
-        button_h = stepper->h;
-    int button_y = stepper->y + (stepper->h - button_h) / 2;
-    int plus_x = stepper->x + stepper->w - STEPPER_BUTTON_W;
+    /* the icon buttons are semi-rounded squares as tall as the row */
+    int button_d = stepper->h;
+    if (button_d > 2 * STEPPER_BUTTON_W)
+        button_d = 2 * STEPPER_BUTTON_W;
+    if (button_d < 4)
+        return;
+    int button_y = stepper->y + (stepper->h - button_d) / 2;
+    int plus_x = stepper->x + stepper->w - button_d;
+    int radius = component_square_radius(button_d);
 
     GalaxyCairo canvas;
     if (galaxy_cairo_begin(&canvas, window)) {
         galaxy_cairo_fill_rounded(canvas.context,
                                   pal(PAL_PRIMARY_CONTAINER),
                                   stepper->x, button_y,
-                                  STEPPER_BUTTON_W, button_h, 8);
-        galaxy_cairo_stroke_rounded(canvas.context,
-                                    pal_alpha(PAL_FRAME, 0x90),
-                                    stepper->x, button_y,
-                                    STEPPER_BUTTON_W, button_h, 8, 1);
+                                  button_d, button_d, radius);
         galaxy_cairo_fill_rounded(canvas.context,
                                   pal(PAL_PRIMARY_CONTAINER),
                                   plus_x, button_y,
-                                  STEPPER_BUTTON_W, button_h, 8);
-        galaxy_cairo_stroke_rounded(canvas.context,
-                                    pal_alpha(PAL_FRAME, 0x90),
-                                    plus_x, button_y,
-                                    STEPPER_BUTTON_W, button_h, 8, 1);
+                                  button_d, button_d, radius);
         galaxy_cairo_end(&canvas);
     }
 
-    XftFont *font = font_get(FONT_PANEL);
-    int baseline = component_text_baseline(font, stepper->y, stepper->h);
+    GFont *font = font_get(FONT_PANEL);
+    int icon_baseline = button_y + (button_d - font_height(font)) / 2
+                        + font_ascent(font);
     draw_text(window, font,
-              stepper->x + STEPPER_BUTTON_W / 2 - text_width(font, "-") / 2,
-              baseline, "-", pal(PAL_ON_PRIMARY));
-    int value_x = stepper->x + STEPPER_BUTTON_W + STEPPER_GAP;
-    draw_text(window, font, value_x, baseline, stepper->value, pal(PAL_TEXT));
+              stepper->x + button_d / 2 - text_width(font, "-") / 2,
+              icon_baseline, "-", pal(PAL_ON_PRIMARY));
+    int value_x = stepper->x + button_d + STEPPER_GAP;
+    draw_text(window, font, value_x,
+              component_text_baseline(font, stepper->y, stepper->h),
+              stepper->value, pal(PAL_TEXT));
     draw_text(window, font,
-              plus_x + STEPPER_BUTTON_W / 2 - text_width(font, "+") / 2,
-              baseline, "+", pal(PAL_ON_PRIMARY));
+              plus_x + button_d / 2 - text_width(font, "+") / 2,
+              icon_baseline, "+", pal(PAL_ON_PRIMARY));
 }
 
 int galaxy_stepper_hit(const GalaxyStepper *stepper, int x, int y)

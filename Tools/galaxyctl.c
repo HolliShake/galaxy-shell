@@ -11,6 +11,8 @@
  *   galaxyctl logout             terminate the login session
  *   galaxyctl state             print the shell state
  *   galaxyctl reload            reload galaxy.conf (same as SIGHUP)
+ *   galaxyctl screenshot FILE   capture the screen through the
+ *                               shell's own readback compositor
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -41,6 +43,10 @@ static void call(const char *method, int int_arg, const char *str_arg)
     if (str_arg && strcmp(method, "SetDnd") == 0) {
         b = (dbus_bool_t)(strcmp(str_arg, "on") == 0);
         dbus_message_append_args(m, DBUS_TYPE_BOOLEAN, &b,
+                                 DBUS_TYPE_INVALID);
+    } else if (str_arg && strcmp(method, "Screenshot") == 0) {
+        const char *s = str_arg;
+        dbus_message_append_args(m, DBUS_TYPE_STRING, &s,
                                  DBUS_TYPE_INVALID);
     } else if (int_arg > 0) {
         i = int_arg - 1;                      /* the API is 0-based */
@@ -84,6 +90,8 @@ int main(int argc, char **argv)
         call("SwitchWorkspace", atoi(argv[2]), nullptr);
     else if (strcmp(argv[1], "dnd") == 0 && argc > 2)
         call("SetDnd", 0, argv[2]);
+    else if (strcmp(argv[1], "screenshot") == 0 && argc > 2)
+        call("Screenshot", 0, argv[2]);
     else if (strcmp(argv[1], "history") == 0)
         call("GetNotificationHistory", 0, nullptr);
     else {

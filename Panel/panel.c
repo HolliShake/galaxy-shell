@@ -44,6 +44,13 @@
 #define CHEVRON_W   26     /* the overflow chevron chip                */
 #define MAX_APPLETS 16     /* registry capacity for layout state       */
 
+/* The effective applet table: Applets/applets.c reorders the registry
+ * by [panel] order; s_view[i] is what the layout/hit code reads.
+ * Filled lazily by napplets() — every layout path funnels through it,
+ * so no consumer can see a null entry. */
+static const PanelApplet *s_view[MAX_APPLETS];
+static bool s_view_filled;
+
 /* Per-applet layout state, indexed like g_panel_applets. */
 static bool  s_over[MAX_APPLETS];      /* lives in the popover?        */
 static int   s_target[MAX_APPLETS];    /* layout-assigned panel x      */
@@ -56,10 +63,30 @@ static bool  s_shown[MAX_APPLETS];     /* visible on the bar last layout */
  * per-applet state arrays above so a larger registry cannot index past
  * them (applets beyond MAX_APPLETS are simply not laid out).
  */
+
+/* Refresh s_view from the [panel] order view (cheap: a pointer copy).
+ * Called from panel_resize/panel_update, which every layout pass goes
+ * through, so config reloads (SIGHUP) pick the new order up live. */
+static void refresh_view(void)
+{
+    int n = 0;
+    panel_applets_ordered(&n);
+    if (n > MAX_APPLETS)
+        n = MAX_APPLETS;
+    for (int i = 0; i < n; i++)
+        s_view[i] = panel_applets_view_at(i);
+    for (int i = n; i < MAX_APPLETS; i++)
+        s_view[i] = nullptr;
+    s_view_filled = true;
+}
+
 static int napplets(void)
 {
-    return g_panel_applet_count < MAX_APPLETS
-        ? g_panel_applet_count : MAX_APPLETS;
+    if (!s_view_filled)          /* first call fills the view */
+        refresh_view();
+    int n = 0;
+    panel_applets_ordered(&n);
+    return n < MAX_APPLETS ? n : MAX_APPLETS;
 }
 
 /* Overflow chevron per side segment: x position, -1 when absent. */
@@ -286,7 +313,7 @@ static bool seg_has_overflow(PanelSegment seg, const int *want,
                              const bool *over)
 {
     for (int i = 0; i < napplets(); i++)
-        if (g_panel_applets[i].segment == seg && want[i] && over[i])
+        if (s_view[i]->segment == seg && want[i] && over[i])
             return true;
     return false;
 }
@@ -301,7 +328,7 @@ static int seg_content(PanelSegment seg, const int *want, const bool *over)
     int w = 0, n = 0, prev = -1;
     bool overflowed = false;
     for (int i = 0; i < napplets(); i++) {
-        if (g_panel_applets[i].segment != seg || !want[i])
+        if (s_view[i]->segment != seg || !want[i])
             continue;
         if (over[i]) {
             overflowed = true;
@@ -330,7 +357,7 @@ static int shed_candidate(bool left, const int *want, const bool *over)
 {
     int best = -1;
     for (int i = 0; i < napplets(); i++) {
-        const PanelApplet *a = &g_panel_applets[i];
+        const PanelApplet *a = s_view[i];
         if (!want[i] || over[i] || a->pinned)
             continue;
         if (a->segment != (left ? SEG_LEFT : SEG_RIGHT))
@@ -396,7 +423,6 @@ static void layout(void)
     }
 
     /* Side boxes: left grows from the left edge, right from the right. */
-    int lw = seg_content(SEG_LEFT, want, over);
     int rw = seg_content(SEG_RIGHT, want, over);
 
     /* Assign target positions. */
@@ -510,7 +536,12 @@ static void paint(void)
      * background onto the previous frame's and darken toward opaque.
      * The canvas flattens translucent colours on the non-composited
      * path, so a glass bar stays an opaque solid there. */
-    int glass = cfg_int("panel.alpha", 0, 0, 100);
+    int glass = cfg_int("panel.alpha", DEFAULT_CONFIG_PANEL_ALPHA, 0, 100);
+    /* the frosted-blur backdrop rides under a translucent bar */
+    if (glass > 0)
+        compositor_set_glass(w, 0, 0, sw, panel_height());
+    else
+        compositor_clear_glass(w);
     if (glass > 0) {
         int a8 = glass * 255 / 100;        /* 100% -> 0xff, straight alpha */
         GalaxyColor base = theme_color_alpha(PAL_PANEL, a8);
@@ -536,7 +567,7 @@ static void paint(void)
                 s_status_first[i] = s_status_last[i] = false;
                 continue;                   /* lives in the popover   */
             }
-            if (g_panel_applets[i].status_applet) {
+            if (s_view[i]->status_applet) {
                 applet_status_run_first(run_open);
                 s_status_first[i] = run_open;
                 /* the run continues only when the very next visible
@@ -548,8 +579,8 @@ static void paint(void)
                     if (s_over[j] || s_want[j] <= 0)
                         continue;
                     bool tray_joiner = applet_status_powerline() &&
-                            strcmp(g_panel_applets[j].name, "tray") == 0;
-                    closer = !g_panel_applets[j].status_applet &&
+                            s_view[j] && strcmp(s_view[j]->name, "tray") == 0;
+                    closer = !(s_view[j] && s_view[j]->status_applet) &&
                              !tray_joiner;
                     break;
                 }
@@ -559,13 +590,13 @@ static void paint(void)
             } else {
                 s_status_first[i] = s_status_last[i] = false;
                 bool tray_joiner = applet_status_powerline() &&
-                        strcmp(g_panel_applets[i].name, "tray") == 0 &&
+                        strcmp(s_view[i]->name, "tray") == 0 &&
                         s_want[i] > 0;
                 run_open = tray_joiner ? false : true;
             }
             int x = (int)(s_cur[i] + 0.5);
             panel_region_applet(i);
-            g_panel_applets[i].draw(w, x);
+            s_view[i]->draw(w, x);
         }
     }
 
@@ -576,7 +607,7 @@ static void paint(void)
             glow = 1.0;                     /* full while pressed       */
         if (glow <= 0.02 || s_rect_x1[i] <= s_rect_x0[i])
             continue;
-        if (applet_status_powerline() && g_panel_applets[i].status_applet) {
+        if (applet_status_powerline() && s_view[i]->status_applet) {
             GalaxyColor tint = s_pressed[i]
                 ? gcolor(0, 0, 0, (int)(0x50 * glow))
                 : gcolor(255, 255, 255, (int)(0x38 * glow));
@@ -719,6 +750,7 @@ void panel_init(void)
  */
 void panel_resize(void)
 {
+    refresh_view();
     if (!g_panel_win)
         return;
     backend_surface_configure(g_panel_win, 0, 0, (unsigned)sw,
@@ -742,7 +774,7 @@ void panel_resize(void)
  */
 static bool content_tick_applet(int i)
 {
-    const char *n = g_panel_applets[i].name;
+    const char *n = s_view[i]->name;
     return strcmp(n, "clock") == 0 || strcmp(n, "sysmon") == 0 ||
            strcmp(n, "fps") == 0 ||
            strcmp(n, "audio") == 0 || strcmp(n, "battery") == 0 ||
@@ -785,6 +817,7 @@ static bool content_tick_applet(int i)
  */
 void panel_update(void)
 {
+    refresh_view();
     if (!g_panel_win)
         return;                              /* not created yet */
 
@@ -895,7 +928,7 @@ void panel_applet_touch(const char *name)
     if (!g_panel_win || !name)
         return;
     for (int i = 0; i < napplets(); i++)
-        if (strcmp(g_panel_applets[i].name, name) == 0) {
+        if (strcmp(s_view[i]->name, name) == 0) {
             if (s_rect_x1[i] > s_rect_x0[i])
                 paint_dirty(i, i);
             else
@@ -912,7 +945,7 @@ void panel_refresh_fps(void)
         return;
     s_displayed_fps = fps;
     for (int i = 0; i < napplets(); i++) {
-        if (strcmp(g_panel_applets[i].name, "fps") != 0)
+        if (strcmp(s_view[i]->name, "fps") != 0)
             continue;
         paint_dirty(i, -1);
         return;

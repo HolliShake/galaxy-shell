@@ -1,5 +1,11 @@
 /*
- * combobox.c — editable, filtered combobox field and popup.
+ * combobox.c — Material 3 editable, filtered dropdown.
+ *
+ * M3 anatomy: the field is an outlined 12dp-corner surface with a
+ * trailing dropdown arrow; the filtered menu is an elevated
+ * surface-container (no outline — elevation replaces it) whose rows
+ * carry a LEADING CHECKMARK on the selected entry and a hover state
+ * layer, exactly like M3 menu specs.
  */
 #include "components_internal.h"
 
@@ -52,29 +58,38 @@ void galaxy_combobox_draw(Window window, const GalaxyComboBox *combo)
         galaxy_cairo_fill_rounded(canvas.context,
                                   pal_alpha(PAL_FRAME_BG, 0xe8),
                                   combo->x, combo->y, combo->w, combo->h,
-                                  component_shape_radius(combo->h));
+                                  COMPONENT_CORNER_M);
         galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME), combo->x,
                                     combo->y, combo->w, combo->h,
-                                    component_shape_radius(combo->h), 1);
+                                    COMPONENT_CORNER_M, 1);
         if (combo->open && matches) {
             int menu_y = combo->y + combo->h + COMPONENT_MENU_GAP;
             int menu_h = (int)matches * combo->h + COMPONENT_MENU_PAD * 2;
+            /* elevated menu: opaque surface, no outline (M3) */
             galaxy_cairo_fill_rounded(canvas.context,
-                                      pal_alpha(PAL_FRAME_BG, 0xf2),
-                                      combo->x, menu_y, combo->w, menu_h, 10);
-            galaxy_cairo_stroke_rounded(canvas.context, pal(PAL_FRAME),
-                                        combo->x, menu_y, combo->w, menu_h,
-                                        10, 1);
+                                      pal_alpha(PAL_FRAME_BG, 0xff),
+                                      combo->x, menu_y, combo->w, menu_h,
+                                      COMPONENT_CORNER_M);
             for (size_t row = 0; row < matches; row++) {
                 size_t index = component_combo_match_at(combo, row);
                 int row_y = menu_y + COMPONENT_MENU_PAD +
                             (int)row * combo->h;
-                if (index == combo->selected || row == combo->hovered)
+                XRenderColor bg = rc8(0, 0, 0, 0);
+                if (index == combo->selected)
+                    bg = pal(PAL_PRIMARY_CONTAINER);
+                else if (row == combo->hovered)
+                    bg = component_state_layer(pal_alpha(PAL_FRAME_BG, 0xff),
+                                               pal(PAL_TEXT), 0x1f);
+                if (bg.alpha)
                     galaxy_cairo_fill_rounded(
-                        canvas.context,
-                        pal_alpha(PAL_PRIMARY_CONTAINER, 0xd8),
+                        canvas.context, bg,
                         combo->x + 3, row_y, combo->w - 6, combo->h,
-                        component_shape_radius(combo->h));
+                        COMPONENT_CORNER_XS);
+                if (index == combo->selected)
+                    component_draw_checkmark(canvas.context,
+                                             combo->x + 16,
+                                             row_y + combo->h / 2.0, 9,
+                                             pal(PAL_ON_PRIMARY));
             }
         }
         component_draw_chevron(canvas.context,
@@ -92,8 +107,13 @@ void galaxy_combobox_draw(Window window, const GalaxyComboBox *combo)
     for (size_t row = 0; row < matches; row++) {
         size_t index = component_combo_match_at(combo, row);
         int row_y = menu_y + COMPONENT_MENU_PAD + (int)row * combo->h;
-        component_draw_label(window, combo->options[index], combo->x + 8,
-                             row_y, combo->w - 16, combo->h, pal(PAL_TEXT));
+        /* the selected row's label starts after its leading checkmark */
+        int lead = index == combo->selected ? 12 : 0;
+        component_draw_label(window, combo->options[index],
+                             combo->x + 8 + lead, row_y,
+                             combo->w - 16 - lead, combo->h,
+                             index == combo->selected ? pal(PAL_ON_PRIMARY)
+                                                      : pal(PAL_TEXT));
     }
 }
 
@@ -137,31 +157,54 @@ static void combo_backspace(GalaxyComboBox *combo)
     combo->open = true;
 }
 
-bool galaxy_combobox_key(GalaxyComboBox *combo, XKeyEvent *event)
+bool galaxy_combobox_key(GalaxyComboBox *combo, const GalaxyKeyEvent *event)
 {
     if (!combo || !event)
         return false;
 
-    char input[32];
-    KeySym key = NoSymbol;
-    int length = XLookupString(event, input, sizeof input - 1, &key, nullptr);
-    if (key == XK_Escape) {
+    uint32_t key = event->keysym;
+    char input[8];
+    int length = 0;
+    if (event->unicode && !(event->modifiers & (GMOD_CONTROL | GMOD_ALT))) {
+        /* encode the produced character as UTF-8 (1..4 bytes) */
+        uint32_t cp = event->unicode;
+        if (cp < 0x80) {
+            input[0] = (char)cp;
+            length = 1;
+        } else if (cp < 0x800) {
+            input[0] = (char)(0xc0 | (cp >> 6));
+            input[1] = (char)(0x80 | (cp & 0x3f));
+            length = 2;
+        } else if (cp < 0x10000) {
+            input[0] = (char)(0xe0 | (cp >> 12));
+            input[1] = (char)(0x80 | ((cp >> 6) & 0x3f));
+            input[2] = (char)(0x80 | (cp & 0x3f));
+            length = 3;
+        } else {
+            input[0] = (char)(0xf0 | (cp >> 18));
+            input[1] = (char)(0x80 | ((cp >> 12) & 0x3f));
+            input[2] = (char)(0x80 | ((cp >> 6) & 0x3f));
+            input[3] = (char)(0x80 | (cp & 0x3f));
+            length = 4;
+        }
+    }
+    if (key == 0xff1b) {                    /* Escape */
         combo->open = false;
         combo->hovered = SIZE_MAX;
         return true;
     }
-    if (key == XK_BackSpace || key == XK_Delete) {
+    if (key == 0xff08 || key == 0xffff) {  /* BackSpace, Delete */
         combo_backspace(combo);
         return true;
     }
-    if (key == XK_Up || key == XK_Down) {
+    if (key == 0xff52 || key == 0xff54) {  /* Up, Down */
         size_t matches = component_combo_match_count(combo);
         if (!matches)
             return true;
         if (!combo->open) {
             combo->open = true;
-            combo->hovered = key == XK_Up ? matches - 1 : 0;
-        } else if (key == XK_Up) {
+            combo->hovered = key == 0xff52 ? matches - 1 : 0;
+        } else if (key == 0xff52) {
             combo->hovered = combo->hovered == SIZE_MAX || combo->hovered == 0
                 ? matches - 1 : combo->hovered - 1;
         } else {
@@ -171,14 +214,14 @@ bool galaxy_combobox_key(GalaxyComboBox *combo, XKeyEvent *event)
         }
         return true;
     }
-    if (key == XK_Return || key == XK_KP_Enter) {
+    if (key == 0xff0d || key == 0xff8d) {  /* Return, KP_Enter */
         size_t matches = component_combo_match_count(combo);
         if (matches)
             component_combo_choose(combo, component_combo_match_at(combo,
                 combo->hovered < matches ? combo->hovered : 0));
         return true;
     }
-    if (length > 0 && !(event->state & (ControlMask | Mod1Mask))) {
+    if (length > 0) {
         input[length] = '\0';
         size_t current = strlen(combo->text);
         size_t available = sizeof combo->text - current - 1;

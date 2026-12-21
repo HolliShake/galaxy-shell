@@ -17,11 +17,72 @@ int component_shape_radius(int h)
     return radius < 14 ? radius : 14;
 }
 
-int component_text_baseline(XftFont *font, int y, int h)
+int component_square_radius(int side)
+{
+    int radius = side / 4;
+    if (radius < COMPONENT_CORNER_XS)
+        radius = COMPONENT_CORNER_XS;
+    if (radius > 10)
+        radius = 10;
+    return radius;
+}
+
+int component_text_baseline(GFont *font, int y, int h)
 {
     return font
-        ? y + (h - font->height) / 2 + font->ascent
+        ? y + (h - font_height(font)) / 2 + font_ascent(font)
         : y + h / 2;
+}
+
+XRenderColor component_state_layer(XRenderColor base, XRenderColor on,
+                                   int alpha)
+{
+    if (alpha < 0)
+        alpha = 0;
+    if (alpha > 0xff)
+        alpha = 0xff;
+    XRenderColor scrim = {
+        .red   = (unsigned short)(on.red   * alpha / 0xff),
+        .green = (unsigned short)(on.green * alpha / 0xff),
+        .blue  = (unsigned short)(on.blue  * alpha / 0xff),
+        .alpha = (unsigned short)(on.alpha * alpha / 0xff),
+    };
+    /* premultiplied inputs: per-channel max composes the scrim over
+     * the base without a second multiply darkening the result */
+    XRenderColor out = {
+        .red   = base.red   > scrim.red   ? base.red   : scrim.red,
+        .green = base.green > scrim.green ? base.green : scrim.green,
+        .blue  = base.blue  > scrim.blue  ? base.blue  : scrim.blue,
+        .alpha = base.alpha > scrim.alpha ? base.alpha : scrim.alpha,
+    };
+    return out;
+}
+
+XRenderColor component_disabled(XRenderColor color)
+{
+    return (XRenderColor){
+        .red   = (unsigned short)(color.red   * 0x61 / 0xff),
+        .green = (unsigned short)(color.green * 0x61 / 0xff),
+        .blue  = (unsigned short)(color.blue  * 0x61 / 0xff),
+        .alpha = (unsigned short)(color.alpha * 0x61 / 0xff),
+    };
+}
+
+void component_draw_checkmark(cairo_t *context, double cx, double cy,
+                              double size, XRenderColor color)
+{
+    if (!context || size <= 0.0 || color.alpha == 0)
+        return;
+    double half = size / 2.0;
+    cairo_new_path(context);
+    cairo_move_to(context, cx - half, cy);
+    cairo_line_to(context, cx - half / 4.0, cy + half / 2.0);
+    cairo_line_to(context, cx + half, cy - half / 1.5);
+    galaxy_cairo_source(context, color);
+    cairo_set_line_width(context, 2.0);
+    cairo_set_line_cap(context, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(context, CAIRO_LINE_JOIN_ROUND);
+    cairo_stroke(context);
 }
 
 void component_draw_label(Window window, const char *text, int x, int y,
@@ -31,7 +92,7 @@ void component_draw_label(Window window, const char *text, int x, int y,
                               x, y, w, h, color);
 }
 
-void component_draw_label_font(Window window, XftFont *font, const char *text,
+void component_draw_label_font(Window window, GFont *font, const char *text,
                                int x, int y, int w, int h, XRenderColor color)
 {
     if (!font || !text || w < 1 || h < 1)

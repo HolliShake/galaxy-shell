@@ -19,33 +19,30 @@
  * the window's initial state, they are not enforced afterwards.
  */
 #include "galaxy/galaxy.h"
+#include "galaxy/wayland_internal.h"
 
 /*
  * class_matches() — does rule <name> match client <c>?  Case-insensitive
- * against the WM_CLASS resource class and name.  The class hint's
- * strings are owned by Xlib (XGetClassHint allocates); copy first,
- * free after.
+ * against the client's application identity: the xdg app_id, or the
+ * XWayland window class (the WM_CLASS port).
  */
 static bool class_matches(const char *name, Client *c)
 {
-    if (!name || !*name)
+    if (!name || !*name || !c->gal)
         return false;
-    char cls[96] = "", res[96] = "";
-    XClassHint hint = { 0 };
-    bool matched = false;
-    if (XGetClassHint(dpy, c->win, &hint)) {
-        if (hint.res_class)
-            snprintf(cls, sizeof cls, "%s", hint.res_class);
-        if (hint.res_name)
-            snprintf(res, sizeof res, "%s", hint.res_name);
-        matched = strcasecmp(name, cls) == 0 ||
-                  strcasecmp(name, res) == 0;
+    const char *ids[2] = {
+        galaxy_client_app_id(c->gal),
+        galaxy_client_class(c->gal),
+    };
+    for (int i = 0; i < 2; i++) {
+        if (!ids[i] || !*ids[i])
+            continue;
+        char buf[96];
+        snprintf(buf, sizeof buf, "%s", ids[i]);
+        if (strcasecmp(name, buf) == 0)
+            return true;
     }
-    if (hint.res_class)
-        XFree(hint.res_class);
-    if (hint.res_name)
-        XFree(hint.res_name);
-    return matched;
+    return false;
 }
 
 /*

@@ -25,12 +25,18 @@ static bool tileable(Client *c)
  * wm_arrange() — recompute the master/stack layout of the current
  * workspace (a no-op if it is floating).
  *
- * Gathers the tileable clients (bounded at 128), picks the master (the
- * focused window, or the MRU-first client if the focus is elsewhere)
- * and lays the rest in an even stack next to it. All frame geometry
- * changes funnel through frame_set_geometry(), which applies size
- * hints and clamps. Configurable outer gaps inset the work area, while
- * inner gaps separate the master and stack and each stack row.
+ * STABILITY: the work area is resolved through wm_output_box() — the
+ * output of the FOCUSED WINDOW, not of the pointer (Window/wm.c), so
+ * the layout cannot re-flow just because the mouse crossed monitors.
+ * The arrangement is also IDEMPOTENT: every client gets a fully
+ * derived target (master or stack slot, never both, never neither) and
+ * the master/stack split is computed once from the clamped ratio, so
+ * consecutive wm_arrange() calls with unchanged inputs produce
+ * byte-identical geometry — the guard against a churning, "jumping"
+ * tile.  All frame geometry changes funnel through frame_set_geometry(),
+ * which applies size hints and clamps.  Configurable outer gaps inset
+ * the work area, while inner gaps separate the master and stack and
+ * each stack row.
  */
 void wm_arrange(void)
 {
@@ -50,10 +56,11 @@ void wm_arrange(void)
     int inner_gap = cfg_int("tiling.inner_gap",
                             DEFAULT_CONFIG_TILING_INNER_GAP, 0, 40);
 
-    /* The usable work area: below the panel, clear of reserved dock and
-     * external strut bands (ewmh_workarea). */
+    /* The usable work area (per output — keyed on the focused window,
+     * see the stability note above), below the panel, clear of
+     * reserved dock and external strut bands (ewmh_workarea). */
     int wx, wy, ww, wh;
-    ewmh_workarea(&wx, &wy, &ww, &wh);
+    wm_workarea(&wx, &wy, &ww, &wh);
     const int ax = wx + outer_gap;
     const int ay = wy + outer_gap;
     const int aw = ww - 2 * outer_gap;

@@ -1,11 +1,14 @@
 /*
  * components.h — reusable Material controls for GalaxyShell windows.
  *
- * components draw into a caller-owned X window using the shared Gruvbox
- * semantic palette. Their geometry and
- * pointer coordinates are local to that window; option arrays and strings
- * are borrowed, and the caller owns widget state, event routing and redraw
- * scheduling. Draw popup widgets after content they should overlay.
+ * The widgets follow Material 3 (state layers, corner scale, leading
+ * checkmarks) rendered on the Gruvbox dark palette, with the shell's
+ * macOS/Hyprland aesthetic: square semi-rounded buttons (w = h) and
+ * frosted glass callers.  Components draw into a caller-owned X window
+ * using the shared semantic palette.  Their geometry and pointer
+ * coordinates are local to that window; option arrays and strings are
+ * borrowed, and the caller owns widget state, event routing and redraw
+ * scheduling.  Draw popup widgets after content they should overlay.
  */
 #ifndef GALAXY_COMPONENTS_H
 #define GALAXY_COMPONENTS_H
@@ -32,6 +35,19 @@ typedef struct {
 
 void galaxy_button_draw(Window window, const GalaxyButton *button);
 bool galaxy_button_hit(const GalaxyButton *button, int x, int y);
+/* Square semi-rounded button (width = height, corner = h/4 clamped to
+ * 4..10px — the macOS/Hyprland "squircle" control look): sizes the
+ * button for <label>, centered at (cx, cy).  Longer labels grow the
+ * square; re-label with galaxy_button_set_label() to keep a footprint
+ * laid out for the original text.  Meant for icon-style controls
+ * (steppers, small actions); text action buttons stay RECTANGULAR —
+ * fixed height, label-width, and get the same semi-rounded corner
+ * by default from galaxy_button_draw(). */
+bool galaxy_button_init_square(GalaxyButton *button, int cx, int cy,
+                               const char *label,
+                               GalaxyButtonVariant variant);
+/* Re-label a button without changing its geometry. */
+void galaxy_button_set_label(GalaxyButton *button, const char *label);
 
 typedef struct {
     int x, y, w, h;
@@ -112,6 +128,6 @@ bool galaxy_combobox_init(GalaxyComboBox *combo, int x, int y, int w, int h,
 void galaxy_combobox_set_text(GalaxyComboBox *combo, const char *text);
 void galaxy_combobox_draw(Window window, const GalaxyComboBox *combo);
 bool galaxy_combobox_pointer(GalaxyComboBox *combo, int x, int y);
-bool galaxy_combobox_key(GalaxyComboBox *combo, XKeyEvent *event);
+bool galaxy_combobox_key(GalaxyComboBox *combo, const GalaxyKeyEvent *event);
 
 #endif

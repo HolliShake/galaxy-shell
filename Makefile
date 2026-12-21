@@ -1,10 +1,9 @@
-# GalaxyShell — a galaxy-themed X11 desktop shell in C23
+# GalaxyShell — a galaxy-themed Wayland desktop shell in C23
 #
-# Plain Make; controls and internal icons use Cairo Xlib, while the
-# shell's other rendering, Shape clipping and RandR detection use X11,
-# Xrender, Xft, Xext and Xrandr.
-# Xcomposite / Xfixes / Xdamage are not needed at build time: the
-# compositor dlopens libXcomposite.so.1 and libXfixes.so.3 at runtime.
+# Plain Make.  The shell is a native wlroots compositor (wlroots 0.18)
+# with Cairo/Pango UI canvases; XWayland (libX11) is kept for legacy
+# apps and the XEmbed tray host, so the X modules stay linked for that
+# island alone.
 
 CC        ?= gcc                 # any C23-capable compiler works
 
@@ -17,10 +16,17 @@ DATADIR   ?= $(PREFIX)/share
 # used by the shell and its tools. check-deps validates both their headers
 # and linkable libraries before any object is compiled.
 PKG_CONFIG ?= pkg-config
-PKG_MODULES := x11 xrender xft xext xrandr gl dbus-1 cairo-xlib pangocairo fontconfig
+PKG_MODULES := wlroots-0.18 wayland-server xkbcommon dbus-1 cairo pangocairo fontconfig pixman-1 x11 xext xcb-icccm xcb-res
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
-CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
+# wlroots' headers include the generated Wayland protocol headers
+# (xdg-shell-protocol.h & friends); most distros ship them inside the
+# wlroots or wayland-protocols packages — where they don't, drop the
+# generated files into a directory of their own and point GALAXY_PROTO
+# at it.
+GALAXY_PROTO ?= /usr/include
+CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude -I$(GALAXY_PROTO) $(INCLUDES) \
+	     -DWLR_USE_UNSTABLE -D_GNU_SOURCE \
 	     -DGALAXY_DATA_DIR='"$(DATADIR)"'
 
 # One source file per shell module; Applets/ holds the individual panel
@@ -34,6 +40,7 @@ CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(INCLUDES) \
 # out the shell itself.
 GALAXY_SRC  := main.c \
 	     Common/state.c \
+	     Common/workspace_proto.c \
 	     Common/util.c \
 	     Common/config.c \
 	     Common/theme.c \
@@ -51,10 +58,14 @@ GALAXY_SRC  := main.c \
 	     Common/polkit.c \
 	     Common/dirty.c \
 	     Common/display.c \
-	     Backend/backend_x11.c \
+	     Backend/backend_wayland.c \
+	     Backend/wlr_clients.c \
+	     Backend/protocols/ext-workspace-v1-protocol.c \
+	     Backend/xwayland.c \
 	     Icons/internal/vector.icon.c \
 	     Icons/internal/grid.icon.c \
 	     Icons/internal/session.icon.c \
+	     Icons/internal/gear.icon.c \
 	     Icons/internal/speaker.icon.c \
 	     Icons/internal/battery.icon.c \
 	     Icons/internal/fallback.icon.c \
@@ -69,7 +80,6 @@ GALAXY_SRC  := main.c \
 	     Window/rules.c \
 	     Window/frames.c \
 	     Window/tiling.c \
-	     Window/ewmh.c \
 	     Panel/panel.c \
 	     Panel/popover.c \
 	     Panel/session_menu.c \
@@ -90,7 +100,12 @@ GALAXY_SRC  := main.c \
 	     Applets/fps.c \
 	     Applets/audio.c \
 	     Applets/battery.c \
+	     Applets/brightness.c \
+	     Applets/network.c \
+	     Applets/bluetooth.c \
+	     Applets/mpris.c \
 	     Applets/session.c \
+	     Applets/settings.c \
 	     Launcher/launcher.c \
 	     Settings/settings.c \
 	     Components/common.c \
@@ -105,23 +120,15 @@ GALAXY_SRC  := main.c \
 
 GALAXY_OBJ  := $(GALAXY_SRC:.c=.o)   # objects land next to their sources
 
-# Tools: xshot (screenshots), galaxy-test (remote control/test clients),
-# galaxy-settings (standalone opener for the Settings GUI),
-# galaxy-screenshot (PNG screen/window capture), sni-test (a
-# StatusNotifierItem client for the tray smoke test), sni-menu-test
-# (the same with a DBusMenu, as pasystray publishes one).
-TOOLS       := Tools/xshot Tools/galaxy-test Tools/galaxy-settings \
-	       Tools/galaxy-screenshot \
-	       Tools/sni-test Tools/sni-menu-test Tools/galaxyctl \
-	       Tools/mock-systembus Tools/mock-polkit \
-	       Tools/mock-networkmanager \
-	       Tools/selbox-test
-TOOLS_SRC   := Tools/xshot.c Tools/galaxy-settings.c \
+# Tools: galaxy-settings (standalone opener for the Settings GUI),
+# galaxy-screenshot (PNG screen capture through the shell's IPC),
+# galaxyctl (the scriptable remote control), sni-tray-demo (tray
+# stand-ins for the screenshot session).
+TOOLS       := Tools/galaxy-settings Tools/galaxy-screenshot \
+	       Tools/galaxyctl Tools/sni-tray-demo
+TOOLS_SRC   := Tools/galaxy-settings.c \
 	       Tools/galaxy-screenshot.c Tools/galaxyctl.c \
-	       Tests/galaxy-test.c Tests/sni-test.c \
-	       Tests/sni-menu-test.c Tests/mock-systembus.c \
-	       Tests/mock-networkmanager.c \
-	       Tests/mock-polkit.c Tests/selbox-test.c
+	       Tests/sni-tray-demo.c
 
 all: fetch-assets check-deps check-runtime galaxy tools
 
@@ -182,19 +189,21 @@ check-deps:
 	tmpdir=$$(mktemp -d "$${TMPDIR:-/tmp}/galaxyshell-deps.XXXXXX"); \
 	trap 'rm -rf "$$tmpdir"' EXIT HUP INT TERM; \
 	printf '%s\n' \
-		'#include <X11/Xlib.h>' \
-		'#include <X11/extensions/Xrandr.h>' \
-		'#include <X11/extensions/shape.h>' \
-		'#include <X11/extensions/Xrender.h>' \
-		'#include <X11/Xft/Xft.h>' \
-		'#include <GL/glx.h>' \
-		'#include <cairo/cairo-xlib.h>' \
+		'#include <wlr/backend.h>' \
+		'#include <wlr/util/log.h>' \
+		'#include <wlr/render/wlr_renderer.h>' \
+		'#include <wlr/types/wlr_scene.h>' \
+		'#include <wlr/types/wlr_xdg_shell.h>' \
+		'#include <wlr/xwayland/xwayland.h>' \
+		'#include <xkbcommon/xkbcommon.h>' \
+		'#include <cairo/cairo.h>' \
 		'#include <pango/pangocairo.h>' \
 		'#include <dbus/dbus.h>' \
 		'#include <fontconfig/fontconfig.h>' \
-		'int main(void) { int a = 0, b = 0; (void)XRRQueryVersion(0, &a, &b); (void)XShapeQueryExtension(0, &a, &b); (void)XRenderQueryExtension(0, &a, &b); (void)XftInit(0); (void)glXQueryVersion(0, &a, &b); (void)cairo_xlib_surface_create(0, 0, 0, 1, 1); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); return 0; }' \
+		'#include <X11/Xlib.h>' \
+		'int main(void) { wlr_log_init(0, 0); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); (void)XOpenDisplay(0); return 0; }' \
 		> "$$tmpdir/check.c"; \
-	if ! $(CC) $(CSTD) $(INCLUDES) "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
+	if ! $(CC) $(CSTD) $(INCLUDES) -I$(GALAXY_PROTO) -DWLR_USE_UNSTABLE "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
 		echo "check-deps: required development headers or linkable libraries are missing." >&2; \
 		echo "Install the development packages listed in README.md, then retry." >&2; \
 		exit 1; \
@@ -226,18 +235,12 @@ HAVE_GTK3 ?= $(shell $(PKG_CONFIG) --exists gtk+-3.0 2>/dev/null && echo 1)
 ifeq ($(HAVE_GTK3),1)
 GTK_TOOLS := Tools/galaxy-sni-menu
 GTK_FLAGS := $(shell $(PKG_CONFIG) --cflags --libs gtk+-3.0) \
-             $(shell $(PKG_CONFIG) --libs x11)
+	     $(shell $(PKG_CONFIG) --libs x11)
 else
 GTK_TOOLS :=
 endif
 
 tools: $(TOOLS) $(GTK_TOOLS)
-
-Tools/xshot: Tools/xshot.o
-	$(CC) $(CFLAGS) -o $@ Tools/xshot.o $(LIBS)
-
-Tools/galaxy-test: Tests/galaxy-test.o
-	$(CC) $(CFLAGS) -o $@ Tests/galaxy-test.o $(LIBS)
 
 Tools/galaxy-settings: Tools/galaxy-settings.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxy-settings.o $(LIBS)
@@ -250,6 +253,12 @@ Tools/sni-test: Tests/sni-test.o
 
 Tools/sni-menu-test: Tests/sni-menu-test.o
 	$(CC) $(CFLAGS) -o $@ Tests/sni-menu-test.o $(LIBS)
+
+# The screenshot-session tray stand-ins (Tests/sni-tray-demo.c):
+# three named StatusNotifierItems with rich DBusMenus, driven by
+# scripts/shot.sh.  Plain dbus/GLib like the other test clients.
+Tools/sni-tray-demo: Tests/sni-tray-demo.o
+	$(CC) $(CFLAGS) -o $@ Tests/sni-tray-demo.o $(LIBS)
 
 Tools/galaxyctl: Tools/galaxyctl.o
 	$(CC) $(CFLAGS) -o $@ Tools/galaxyctl.o $(LIBS)
@@ -280,11 +289,11 @@ Components/%.o: Components/%.c Components/components_internal.h \
 # the tree ready for a normal build again.  Use: make asan
 asan:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(INCLUDES)" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools Tests/xsettings-test
+	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude -I$(GALAXY_PROTO) $(INCLUDES) -DWLR_USE_UNSTABLE -D_GNU_SOURCE -DGALAXY_DATA_DIR='\"$(DATADIR)\"'" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0 \
 	LSAN_OPTIONS=suppressions=$(CURDIR)/Tests/asan-suppressions.txt \
 	UBSAN_OPTIONS=print_stacktrace=1 \
-	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
+	./Tests/smoke.sh
 	@echo "asan: clean (no leaks, no UB, all assertions passed)"
 	$(MAKE) clean
 
@@ -298,14 +307,11 @@ stabilize: galaxy tools
 	bash ./Tests/stabilize.sh
 
 # --- End-to-end test ---------------------------------------------------
-# Builds everything, then drives the shell in Xvfb.
-test: galaxy tools Tests/xsettings-test
-	bash ./Tests/session-environment.sh
-	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/smoke.sh
-	bash ./Tests/session-test.sh
-	bash ./Tests/polkit-test.sh
-	bash ./Tests/fdconf-test.sh
-	bash ./Tests/dri3-test.sh
+# Builds everything, then runs the headless smoke harness: the shell on
+# the wlroots headless backend (pixman renderer) inside a private
+# dbus-run-session, driven through the org.galaxyshell.Control IPC.
+test: galaxy tools
+	bash ./Tests/smoke.sh
 
 # --- freedesktop.org conformance suite ---------------------------------
 # EWMH/ICCCM assertions against a live shell in Xvfb: root hints a pager
@@ -328,7 +334,7 @@ check-dri3: galaxy tools
 # Lock retry storms, SNI registration floods, config reload bursts
 # and notification storms against a live shell in Xvfb.
 # Use: make stress
-stress: galaxy tools Tests/xsettings-test
+stress: galaxy tools
 	GALAXY_ALLOW_SOFTWARE_GL=1 dbus-run-session -- ./Tests/stress.sh
 
 Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value.h
@@ -336,7 +342,7 @@ Tests/xsettings-test: Tests/xsettings-test.c Include/galaxy/default_config_value
 
 # --- Install (freedesktop.org layout) -----------------------------------
 # DESTDIR is honored for packaging.
-# Installs the shell binary, tools, X session entry, bundled themes and
+# Installs the shell binary, tools, Wayland session entry, bundled themes and
 # the annotated example config into the XDG locations.
 DESTDIR ?=
 CONFDIR ?= /etc/xdg
@@ -344,8 +350,6 @@ CONFDIR ?= /etc/xdg
 install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 galaxy $(DESTDIR)$(PREFIX)/bin/galaxy
-	install -m 755 Tools/xshot $(DESTDIR)$(PREFIX)/bin/xshot
-	install -m 755 Tools/galaxy-test $(DESTDIR)$(PREFIX)/bin/galaxy-test
 	install -m 755 Tools/galaxy-settings $(DESTDIR)$(PREFIX)/bin/galaxy-settings
 	install -m 755 Tools/galaxy-screenshot $(DESTDIR)$(PREFIX)/bin/galaxy-screenshot
 	install -m 755 Tools/galaxyctl $(DESTDIR)$(PREFIX)/bin/galaxyctl
@@ -358,8 +362,8 @@ install: all
 	install -d $(DESTDIR)$(DATADIR)/galaxyshell
 	install -m 644 Include/galaxy/default_config_value.h \
 		$(DESTDIR)$(DATADIR)/galaxyshell/default_config_value.h
-	install -d $(DESTDIR)$(DATADIR)/xsessions
-	install -m 644 Data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/xsessions/
+	install -d $(DESTDIR)$(DATADIR)/wayland-sessions
+	install -m 644 Data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/wayland-sessions/
 	install -d $(DESTDIR)$(DATADIR)/applications
 	install -m 644 Data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
 	install -m 644 Data/galaxyshell-screenshot.desktop $(DESTDIR)$(DATADIR)/applications/
@@ -398,7 +402,7 @@ install: all
 # Remove build outputs and test artifacts.
 clean:
 	rm -f $(GALAXY_OBJ) Tools/*.o Tests/*.o galaxy $(TOOLS) \
-	    Tools/galaxy-sni-menu Tests/xsettings-test
+	    Tools/galaxy-sni-menu
 	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------
@@ -410,6 +414,18 @@ check-anim: Tests/anim-test.c Common/anim.c Include/galaxy/galaxy.h | check-deps
 	    Tests/anim-test.c Common/anim.c $(LIBS)
 	Tests/anim-test
 	rm -f Tests/anim-test
+
+# --- Component library check -------------------------------------------
+# Numerical checks of Components/ (the Material 3 widgets): square
+# button geometry, stepper hit zones, chip measurement, select and
+# combobox open/pick/filter flows.  Needs no display.  Use:
+# make check-comp
+check-comp: Tests/components-test.c Tests/components-stub.c Components/*.c \
+            Include/galaxy/components.h Include/galaxy/galaxy.h | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/components-test \
+	    Tests/components-test.c Tests/components-stub.c Components/*.c $(LIBS)
+	Tests/components-test
+	rm -f Tests/components-test
 
 # --- Dirty-rectangle set check -----------------------------------------
 # Numerical checks of Common/dirty.c — the merging, capacity and full-
@@ -456,8 +472,21 @@ check-launcher: Tests/launcher-test.c Include/galaxy/launcher_match.h
 	Tests/launcher-test
 	rm -f Tests/launcher-test
 
+
+# --- Fuzz harness (TODO section 11) ------------------------------------
+# Deterministic mutation passes over the XPM icon decoder, the gtk
+# @define-color scanner and the DBusMenu iterator walk.  Use:
+# make check-fuzz
+check-fuzz: Tests/fuzz-test.c Common/icontheme.c Common/gtktheme.c \
+            Applets/sni_menu.c | check-deps
+	$(CC) $(CSTD) $(WARN) -IInclude $(INCLUDES) -o Tests/fuzz-test \
+	    Tests/fuzz-test.c Common/icontheme.c Common/gtktheme.c \
+	    Common/util.c Common/config.c Common/state.c $(LIBS)
+	Tests/fuzz-test
+	rm -f Tests/fuzz-test
+
 Tools/mock-networkmanager: Tests/mock-networkmanager.c \
-                    Include/galaxy/galaxy.h | check-deps
+		    Include/galaxy/galaxy.h | check-deps
 	$(CC) $(CFLAGS) -o $@ Tests/mock-networkmanager.c $(LIBS)
 
 Tools/mock-systembus: Tests/mock-systembus.c Include/galaxy/galaxy.h | check-deps
@@ -503,43 +532,52 @@ check-cairo:
 # checker refuses to lock rather than locking the user out, and polkit
 # goes dormant gracefully — while a missing library FAILS the build,
 # because the binary would not run).
-RUNTIME_LINK_LIBS := libX11.so.6 libXrender.so.1 libXft.so.2 \
-		     libXext.so.6 libXrandr.so.2 libGL.so.1 \
+RUNTIME_LINK_LIBS := libwlroots-0.18.so libwayland-server.so.0 \
+		     libxkbcommon.so.0 libX11.so.6 libXext.so.6 \
 		     libdbus-1.so.3 libcairo.so.2 libpangocairo-1.0.so.0 \
 		     libpango-1.0.so.0 libgobject-2.0.so.0 libglib-2.0.so.0 \
 		     libfontconfig.so.1 libfreetype.so.6 libharfbuzz.so.0
-RUNTIME_DLOPEN_LIBS := libXcomposite.so.1 libXdamage.so.1 \
-		       libXfixes.so.3 libXss.so.1 libXcursor.so.1 \
+RUNTIME_DLOPEN_LIBS := libXss.so.1 libXcursor.so.1 \
 		       libz.so.1 libgdk_pixbuf-2.0.so.0
 RUNTIME_HELPER_BINS := /usr/sbin/unix_chkpwd \
 		       /usr/lib/polkit-1/polkit-agent-helper-1
 
 # The apt packages behind the lists above (Debian/Ubuntu 24.04+ names;
 # the t64 suffix on some arm builds aside, these are stable):
-#   build+linked:  libx11-dev libxrender-dev libxft-dev libxext-dev
-#                  libxrandr-dev libgl-dev libdbus-1-dev
+#   build+linked:  libwlroots-0.18-dev libwayland-dev wayland-protocols
+#                  libxkbcommon-dev libx11-dev libxext-dev
+#                  libxcb-icccm4-dev libxcb-res0-dev libdbus-1-dev
 #                  libcairo2-dev libpango1.0-dev libfontconfig-dev
 #                  libfreetype-dev libharfbuzz-dev
-#   dlopen'd:      libxcomposite1 libxdamage1 libxfixes3 libxss1
-#                  libxcursor1 zlib1g libgdk-pixbuf-2.0-0
+#   dlopen'd:      libxss1 libxcursor1 zlib1g libgdk-pixbuf-2.0-0
 #   helper bins:   libpam-modules-bin polkitd
 #   optional:      libgtk-3-dev (native-GTK tray menus: Tools/galaxy-sni-menu)
 #                  network-manager-gnome (nm-applet) pasystray
 # One-shot install line:
 #   sudo apt install build-essential pkg-config git \
-#     libx11-dev libxrender-dev libxft-dev libxext-dev libxrandr-dev \
-#     libgl-dev libdbus-1-dev libcairo2-dev libpango1.0-dev \
+#     libwlroots-0.18-dev libwayland-dev wayland-protocols \
+#     libxkbcommon-dev libx11-dev libxext-dev libxcb-icccm4-dev \
+#     libxcb-res0-dev libdbus-1-dev libcairo2-dev libpango1.0-dev \
 #     libfontconfig-dev libfreetype-dev libharfbuzz-dev \
-#     libxcomposite1 libxdamage1 libxfixes3 libxss1 libxcursor1 \
-#     zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd \
+#     libxss1 libxcursor1 zlib1g libgdk-pixbuf-2.0-0 \
+#     libpam-modules-bin polkitd \
 #     libgtk-3-dev network-manager-gnome pasystray
-RUNTIME_PKGBRIEF := "libx11-dev libxrender-dev libxft-dev libxext-dev libxrandr-dev libgl-dev libdbus-1-dev libcairo2-dev libpango1.0-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libxcomposite1 libxdamage1 libxfixes3 libxss1 libxcursor1 zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd libgtk-3-dev"
+RUNTIME_PKGBRIEF := "libwlroots-0.18-dev libwayland-dev wayland-protocols libxkbcommon-dev libx11-dev libxext-dev libxcb-icccm4-dev libxcb-res0-dev libdbus-1-dev libcairo2-dev libpango1.0-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libxss1 libxcursor1 zlib1g libgdk-pixbuf-2.0-0 libpam-modules-bin polkitd libgtk-3-dev"
 
 check-runtime:
 	@set -eu; \
 	missing=0; \
 	for lib in $(RUNTIME_LINK_LIBS) $(RUNTIME_DLOPEN_LIBS); do \
-		if ! ldconfig -p 2>/dev/null | grep -q "$$lib"; then \
+		found=0; \
+		if ldconfig -p 2>/dev/null | grep -q "$$lib"; then \
+			found=1; \
+		fi; \
+		if [ "$$found" -eq 0 ] && [ -n "$${LD_LIBRARY_PATH:-}" ]; then \
+			for dir in $$(echo "$$LD_LIBRARY_PATH" | tr ':' ' '); do \
+				if [ -e "$$dir/$$lib" ]; then found=1; break; fi; \
+			done; \
+		fi; \
+		if [ "$$found" -eq 0 ]; then \
 			echo "check-runtime: MISSING runtime library: $$lib" >&2; \
 			missing=1; \
 		fi; \
@@ -561,5 +599,5 @@ check-runtime:
 	done
 	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
 
-.PHONY: all clean tools test stress stabilize asan install check-cairo check-anim check-config check-launcher \
+.PHONY: all clean tools test stress stabilize asan install check-cairo check-anim check-comp check-config check-launcher check-fuzz \
 	check-deps check-gtktheme check-runtime check-fdconf check-dri3 fetch-assets

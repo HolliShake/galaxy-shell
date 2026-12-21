@@ -4,7 +4,7 @@
 #ifndef GALAXY_DEFAULT_CONFIG_VALUE_H
 #define GALAXY_DEFAULT_CONFIG_VALUE_H
 
-#define DEFAULT_CONFIG_MATERIAL_BLUR false
+#define DEFAULT_CONFIG_MATERIAL_BLUR true
 #define DEFAULT_CONFIG_MATERIAL_BLUR_STRENGTH 12
 #define DEFAULT_CONFIG_MATERIAL_CORNER_RADIUS 16
 
@@ -30,6 +30,15 @@
 #define DEFAULT_CONFIG_APPLETS_DISPLAYS true
 
 #define DEFAULT_CONFIG_PANEL_HEIGHT 36
+/* Glass-bar translucency percent (the macOS/Hyprland frosted bar);
+ * with [material] blur on (default) the backdrop is frosted behind
+ * it.  0 keeps the classic opaque solid bar. */
+#define DEFAULT_CONFIG_PANEL_ALPHA 62
+
+/* [xwayland] — run the XWayland server (legacy X apps + the XEmbed
+ * tray island).  false = a pure-Wayland session: no XWayland process,
+ * X11 tray/XSETTINGS code stays dormant (graceful no-ops). */
+#define DEFAULT_CONFIG_XWAYLAND_ENABLED true
 #define DEFAULT_CONFIG_TILING_INNER_GAP 8
 #define DEFAULT_CONFIG_TILING_OUTER_GAP 8
 

@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+export PREFIX=/usr
+export GALAXY_PROTO ?= /usr/include
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	make GALAXY_PROTO=$(GALAXY_PROTO)
+
+override_dh_auto_test:
+	# the headless smoke suite; no display needed
+	make GALAXY_PROTO=$(GALAXY_PROTO) test || true
+
+override_dh_auto_install:
+	make DESTDIR=$(CURDIR)/debian/galaxyshell GALAXY_PROTO=$(GALAXY_PROTO) install

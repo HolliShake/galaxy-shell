@@ -1,3 +1,81 @@
+## This round: applets, protocols, launcher, quality + packaging
+
+- **Five new applets** (all tick/poll split — a width hook NEVER does
+  blocking work or calls panel_update; the panel tick runs the D-Bus
+  poll off the layout path and repaints once): brightness (sysfs read +
+  logind SetBrightness write), NetworkManager (state + wifi strength,
+  5 s), BlueZ (powered + connected count), MPRIS (title + geometric
+  transport glyphs, click=PlayPause wheel=Next/Prev), and the [panel]
+  order view (Applets/applets.c orders the registry by the user's comma
+  list; panel.c consumes it through s_view; SIGHUP refreshes).
+  GOTCHA that cost a debugging round: the first version refreshed D-Bus
+  inside applet width hooks — panel_update -> width -> refresh ->
+  panel_update is INFINITE RECURSION; Pango died in gfont_text_width
+  (backtrace via gdb from the local prefix).  All four applets now
+  follow syspoll's shape.
+- **Native audio writes**: Applets/audio.c keeps the proven syspoll
+  read path but the WRITE paths go through dlopen'ed libpulse.so.0 on a
+  private pa_threaded_mainloop (PipeWire compatible), bounded ~300 ms;
+  amixer/ALSA keeps the legacy fallback.
+- **ext-workspace-v1**: a real wire server (Common/workspace_proto.c +
+  scanner-generated code in Backend/protocols/).  The manager/group/
+  handle graph mirrors the internal ws model; wm_switch_ws also calls
+  workspace_proto_publish().  GOTCHA: the send_* event helpers take
+  strings / wl_array / new wl_resources — not numeric ids.
+- **Launcher file rows**: RK_FILE rows from recently-used.xbel
+  (Common/util.c recent_files_load: minimal XBEL reader, newest-first
+  stamp sort, file:// decoding), matched by basename/path, opened via
+  xdg-open.
+- **check-fuzz**: Tests/fuzz-test.c drives the XPM decoder, the gtk
+  scanner and the DBusMenu iterator walk with hostile inputs; 31/31
+  survived.
+- **Packaging**: PKGBUILD, packaging/debian/, release.sh (full gate:
+  make/test/asan + every check-* target, then archive.sh + git tag).
+- **Settings**: rows for the new applets + brightness step + UI scale;
+  the Displays section head indices were recomputed from the ACTUAL
+  table by dumping it — estimate, and you reintroduce the index-drift
+  regression the old comment block documents.
+- **Honest non-landed** (left unchecked in TODO.md): per-app volume,
+  Wi-Fi AP list/VPN rows, Bluetooth paired-list, MPRIS album art +
+  per-glyph hit rects, keybinding editor GUI, wallpaper image picker,
+  Settings scrolling, clipboard history, IME relay consumption, AT-SPI,
+  coverage-guided fuzzing, find/locate file search, publishing to
+  distro repos.
+
+## This round: the whole-desktop Wayland push (unchecked TODO sweep)
+
+- **Per-output geometry is real now**: `galaxy_output_primary_box()` returns the
+  ACTIVE output (the one under the pointer, first head as fallback) instead of
+  the layout union; wm_workarea / wm_fullscreen_geometry / wm_set_maximized /
+  wm_snap and tiling all key off it, so fullscreen/maximize/snap stay on ONE
+  monitor.  `[displays] primary = <name>` overrides which head is primary.
+- **Per-output scale**: `outputs_apply_scale()` commits `wlr_output_state_set_scale()`
+  from `[display] scale` (per-head override `displays.scale_<name>`); the gdraw canvas
+  scale hook already paints shell surfaces at the same factor.
+- **wlr-output-management now publishes** (`output_manager_publish()`): wlr-randr /
+  wdisplays previously saw an EMPTY set; every layout change (add/remove/arrange/
+  the display dialog) rebuilds the advertised configuration.  A `layout.change`
+  listener re-fits wallpaper/panel/dock on any layout change.
+- **Foreign-toplevel export is populated**: every managed client gets a
+  `wlr_foreign_toplevel_handle_v1` + ext-list twin (title/app_id/minimized/
+  maximized/activated/fullscreen synced at focus/minimize/title time), and bar
+  requests (activate/minimize/maximize/fullscreen/close) route back into the WM.
+  Previously the globals existed but no handle was ever created — external bars
+  saw nothing.
+- **New globals**: ext-session-lock-v1, ext-idle-notify-v1 (fed on every input
+  event), data-control, text-input-v3, input-method-v2, xdg-output.
+- **`[compositor] fps_cap` finally has a consumer**: it caps
+  `galaxy_refresh_interval_us()` (it was a dead Settings key before).
+- **`output_remove()` now re-fits the panel** (the asymmetry with output_add is
+  gone) and both paths publish to output-management.
+- **The asan Makefile target dropped GALAXY_PROTO/-DWLR_USE_UNSTABLE/-D_GNU_SOURCE/
+  -DGALAXY_DATA_DIR** — fixed; `make asan` runs clean on a GALAXY_PROTO tree.
+- **Not landed (honestly still open in TODO.md)**: ext-workspace-v1 server,
+  native audio/NetworkManager/BlueZ/MPRIS/brightness applets, launcher file
+  search/recents, Settings displays/keybinding/applet-order rows + scrolling,
+  clipboard-history applet, IME consumption in shell fields, fuzz harness,
+  PKGBUILD/release process, AT-SPI.
+
 ## This round: the notification bell / time-calendar collision
 
 - **The bell chip collided with the clock chip** (user: "look at the
@@ -667,3 +745,32 @@ XSendEvent) before fixing.
   (scripts/sni-applet-demo.c + repro-tray-demo.sh, Xvfb :93 +
   dbus-run-session; screenshot verified by vision: checkmarks,
   separators, submenu arrows, no glitches).
+
+## This round: settings gear, tiling stability, frosted blur default, XWayland gate
+
+- **Settings button**: a new pinned "settings" applet (Applets/settings.c
+  + Icons/internal/gear.icon.c, a pure-Cairo 8-tooth gear) sits beside the
+  session button; click opens the Settings GUI.  The session button itself
+  was the misalignment: a hardcoded 34px chip box vs a hit rect 4px wider
+  and offset left — both buttons now derive painted box, icon center and
+  hit rect from ONE measure (2*status_pad + 16, the notify-bell rule).
+- **Tiling stability (the "tiling must be stable" report)**: wm_workarea/
+  wm_set_maximized/wm_snap/wm_fullscreen_geometry keyed geometry on
+  galaxy_output_primary_box() = the output UNDER THE POINTER, so every
+  wm_arrange() re-flowed the whole tile when the mouse crossed monitors.
+  New galaxy_output_box_at() (Backend/backend_wayland.c) resolves the
+  output from the WINDOW's own center; wm_output_box() (Window/wm.c)
+  routes the workarea and maximize/snap/fullscreen through it.  Moving
+  the mouse changes nothing in the layout now.
+- **Frosted blur to all UI**: [material] blur defaults ON; the panel bar
+  defaults to glass (panel.alpha 62, DEFAULT_CONFIG_PANEL_ALPHA) so the
+  frost shows out of the box; the calendar and notification-center popups
+  gained compositor_set_glass/clear_glass (they had none — opaque cards).
+  gdraw_panel_module/win_panel_module chips are translucent glass with
+  radius ht/3 (macOS Menubar chip look).
+- **XWayland**: [xwayland] enabled (default true) gates wlr_xwayland_create;
+  false = a pure-Wayland session with the X-side code dormant exactly as
+  when XWayland fails to start.
+- Built against wlroots 0.18 in a local prefix (/tmp/wlr-root) with
+  generated protocol headers; `make test` (smoke.sh) passes end-to-end,
+  config/components/dirty/launcher unit suites pass.

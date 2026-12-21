@@ -1,7 +1,7 @@
 /*
  * icontheme.c — freedesktop.org Icon Theme Specification support
  * (Common/): looks up application icons by name through the user's
- * icon theme and renders them as XRender pictures for the launcher.
+ * icon theme and returns them as Cairo image surfaces.
  *
  * The lookup implements the spec's algorithm: search paths, per-theme
  * index.theme parsing (Directories, Inherits, per-directory Size /
@@ -10,9 +10,6 @@
  * decoded in-process: PNG through runtime-loaded zlib, XPM natively,
  * and other formats (including SVG) through optional runtime-loaded
  * GdkPixbuf. None adds a build dependency.
- *
- * Every decoded icon is cached as an XRender picture keyed by
- * "name:size", so the launcher's repaints cost nothing extra.
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
@@ -90,22 +87,12 @@ static bool zlib_load(void)
 /* The picture cache                                                    */
 /* ------------------------------------------------------------------ */
 
-/* How many decoded icons to keep.  Beyond this the oldest entry
- * (lowest index) is evicted — enough for a launcher's worth of apps. */
-#define ICON_CACHE 128
-
-typedef struct {
-    char    name[128];        /* icon name (or absolute path) key    */
-    int     size;             /* requested pixel size, part of key   */
-    Picture pic;              /* decoded, ready to composite         */
-    int     wd, ht;           /* native icon dimensions              */
-} IconEntry;
-
-static IconEntry icons[ICON_CACHE];
-static int n_icons = 0;                    /* entries in use          */
+/* The XRender picture cache left with the X11 backend: every icon
+ * consumer now resolves through icon_surface() (a Cairo image), so
+ * the cache is gone and the theme bookkeeping below is all that
+ * remains of it. */
 static char icon_theme[64] = "hicolor";    /* configured theme name   */
 static int  icon_cfg_size = 24;            /* configured icon size px  */
-static unsigned icon_gen;                  /* bumps on a theme flip    */
 
 /* The spec's icon search paths, assembled by icons_init(). */
 static char search_paths[8][1024];
@@ -841,48 +828,6 @@ void icons_init(void)
 }
 
 /*
- * icon_forget() — evict cache entry <i> (free its picture).
- */
-static void icon_forget(int i)
-{
-    if (icons[i].pic)
-        XRenderFreePicture(dpy, icons[i].pic);
-    memmove(&icons[i], &icons[i + 1],
-            (n_icons - i - 1) * sizeof icons[0]);
-    n_icons--;
-}
-
-/*
- * icon_upload_argb() — wrap a decoded BGRA buffer in an XRender
- * picture (32-bit ARGB so translucency works wherever pictures
- * composite).  Takes ownership of <bgra> and frees it.  Shared with
- * the taskbar, which uploads _NET_WM_ICON pixels the same way.
- */
-Picture icon_upload_argb(uint8_t *bgra, int w, int h)
-{
-    Visual *v = g_argb_visual ? g_argb_visual : DefaultVisual(dpy, nscreen);
-    XImage *img = XCreateImage(dpy, v, 32, ZPixmap, 0, (char *)bgra,
-                               (unsigned)w, (unsigned)h, 32, (unsigned)w * 4);
-    if (!img) {
-        free(bgra);
-        return None;
-    }
-    img->byte_order = LSBFirst;             /* we built BGRA little-endian */
-    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)w, (unsigned)h, 32);
-    GC gc = XCreateGC(dpy, pm, 0, nullptr);
-    XPutImage(dpy, pm, gc, img, 0, 0, 0, 0, (unsigned)w, (unsigned)h);
-    XFreeGC(dpy, gc);
-    XDestroyImage(img);                     /* frees bgra */
-    XRenderPictFormat *fmt =
-        XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    Picture pic = None;
-    if (fmt)
-        pic = XRenderCreatePicture(dpy, pm, fmt, 0, nullptr);
-    XFreePixmap(dpy, pm);
-    return pic;
-}
-
-/*
  * pixbuf_load() — rasterize an icon with GdkPixbuf's installed image
  * loaders, including SVG, into the decoder's BGRA buffer format.
  */
@@ -969,149 +914,16 @@ static bool pixbuf_load(const char *path, int size, uint8_t **bgra,
 }
 
 /*
- * icon_fit_picture() — normalize any decoded icon to a centered,
- * aspect-preserving <size> square so callers can composite it directly.
- */
-static Picture icon_fit_picture(Picture source, int w, int h, int size)
-{
-    if (w == size && h == size)
-        return source;
-
-    double scale = fmin((double)size / w, (double)size / h);
-    int fit_w = (int)(w * scale + 0.5);
-    int fit_h = (int)(h * scale + 0.5);
-    if (fit_w < 1) fit_w = 1;
-    if (fit_h < 1) fit_h = 1;
-
-    Pixmap pm = XCreatePixmap(dpy, root, (unsigned)size, (unsigned)size, 32);
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
-    Picture fitted = pm && fmt
-        ? XRenderCreatePicture(dpy, pm, fmt, 0, nullptr) : None;
-    if (!fitted) {
-        if (pm)
-            XFreePixmap(dpy, pm);
-        XRenderFreePicture(dpy, source);
-        return None;
-    }
-
-    XRenderColor clear = { 0, 0, 0, 0 };
-    XRenderFillRectangle(dpy, PictOpSrc, fitted, &clear, 0, 0,
-                         (unsigned)size, (unsigned)size);
-    XTransform transform = {{
-        { XDoubleToFixed((double)w / fit_w), 0, 0 },
-        { 0, XDoubleToFixed((double)h / fit_h), 0 },
-        { 0, 0, XDoubleToFixed(1) },
-    }};
-    XRenderSetPictureFilter(dpy, source, FilterBest, nullptr, 0);
-    XRenderSetPictureTransform(dpy, source, &transform);
-    XRenderComposite(dpy, PictOpSrc, source, None, fitted,
-                     0, 0, 0, 0, (size - fit_w) / 2, (size - fit_h) / 2,
-                     (unsigned)fit_w, (unsigned)fit_h);
-    XTransform identity = {{
-        { XDoubleToFixed(1), 0, 0 },
-        { 0, XDoubleToFixed(1), 0 },
-        { 0, 0, XDoubleToFixed(1) },
-    }};
-    XRenderSetPictureTransform(dpy, source, &identity);
-    XRenderFreePicture(dpy, source);
-    XFreePixmap(dpy, pm);
-    return fitted;
-}
-
-/*
- * icon_theme_generation() — the picture cache's generation.  It moves
- * exactly when the configured theme moved and the cache was dropped
- * with it, so a caller can tell "same theme, cached pictures are
- * valid" from "the theme flipped, re-resolve" — which is what the
- * icon tests assert.  The prototype lives here rather than in
- * galaxy.h because only test and tooling consumers need it.
- */
-unsigned icon_theme_generation(void)
-{
-    return icon_gen;
-}
-
-/*
- * icon_get() — fetch an icon by name at <size> as a composite-ready
- * square picture. Returns None when no file
- * exists, nothing decodes, or the name is empty.  Results are cached
- * by "name:size"; the caller must not free the picture.
- */
-Picture icon_get(const char *name, int size)
-{
-    if (!name || !*name)
-        return None;
-
-    /* The theme can be reconfigured under a live shell (a rewritten
-     * galaxy.conf or the Settings GUI): compare what the config says
-     * now against what the cache was built with and, when it moved,
-     * re-read it and drop the whole cache — every cached picture is a
-     * decode of the old theme's file and would otherwise stay on the
-     * screen until evicted by traffic.  This is the same
-     * cached-readers-honor-config_generation() pattern the rest of
-     * the shell uses for live config. */
-    const char *session = getenv("GALAXY_SESSION");
-    const char *t = session && strcmp(session, "1") == 0
-                    ? DEFAULT_CONFIG_ICONS_THEME
-                    : cfg_str("icons.theme", DEFAULT_CONFIG_ICONS_THEME);
-    if (strcmp(t, icon_theme) != 0) {
-        snprintf(icon_theme, sizeof icon_theme, "%s", t);
-        while (n_icons > 0)
-            icon_forget(n_icons - 1);
-        icon_gen++;
-    }
-
-    /* cache hit? */
-    for (int i = 0; i < n_icons; i++)
-        if (icons[i].size == size && strcmp(icons[i].name, name) == 0)
-            return icons[i].pic;
-
-    /* resolve + decode */
-    const char *path = icon_find(name, size);
-    if (!path)
-        return None;
-    uint8_t *bgra = nullptr;
-    int w = 0, h = 0;
-    bool ok = png_load(path, &bgra, &w, &h);
-    if (!ok)
-        ok = xpm_load(path, &bgra, &w, &h);
-    if (!ok)
-        ok = pixbuf_load(path, size, &bgra, &w, &h);
-    if (!ok)
-        return None;
-    Picture pic = icon_upload_argb(bgra, w, h);
-    if (!pic)
-        return None;
-    pic = icon_fit_picture(pic, w, h, size);
-    if (!pic)
-        return None;
-
-    /* remember it, evicting the oldest when full */
-    if (n_icons == ICON_CACHE)
-        icon_forget(0);
-    snprintf(icons[n_icons].name, sizeof icons[n_icons].name, "%s", name);
-    icons[n_icons].size = size;
-    icons[n_icons].pic = pic;
-    icons[n_icons].wd = w;
-    icons[n_icons].ht = h;
-    n_icons++;
-
-    /* smooth scaling when the launcher stretches it to tile size */
-    XRenderSetPictureFilter(dpy, pic, FilterBest, nullptr, 0);
-    return pic;
-}
-
-/*
- * icon_surface() — the Cairo counterpart of icon_get(): resolve an
- * icon by name (or load an absolute file path) and return it as a
- * PREMULTIPLIED ARGB32 Cairo image surface the caller owns.  Used by
- * the notification service for app_icon / image-path hints; gdraw_
- * blit_surface scales it at paint time, so no pre-scaling here.
- * Returns null when the icon cannot be found or decoded.
+ * icon_surface() — resolve an icon by name (or load an absolute file
+ * path) and return it as a PREMULTIPLIED ARGB32 Cairo image surface
+ * the caller owns.  Used by the notification service for app_icon /
+ * image-path hints, the launcher's tiles and the dock's pins;
+ * gdraw_blit_surface scales it at paint time, so no pre-scaling
+ * here.  Returns null when the icon cannot be found or decoded.
  */
 cairo_surface_t *icon_surface(const char *name, int size)
 {
-    if (!name || !*name || !dpy)
+    if (!name || !*name)
         return nullptr;
     const char *path = name[0] == '/' ? name : icon_find(name, size);
     if (!path)
@@ -1175,6 +987,7 @@ cairo_surface_t *icon_surface_in_dir(const char *dir, const char *name,
  */
 void icons_shutdown(void)
 {
-    while (n_icons > 0)
-        icon_forget(n_icons - 1);
+    /* the picture cache is gone with the X11 backend; the decoder's
+     * dlopened libraries stay loaded by design (the next shell in
+     * the session reuses them instantly) */
 }

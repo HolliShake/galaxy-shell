@@ -18,16 +18,22 @@ mono_family = DejaVu Sans Mono
 size = 10
 
 [material]
-# Frosted-glass backdrop blur behind translucent surfaces. Disabled by
-# default because it is expensive on some X11 drivers; enable if smooth.
-blur = false
+# Frosted-glass backdrop blur behind translucent surfaces (the panel
+# bar, the launcher, Settings, the session menu, the notification
+# center, the calendar, OSD bubbles).  On by default — the CPU blur is
+# a scene readback + box blur, bounded and small; set false if a
+# low-power machine stutters.
+blur = true
 # Blur strength in pixels, 0..16.
 blur_strength = 12
 # Window border (corner) radius in pixels, 0..24.  Rounded corners
-# need the composited mode; the fallback renders square windows.
+# are always composited (the scene graph blends real alpha).
 corner_radius = 16
 
 [panel]
+# order = logo,pills,sysmon,audio,battery,brightness,network,bluetooth,mpris,clock,settings,session
+#                       # comma list of applet names; unknown names drop;
+#                       # unmentioned applets keep registry order
 # Top panel height in pixels, 28..56.
 height = 36
 # Keep the top panel (clock, CPU/RAM status, tray) visible above a
@@ -48,11 +54,20 @@ fullscreen_show = true
 #             keep their module look in both styles.
 status_style = module
 # Glass bar: translucency of the panel background, 0..100 percent.
-# 0 (the default) keeps the opaque solid bar; above 0 the bar paints a
+# 62 (the default) is the macOS/Hyprland frosted bar when [material]
+# blur is on; 0 keeps the opaque solid bar. Above 0 the bar paints a
 # vertical Cairo gradient with that alpha, and with [material] blur
 # enabled the compositor frosts the backdrop behind it. Without the
 # compositor the bar falls back to opaque automatically.
-#alpha = 0
+#alpha = 62
+
+[xwayland]
+# Run the XWayland server for legacy X11 applications and the XEmbed
+# system-tray island (nm-applet, pasystray, ...).  true (the default)
+# is the full experience; false starts a pure-Wayland session — no
+# XWayland process, X11 tray/XSETTINGS code dormant — for compositors
+# that must not spawn X at all.
+enabled = true
 
 [icons]
 # Icon theme name per the Icon Theme Specification. The bundled
@@ -140,6 +155,10 @@ time_format = %H:%M
 calendar = true
 
 [applets]
+# network = true        # NetworkManager state + Wi-Fi strength
+# bluetooth = true      # BlueZ powered + connected count
+# mpris = true          # media transport (title + glyphs)
+# brightness = true     # backlight percent (hides on desktops)
 # Panel applet visibility toggles.
 sysmon = true        # CPU / RAM readout
 audio = true         # volume applet
@@ -174,9 +193,12 @@ show_applet = true
 #galaxy-test = size 800x600, floating
 
 [displays]
-# Multiple display support (RandR). When a NEW output appears the
-# shell asks what to do with it — Mirror, Extend or Primary only —
-# and applies the choice through xrandr. Set ask_on_connect = false
+# primary = DP-1        # which output is the primary head (by name)
+# scale_DP-1 = 200      # per-head HiDPI override (percent); see [display] scale
+# Multiple display support (wlroots output management). When a NEW
+# output appears the shell asks what to do with it — Mirror, Extend or
+# Primary only — and applies the choice through the output layout.
+# Set ask_on_connect = false
 # to stay quiet, or default_action = extend / mirror / primary to
 # apply one arrangement without asking (kiosk setups).
 ask_on_connect = true
@@ -271,3 +293,6 @@ ms = 2000
 #[session]
 #lock_minutes = 10
 #blank_minutes = 15
+
+[brightness]
+# step = 5              # wheel step, percent (1..20)

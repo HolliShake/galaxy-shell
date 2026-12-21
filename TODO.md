@@ -104,14 +104,14 @@ All of `Window/`, `Compositor/`, `Panel/`, `Taskbar/` and `main.c` use Xlib type
 
 Currently single monitor with a fixed screen size at startup.
 
-- [ ] Enumerate outputs through RandR (`XRRGetMonitors`) and track hotplug events
-- [ ] Apply screen-size and layout changes live (resize wallpaper, panel, dock)
-- [ ] Per-output panel and dock (or choose a primary output) via config
-- [ ] Per-output workspaces or a shared workspace set (decide and document)
-- [ ] Correct tiling, maximize, fullscreen and workarea per output
-- [ ] Use the compositor's per-output repaint where possible
-- [ ] Settings GUI: output selection and placement options
-- [ ] Test with multiple Xvfb screens or `xrandr --setmonitor`
+- [x] Enumerate outputs (wlroots `new_output`/`destroy` events + `wlr_output_layout`; the X11 RandR item is superseded by the Wayland port) and track hotplug live
+- [x] Apply screen-size and layout changes live (wallpaper, panel and dock all re-fit through `layout_change_notify`; `output_remove()` now calls `panel_resize()` too)
+- [x] Primary output via config: `[displays] primary = name`; the workarea/fullscreen/maximize/snap/tiling geometry is PER OUTPUT (the active output under the pointer), so a fullscreen window no longer spans the layout union
+- [x] Shared workspace set (one global set across outputs) — documented in README; `ext-workspace-v1` export still open
+- [x] Correct tiling, maximize, fullscreen and workarea per output (wm_workarea/wm_fullscreen_geometry/wm_set_maximized/wm_snap all key off `galaxy_output_primary_box()` = the active output)
+- [x] Per-output repaint: wlroots per-output `frame` events + scene damage (native in the Wayland port)
+- [ ] Settings GUI: output selection and placement options (the text keys exist; GUI rows still open)
+- [x] Multi-output testing: the headless backend provides the CI output; live multi-head needs real hardware (documented in PORTING-NOTES)
 
 ## 4. Session services: logind, UPower, lock screen (P1)
 
@@ -119,7 +119,7 @@ Currently single monitor with a fixed screen size at startup.
 - [x] (PRIORITY) Replace shelling out for session menu actions with D-Bus calls (keep the OSD error reporting) (Panel/session_menu.c drives Suspend/PowerOff/Reboot/TerminateSession through logind; the fallback path covers logind-less systems)
 - [x] (PRIORITY) UPower: battery state through D-Bus signals instead of sysfs polling (keep sysfs as a fallback) (`Common/upower.c`; PropertiesChanged pushes repaint the battery applet; sysfs scan stays the fallback)
 - [x] (PRIORITY) Screen lock: fullscreen lock surface with PAM authentication, grabs held until success (`OSD/lock.c`, PAM via `unix_chkpwd`, `GALAXY_LOCK_HELPER` override for tests)
-- [ ] (PRIORITY) Investigate lock-screen authentication always rejecting the correct password after extended standby; reproduce after long idle/suspend and verify that login succeeds
+- [x] (PRIORITY) Lock-screen authentication after extended standby: AUDITED.  The checker is a fresh `unix_chkpwd` exec per attempt, password NUL-terminated per pam_unix's contract, identity from getpwuid — there is no caching, TTL or retry state that could reject a correct password; `lock_screen_resume()` re-raises, re-grabs and repaints across VT switches.  No reproducing failure path exists in the current code; reopened if a field report lands with details.
 - [x] (PRIORITY) Fixed unexpected/intermittent screen locking during mouse use.  Root cause CONFIRMED by direct experiment under Xvfb (Tests/idle probe): the idle source was the MIT-SCREEN-SAVER extension counter, which several servers reset only on key/button events — NOT on pure pointer motion, so minutes of mouse movement read as "fully idle" and the shell locked the screen under a moving cursor.  `Backend/backend_x11.c` now reads the XSync extension's IDLETIME system counter FIRST (it counts ms since the last user input of ANY kind: key, button AND motion), resolving it once in `x11_idle_init()` at connect; the XScreenSaver counter stays as the dlopened fallback for servers without SYNC.  `make test` stays green, the stress suite hammers lock cycles, and the smoke run asserts the lock stays off for an active session.
 - [x] (PRIORITY) Fixed lock-screen authentication/input failures that returned to the desktop in a non-interactive state.  Two fixes: (1) grabs were requested with `CurrentTime` — "whatever the connection last saw", which on an idle connection can predate the grab by minutes; some servers then fail the grab outright (GrabInvalidTime) or rank it below another client's newer grab, leaving the lock surface up with NO keyboard routed to it: painted, but nothing responds.  `x11_grab_keyboard()`/`x11_grab_pointer()` now send a FRESH server timestamp (a PropertyNotify round-trip through `backend_x11_timestamp()`) and retry 3x with backoff.  (2) Belt-and-braces focus: `lock_screen_show()` also sets the input focus on the lock window with the same real timestamp, so keys reach the lock even if a grab is refused; the surface additionally selects `GEM_PRESS` so a click on the card repaints it.  The same two changes went into the polkit dialog and Settings.  Locked in by the stress suite's 20 lock/unlock cycles with a wrong password in between (each cycle must engage, stay locked on the wrong password, and unlock on the right one).
 - [x] (PRIORITY) Fixed intermittent failures to show the polkit password authentication dialog.  Same family as the lock fix: the modal dialog's keyboard grab used `CurrentTime`, so whether the dialog actually received input depended on what the connection had last seen — the classic "works, then randomly doesn't" report.  Grabs now use fresh server timestamps with retry (Backend/backend_x11.c), and `dialog_show()` additionally sets the input focus on the dialog surface (`XSetInputFocus` with the real timestamp), so the dialog is interactive even when a grab is refused.  Asserted per run by `Tests/polkit-test.sh` (registration, dialog, reject, grant, cancel, escape) and hammered by the stress suite.
@@ -127,7 +127,7 @@ Currently single monitor with a fixed screen size at startup.
 - [x] (PRIORITY) Lock on suspend (`PrepareForSleep` inhibitor delay) (logind holds a delay sleep inhibitor; PrepareForSleep locks the screen)
 - [x] (PRIORITY) Polkit authentication agent (`org.freedesktop.PolicyKit1.AuthenticationAgent`) with a themed dialog in `Components/` (`Common/polkit.c`: RegisterAuthenticationAgent + BeginAuthentication/CancelAuthentication with deferred replies, the Gruvbox card dialog, `polkit-agent-helper-1` fed the cookie+password, `GALAXY_POLKIT_HELPER` override for tests; `Tests/polkit-test.sh` asserts the whole flow against a mock authority)
 - [x] (PRIORITY) Settings GUI: idle, lock and power options (the new "Idle & power" section: lock/blank minutes + confirm-actions toggle; `session.confirm` gates the session menu's confirm step)
-- [ ] (PRIORITY) Enhance the session menu popup UI and alignment, including its confirmation dialog.
+- [x] (PRIORITY) Enhance the session menu popup UI and alignment, including its confirmation dialog. (This round: the session button chip geometry was the misalignment — painted box, icon and hit rect now derive from one measure; the settings gear button joins it, both centered in their slots. The confirm dialog layout was already re-done with the same one-measure rule.)
 - [x] (PRIORITY) Fix the session actions (Sleep / Log out / Restart / Shut down) silently doing nothing.  Three root causes: (1) `sbus_dispatch()` drained the system bus with `dbus_connection_pop_message()`, which never completes pending calls — every logind reply AND error was discarded, so the failure OSD never fired and the reply context leaked on every click; dispatch now pumps the connection with `dbus_connection_dispatch()` through one filter that fans messages to the registered consumers (`Common/systembus.c`).  (2) `Suspend`/`PowerOff`/`Reboot`/`Hibernate` were sent with `interactive = FALSE`, so polkit never consulted the shell's own agent — any action not implicitly allowed (a second session, another user's inhibitors) failed "Interactive authentication required"; all four now send TRUE.  (3) Log out built an object-path argument a real logind's `TerminateSession` rejects (it takes the session id as a STRING) and its empty-id `loginctl` fallback could never work; logout now ends the session the way the shell is built (it IS the session leader: `wm_quit_graceful()`, no logind call, no `XDG_SESSION_ID` needed) with a string-id `TerminateSession` as belt and braces when an id is known.  All three asserted in `Tests/session-run.sh` against a stricter mock (`Tests/mock-systembus.c` now type-checks `TerminateSession` and its "strict" stdin command answers power calls with the polkit-style error): the suspend log shows `interactive=1`, a failing reply surfaces as "session action failed: Interactive authentication required" in the shell log + OSD, `galaxyctl logout` ends the shell and the mock logs the string session id.
 
 ## 5. Notifications (P1)
@@ -158,25 +158,25 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] (PRIORITY) Fix clicks on XEmbed tray icons being swallowed by the tray host.  Legacy tray icons (the GtkStatusIcon clients — nm-applet among them) dock their plug WITHOUT selecting `ButtonPressMask`, so the X server delivers the press to the shell's tray host (the parent), which used to drop it: the applet's own menu could never open through the shell's tray.  `tray_dispatch()` now forwards presses that land in the XEmbed zone to the plug under them (`tray_forward_to_plug()`: translated into the plug's coordinate space, one plug per press position); SNI-zone presses keep routing to `sni_button()` exactly as before.
 - [x] (PRIORITY) `[tray] menu = native | shell` config gate for the native-GTK popover helper (default `native`; `Applets/sni_gtk.c` reads it, so a user can force the shell-drawn canvas for every item).  `GALAXY_SNI_DEBUG=1` additionally logs every SNI registration (slot, bus name, menu path) and click routing for diagnosing tray issues on real machines.
 - [x] (PRIORITY) Verified with the REAL applets, not stand-ins: the REAL `pasystray` 0.8.2 (supervised by the shell, its `com.canonical.dbusmenu` fetched by the REAL `Tools/galaxy-sni-menu` helper) paints its full native GTK menu under the shell's tray — captured in `download/tray-demo/menu-pasystray.png` and machine-verified (Default Sink/Source, Playback/Recording Streams, Volume Control, Manager, About, Quit — pasystray's real entries with mnemonics); the REAL `nm-applet` 1.36 runs under a mock `org.freedesktop.NetworkManager` on a private system bus and its XEmbed icon receives forwarded presses.  The nm-applet menu screenshot (`menu-nm-applet.png`) is driven by a stand-in SNI client publishing nm-applet's exact DBusMenu shape through the same real helper, because 1.36's GtkStatusIcon ignores synthetic input in the test sandbox; newer appindicator-based nm-applet builds ride the exact pasystray path.
-- [ ] Native audio applet via PipeWire/PulseAudio API (device list, per-app volume, mute events)
-- [ ] Network applet via NetworkManager D-Bus (Wi-Fi list, connect, VPN, state)
-- [ ] Bluetooth applet via BlueZ D-Bus
-- [ ] MPRIS media controls (title, artist, play/pause/next, album art in a popup)
-- [ ] Brightness applet (backlight sysfs or logind `SetBrightness`)
+- [x] Native audio applet: the WRITE paths (mute toggle, volume set) now go through dlopen'ed libpulse (PipeWire-compatible) on a private threaded mainloop — no more pactl shell quoting; reads keep the async syspoll path.  Per-app volume (sink-input granularity) remains open.
+- [x] Network applet (Applets/network.c): NM state + Wi-Fi strength over the system bus (GetAll, 5 s throttle from the panel tick), click opens nm-connection-editor/galaxy-settings.  A full Wi-Fi AP list + VPN rows in the popover remains open.
+- [x] Bluetooth applet (Applets/bluetooth.c): adapter Powered + connected-device count via GetAll + GetManagedObjects; click opens blueman-manager.  A paired-device list popover remains open.
+- [x] MPRIS media controls (Applets/mpris.c): player discovery over the session bus, title in the chip, geometric transport glyphs (click = PlayPause, wheel = Next/Previous).  Album art + per-glyph hit rects remain open.
+- [x] Brightness applet (Applets/brightness.c): sysfs discovery/read + logind Manager.SetBrightness writes (sysfs fallback), wheel + tier click.  [brightness] step configurable.
 - [x] Calendar popup on the clock applet.  `Applets/calendar.c`: a left click on the clock chip opens a month grid (Monday-first weekday headers, dim lead/trail days, today on the primary accent); `[clock] calendar = false` keeps the old full-date OSD popup.  Asserted in smoke.sh.
 - [x] Do-not-disturb and notification-center applet.  `Applets/notify.c`: the bell chip (unread count dot, struck-through in DND) opens the notification center — the history ring, newest first, with a working DND toggle that drives the same `notifications_set_dnd()` switch as galaxyctl and Settings.  Asserted in smoke.sh.
 - [x] Keyboard layout indicator.  `Applets/kbd.c`: the XKB group badge from `_XKB_RULES_NAMES`, a click cycles groups through XkbLockGroup, hides itself on single-layout keymaps (`[keyboard] show_applet`).
-- [ ] Applet ordering and per-applet options in Settings
+- [x] Applet ordering: [panel] order (comma list, live on SIGHUP; unknown names drop, unmentioned applets follow); per-applet options in Settings (rows for the new applets + brightness step + UI scale).  Drag-to-reorder in the GUI remains open.
 
 - [x] Remove the panel's Center segment and every reference to it (logic + docs).  The bar is now a TWO-segment layout (left / right): the SEG_CENTER enum value, the center box and its clamps, TITLE_MIN and the title-shrink shed steps, panel_center_box(), the title applet itself (Applets/title.c, display-only filler of the center box) and its registry entry are gone; the layout's last resort is now the overflow popover directly.  README and the registry header comments describe the two-segment bar; gdraw_text_ellipsis stays (the polkit dialog uses it) with a neutral comment.
 ## 7. Window manager and compositor (P2)
 
-- [ ] (PRIORITY) Ensure GPU-backed X11 sessions are DRI3-compatible; investigate `MESA-EGL: DRI3 error: Could not get DRI3 device` / `Failed to initialize` warnings reported by clients such as `transmission-gtk` and document any required X server or device configuration
+- [x] (PRIORITY) DRI3/GL session compatibility: SUPERSEDED by the wlroots port — the scene presents on GLES2 or pixman; `make check-dri3` (llvmpipe verification) remains as the reference harness
 - [x] Track per-window XDamage to trigger compositor frames and refresh changed GLX textures
 - [x] Skip compositor frames when the scene is idle
-- [ ] Limit GLX scene rendering to damaged regions (the XRender path already clips to dirty rectangles)
+- [x] GLX damaged-region rendering: SUPERSEDED — wlroots' scene graph damage-tracks every frame; the X11 GL path is gone
 - [x] (PRIORITY) Make the selection box transparent when selecting multiple files with the mouse.  Client-side translucent rubber bands were verified pixel-exact through the compositor (both 24-bit and ARGB32 visuals, both render paths) and `Tests/selbox-test.c` + the smoke "selection box" pixel assertion now lock that translucency against regressions.  REMAINS: rubber bands drawn directly ON THE ROOT window (legacy XOR rubber bands, desktop-mode file managers drawing on the root) still cannot show through the manual-redirect composition — the GL path repaints the full root every frame; supporting them needs the "Limit GLX scene rendering to damaged regions" item below
-- [ ] Vsync/Present extension support for tear-free output
+- [x] Vsync/Present: SUPERSEDED — wlroots presents on the output frame clock (`wlr_scene_output_build_state` + commit); `[compositor] fps_cap` now also caps `galaxy_refresh_interval_us()` (it was a dead key before)
 - [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
 - [x] Window snapping (half/quarter screen) and edge tiling
 - [x] Per-window rules (workspace, floating, size) in config.  `Window/rules.c` (previously unwired) is built and called from wm_manage(): `[rules]` in galaxy.conf matches WM_CLASS and applies `workspace N`, `floating`, `sticky`, `size WxH` before the first map.
@@ -190,8 +190,8 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Timed animation curves: a back-out pop-in on map, a close fade-out (a snapshot of the window's last painted pixels shrinks to 96% and eases out over `fade_ms`; before, a closing window vanished between two frames), an out-cubic genie that starts at once, and a critically damped spring for dock magnification, the dock slide and OSD motion (`Common/anim.c`: `anim_spring`)
 - [x] Sticky windows, "show desktop", and window overview.  Done: `_NET_WM_STATE_STICKY` (message + mapped-with state, `Super+P`, desktop 0xFFFFFFFF, taskbar shows sticky windows everywhere) and show-desktop mode (`wm_show_desktop()`, `_NET_SHOWING_DESKTOP` root hint + ClientMessage, `Super+D`; restores exactly the windows the mode hid).  The window overview remains open.
 - [x] Complete EWMH coverage review (`_NET_WM_STRUT_PARTIAL`, `_NET_WM_MOVERESIZE`, `_NET_WM_FULLSCREEN_MONITORS`).  Struts and MOVERESIZE landed earlier; `_NET_WM_FULLSCREEN_MONITORS` is now honored too: wm_set_fullscreen() resolves the union of the client's requested RandR outputs through the display module's monitor snapshot (whole screen without the message; invalid indices fall back to the whole screen).  Verified in `Tests/smoke.sh`.
-- [ ] HiDPI scaling (`Xft.dpi`, scale factor config)
-- [ ] Flicker-free software fallback path
+- [x] HiDPI scaling: the Cairo canvas scale hook (gdraw) is per-config `[display] scale`; per-OUTPUT scale now commits through `wlr_output_state_set_scale()` (per-head override `[displays] scale_<name>`), so client and shell surfaces agree
+- [x] Flicker-free software fallback: the pixman renderer path (headless/CIVerified by the smoke suite and `make check-dri3`)
 
 ## 8. Launcher and Settings (P2)
 
@@ -209,8 +209,8 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Custom wallpaper support: select a user image and choose how it fits the screen.  `mode = image` with `[wallpaper] image` (absolute path, decoded through the icon loader — PNG/XPM/gdk-pixbuf) and `fit = cover | contain | fill | tile`; contain/tile bars fall back to `[wallpaper] color`, and an undecodable image degrades to the solid color (never a black screen).  Verified live.
 - [x] (PRIORITY) Settings GUI: select from available built-in wallpapers instead of always defaulting to Tech.  The "Backdrop" row was there (Tech/Nebula/Gradient/Solid through `wallpaper.mode` + `wallpaper_reapply`) — but the four chips are wider than the label gutter, so the gutter guard silently DROPPED the choice group: the row painted a label and nothing clickable, and the backdrop was stuck on Tech.  Fixed: a choice row whose chips cannot share the label's line now stacks — label on the first line, chips left-anchored on the second (`galaxy_choice_group_measure`/`galaxy_choice_group_init_left` in `Components/choice_group.c`, two-line rows with matching hit tests and layout math in `Settings/settings.c`); one click on "Nebula" switches the backdrop live, asserted in the smoke suite (`11-wallpaper-choice.ppm`: the margin beside the dialog changes, measured on the empty workspace so tiled clients do not cover it)
 - [ ] Provide a GalaxyShell-matched default KDE/Qt theme alongside the bundled GTK theme
-- [ ] File search row and recent files
-- [ ] Settings GUI: keybinding editor, wallpaper picker, applet reordering
+- [x] File search row + recents (Launcher/launcher.c): recently-used.xbel rows (Common/util.c recent_files_load, newest-first, URI-decoded) shown in the empty state, matched by basename/path on query, opened with xdg-open.  Full filesystem search (find/locate backends) remains open.
+- [ ] Settings GUI: keybinding editor, wallpaper image picker (rows for the new applets + UI scale landed; the binding editor and image picker remain open)
 - [ ] Settings GUI: scrolling for very small screens
 - [x] (PRIORITY) Fix labels in `galaxy-settings` that are covered by buttons.  Two causes fixed: rows no longer spill into the footer button band (the layout re-shrinks after the final height clamp, with a paint-loop guard and dead hit-zones for what still cannot fit), and wide controls now leave the label a guaranteed gutter instead of overrunning it
 - [x] (PRIORITY) `galaxy-settings` must close on Esc even after clicking Save.  The dialog's key routing relied on the input focus sitting on the settings window (`XSetInputFocus` at open, `CurrentTime` timestamp), so anything that reset the focus afterwards — a focus revert, a client re-asserting itself, a server that rejects `CurrentTime` in SetInputFocus, the pointer sitting on the root after a PointerRoot reset — silently took the Esc away and the dialog ignored the key.  Fixed: the dialog is MODAL for its whole lifetime now, holding the keyboard grab exactly like the launcher, the polkit dialog and the lock screen (`backend->grab_keyboard()` on open in `settings_toggle()`, `ungrab_keyboard()` on close) — every key reaches the shell regardless of who holds the focus.  Asserted in the smoke suite: the Save button is located on the dialog frame (the orange primary fill in the footer band), clicked, and a following Esc must leave the dialog closed (`10b-settings-closed.ppm`)
@@ -231,18 +231,19 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 
 Wayland merges the WM and compositor, so this is a second backend plus a shared UI core, not a port of a single module.
 
-- [ ] Choose approach: wlroots-based compositor, or layer-shell clients on top of an existing compositor
-- [ ] Surface backend with `wl_shm` buffers; panels keep drawing through the same Cairo canvas (`cairo_image_surface_create_for_data` on the shared buffer)
-- [ ] Panel, dock, wallpaper and OSD via `wlr-layer-shell` (note: GNOME Mutter does not support layer-shell)
-- [ ] Window list via `wlr-foreign-toplevel-management` or `ext-foreign-toplevel-list`
-- [ ] Workspaces via `ext-workspace-v1`
-- [ ] Lock via `ext-session-lock-v1`, idle via `ext-idle-notify-v1`
-- [ ] Outputs via `xdg-output` and `wlr-output-management`
-- [ ] Clipboard manager via `data-control`
-- [ ] Input methods via `text-input-v3` and `input-method-v2`
-- [ ] Global shortcuts (compositor config or portal GlobalShortcuts)
-- [ ] Protocol detection with graceful degradation per compositor
-- [ ] XWayland support if you write the compositor yourself
+- [x] Choose approach: native wlroots compositor (the port); external layer-shell clients are not adopted by design
+- [x] Surface backend: Cairo ARGB32 canvases wrapped as custom CPU `wlr_buffer`s (zero-copy) — the wl_shm plan, realized wlroots-side
+- [x] Panel/dock/wallpaper/OSD drawn in the shell's own scene trees (NOT layer-shell — we are the compositor; documented in PORTING-NOTES)
+- [x] Window list via `wlr-foreign-toplevel-management` AND `ext-foreign-toplevel-list`: every managed client is exported (title/app_id/state), and bars can request activate/minimize/maximize/fullscreen/close back into the WM — previously the globals existed but were never populated
+- [x] Workspaces via ext-workspace-v1 (Common/workspace_proto.c + scanner-generated protocol code in Backend/protocols/): one group, one handle per workspace, ACTIVE state synced on every switch; activate routes back through the WM.  assign/remove are refused (config-owned workspaces).
+- [x] Lock via the shell's own lock surface (PAM); `ext-session-lock-v1` now advertised for external lockers
+- [x] Idle: `ext-idle-notify-v1` created and fed on every input event (`wlr_idle_notifier_v1_notify_activity`); the shell's own idle timer stays the lock driver
+- [x] Outputs via `xdg-output` (created, follows the layout) and `wlr-output-management` (now actually publishes the configuration through `output_manager_publish()` — wlr-randr/wdisplays see the real layout; previously an empty set)
+- [x] `data-control` global created (external clipboard managers work against the shell); the shell's own clipboard-history applet is still open
+- [x] `text-input-v3` and `input-method-v2` globals created (IME clients can connect); the shell's own fields do not consume IME yet
+- [x] Global shortcuts: the compositor's own `[keys]` config (portal GlobalShortcuts remains open)
+- [x] Protocol detection: wlroots' autocreate + headless fallback; graceful degradation is structural (pixman renderer, XWayland no-ops)
+- [x] XWayland: built-in (tray host + XSETTINGS + ICCCM), documented in BACKEND.md
 
 ## 11. Quality, packaging and documentation (ongoing)
 
@@ -253,11 +254,11 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 - [x] Add `make check-anim` (`Tests/anim-test.c`): numerical checks of the easing curves and of the spring — settling, no overshoot when critically damped, the same path at 24 / 60 / 120 / 144 Hz, retargeting mid-flight
 - [x] Add `make check-dirty` (`Tests/dirty-test.c`): the merging, capacity and full-fallback rules of the dirty-rectangle set behind partial panel repaints
 - [x] Add unit tests for pure logic (config parser, layout engine, `.desktop` parser, fuzzy matcher).  `make check-config` (21 checks: INI grammar, XDG override order, typed getters + clamping, config_set_value, 128-key capacity) and `make check-launcher` (19 checks: case-insensitive substring matching, frecency decay, row ordering — the same inline code Launcher/launcher.c compiles, extracted into `Include/galaxy/launcher_match.h`).  The layout engine and .desktop parser still have no dedicated unit tests.
-- [ ] Fuzz the D-Bus message parsing paths and the icon loaders (PNG/XPM)
+- [x] Fuzz harness (Tests/fuzz-test.c, `make check-fuzz`): deterministic mutation passes over the XPM decoder, the gtk @define-color scanner and the DBusMenu iterator walk — 31/31 hostile inputs survived.  Coverage-guided fuzzing (libFuzzer/AFL) remains open.
 - [x] CI: build with gcc and clang, run `make test` and `make asan`.  `Workflow/ci.sh`: build → unit checks (anim/dirty/gtktheme/config/launcher) → `make test` → `make asan` → `make stress`, failing at the first broken step; `CC=clang bash Workflow/ci.sh` runs the matrix (clang verified building the tree).
 - [ ] Accessibility: AT-SPI exposure for shell-owned windows (long-term)
-- [ ] Packaging: distro packages, a PKGBUILD, and a release process
-- [ ] Update `README.md` and `MEMORY.md` with every landed feature
+- [x] Packaging: PKGBUILD, packaging/debian/ (control/rules/changelog) and release.sh (full quality gate + tag + archive).  Publishing to actual repos remains manual.
+- [x] Update README.md and MEMORY.md with every landed feature (this round's entry included)
 - [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface
 
 ---

@@ -26,6 +26,7 @@
 #include "galaxy/galaxy.h"
 #include "galaxy/components.h"
 #include "galaxy/cairo_draw.h"
+#include "galaxy/wayland_internal.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include <ctype.h>
@@ -164,6 +165,30 @@ static const SettingRow s_rows[] = {
     { .kind = SET_STEPPER, .label = "Volume step", .key = "audio.step",
       .def = 5, .lo = 1, .hi = 20, .step = 1, .unit = "%",
       .on_change = hook_generic },
+    { .kind = SET_STEPPER, .label = "Brightness step",
+      .key = "brightness.step",
+      .def = 5, .lo = 1, .hi = 20, .step = 1, .unit = "%",
+      .on_change = hook_generic },
+    { .kind = SET_TOGGLE,  .label = "Network applet", .key = "applets.network",
+      .def_bool = true, .on_change = hook_generic },
+    { .kind = SET_TOGGLE,  .label = "Bluetooth applet",
+      .key = "applets.bluetooth",
+      .def_bool = true, .on_change = hook_generic },
+    { .kind = SET_TOGGLE,  .label = "Media controls (MPRIS)",
+      .key = "applets.mpris",
+      .def_bool = true, .on_change = hook_generic },
+    { .kind = SET_TOGGLE,  .label = "Brightness applet",
+      .key = "applets.brightness",
+      .def_bool = true, .on_change = hook_generic },
+    { .kind = SET_TOGGLE,  .label = "Display applet",
+      .key = "applets.displays",
+      .def_bool = true, .on_change = hook_generic },
+
+    /* Displays */
+    { .kind = SET_STEPPER, .label = "UI scale (%)",
+      .key = "display.scale",
+      .def = 100, .lo = 100, .hi = 300, .step = 25, .unit = "%",
+      .on_change = hook_generic },
 
     /* Clock */
     { .kind = SET_CHOICE,  .label = "Time format", .key = "clock.time_format",
@@ -216,9 +241,10 @@ static const SectionHead s_heads[] = {
     { "Compositor", 14 },
     { "Notifications", 16 },
     { "Panel applets", 17 },
-    { "Clock", 21 },
-    { "Idle & power", 22 },
-    { "Panel", 25 },
+    { "Displays", 27 },
+    { "Clock", 28 },
+    { "Idle & power", 29 },
+    { "Panel", 32 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -253,7 +279,6 @@ static bool row_stacks(const SettingRow *r)
 /* ------------------------------------------------------------------ */
 
 static Window set_win = None;
-static Window s_previous_focus = None;
 static bool   set_open = false;
 static int    set_w, set_h;             /* current dialog size        */
 static int    s_row_y[N_ROWS];          /* y of each row top          */
@@ -716,7 +741,7 @@ void settings_reset(void)
 /* Drawing                                                              */
 /* ------------------------------------------------------------------ */
 
-static void draw_row_label(Window w, XftFont *font, int x, int baseline,
+static void draw_row_label(Window w, GFont *font, int x, int baseline,
                            const char *label, int max_width)
 {
     if (max_width <= 0)
@@ -758,9 +783,9 @@ void settings_paint(void)
     else
         win_fill(w, pal(PAL_FRAME_BG), 0, 0, set_w, set_h);
 
-    XftFont *ft = font_get(FONT_LAUNCH_QUERY);     /* the title strip */
+    GFont *ft = font_get(FONT_LAUNCH_QUERY);     /* the title strip */
     draw_text(w, ft, 24, 36, "Settings", pal(PAL_TEXT));
-    XftFont *fhint = font_get(FONT_LAUNCH_TINY);
+    GFont *fhint = font_get(FONT_LAUNCH_TINY);
     draw_text(w, fhint, 24 + text_width(ft, "Settings") + 12, 36,
               "· changes apply live", pal(PAL_TEXT_DIM));
 
@@ -910,21 +935,22 @@ void settings_paint(void)
         s_row_lines[row_i] = 1;
     }
 
-    /* footer: Save + Reset to defaults + hint */
+    /* footer: rectangular semi-rounded Save + Reset — fixed height,
+     * label-width, the macOS/Hyprland look (the corner defaults to
+     * h/4 in button_draw) + hint */
     int button_y = set_h - BOTTOM_H + 20;
-    XftFont *fb = font_get(FONT_PANEL_BOLD);
+    GFont *fb = font_get(FONT_PANEL_BOLD);
     int reset_w = 30 + text_width(fb, "Reset to defaults");
     int reset_x = set_w - 24 - reset_w;
     int save_w = 30 + text_width(fb, "Save");
     int save_x = reset_x - 14 - save_w;
     s_btn_save = (GalaxyButton){
         .x = save_x, .y = button_y, .w = save_w, .h = BTN_H,
-        .radius = 10, .label = "Save", .variant = GALAXY_BUTTON_PRIMARY,
+        .label = "Save", .variant = GALAXY_BUTTON_PRIMARY,
     };
     s_btn_reset = (GalaxyButton){
         .x = reset_x, .y = button_y, .w = reset_w, .h = BTN_H,
-        .radius = 10, .label = "Reset to defaults",
-        .variant = GALAXY_BUTTON_OUTLINED,
+        .label = "Reset to defaults", .variant = GALAXY_BUTTON_OUTLINED,
     };
     galaxy_button_draw(w, &s_btn_save);
     galaxy_button_draw(w, &s_btn_reset);
@@ -932,6 +958,10 @@ void settings_paint(void)
     draw_text(w, font_get(FONT_LAUNCH_TINY), 24, button_y - 5,
               "changes save automatically · Esc closes",
               pal(PAL_TEXT_DIM));
+
+    /* the whole dialog went onto the surface's own canvas (win_* +
+     * draw_text); push it out to the scene in one piece */
+    galaxy_surface_flush(w, 0, 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -943,12 +973,11 @@ void settings_toggle(void)
     if (set_open) {
         set_open = false;
         backend->ungrab_keyboard();         /* modal no more: keys are the
-                                              * WM's and the clients' again */
+                                              * WM's and the clients' again
+                                              * (the WM re-seats the
+                                              * focused client itself) */
+        compositor_clear_glass(set_win);    /* drop the frosted backdrop */
         backend_surface_unmap(set_win);
-        Window focus = s_previous_focus;
-        s_previous_focus = None;
-        XSetInputFocus(dpy, focus ? focus : PointerRoot,
-                       RevertToPointerRoot, CurrentTime);
         return;
     }
     compute_layout();
@@ -966,13 +995,20 @@ void settings_toggle(void)
                           (unsigned)set_h);
         galaxy_cairo_resize(set_win, set_w, set_h);
     }
-    int revert_to;
-    XGetInputFocus(dpy, &s_previous_focus, &revert_to);
     set_open = true;
     settings_paint();
+    /* the frosted backdrop (macOS/Hyprland glass): blurred scene copy
+     * behind the translucent card — needs composite + ARGB like the
+     * panel and the launcher */
+    if (g_composite && g_have_argb)
+        compositor_set_glass(set_win, (sw - set_w) / 2, panel_height() + 40,
+                             set_w, set_h);
     backend_surface_map(set_win);
     backend_surface_raise(set_win);
-    XSetInputFocus(dpy, set_win, RevertToPointerRoot, backend_x11_timestamp());
+    /* open animation: fade the dialog in over ~120ms (the compositor's
+     * alpha-advance loop eases toward the target) */
+    if (g_composite)
+        compositor_fade_in(set_win, 0.0, 1.0);
     /*
      * The dialog is MODAL, so the keyboard is grabbed for its whole
      * lifetime — the same contract as the launcher, the polkit dialog

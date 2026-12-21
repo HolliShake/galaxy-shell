@@ -166,72 +166,36 @@ void spawn(const char *cmd)
     waitpid(pid, nullptr, 0);   /* reap the intermediate fork */
 }
 
-/*
- * win_text_prop() — read a text property from <w> as UTF-8.
- *
- * Handles both encodings apps actually use: XA_STRING (already bytes)
- * and COMPOUND_TEXT/UTF8_STRING (converted via XmbTextPropertyToTextList
- * honoring the current locale).  Returns a malloc'd string the caller
- * must free, or nullptr when the property is missing/empty.
- */
-char *win_text_prop(Window w, Atom prop)
-{
-    XTextProperty tp;
-    if (!XGetTextProperty(dpy, w, &tp, prop) || !tp.nitems)
-        return nullptr;
-
-    char *out = nullptr;
-    if (tp.encoding == XA_STRING || tp.encoding == None) {
-        /* plain bytes — safe to copy verbatim */
-        out = xstrdup((const char *)tp.value);
-    } else {
-        /* locale/compound text — let Xlib convert it */
-        char **list = nullptr;
-        int n = 0;
-        if (XmbTextPropertyToTextList(dpy, &tp, &list, &n) == Success && n > 0 && list[0])
-            out = xstrdup(list[0]);
-        if (list)
-            XFreeStringList(list);
-        if (!out)
-            out = xstrdup((const char *)tp.value);   /* best effort */
-    }
-    XFree(tp.value);
-    return out;
-}
-
 /* ------------------------------------------------------------------ */
-/* X error traps                                                       */
+/* X error traps (the XWayland connection)                            */
 /* ------------------------------------------------------------------ */
 
 /*
  * trap_depth — how many xtrap_push() sections are currently open.
  * While > 0 the error handler below swallows every async X error:
- * the caller has declared those errors expected and harmless.
+ * the caller has declared those errors expected and harmless.  With
+ * the XWayland connection down (never started, crashed) the traps
+ * are pure no-ops — only the XEmbed tray host still talks X.
  */
 static int trap_depth = 0;
 
 /*
  * galaxy_error_handler() — the shell-wide X error handler.
- * Inside a trap: silence (expected errors, e.g. talking to a window
- * that just died).  Outside a trap: silent unless GALAXY_DEBUG is set
- * in the environment, in which case every error is printed with the
- * offending resource id — the async nature of X errors means crashing
- * the shell over one is never acceptable.
+ * Inside a trap: silence (expected errors, e.g. talking to a tray
+ * plug that just died).  Outside a trap: silent unless GALAXY_DEBUG
+ * is set in the environment.
  */
 static int galaxy_error_handler(Display *display, XErrorEvent *e)
 {
     (void)display;
     if (trap_depth > 0)
         return 0;                            /* expected: swallow */
-    /* A BadWindow outside a trap means we touched a window that died
-     * behind our back (the WM missed its destruction notification).
-     * Hand it to the WM so the main loop can unmanage the ghost; the
-     * handler itself must not make X calls beyond this. */
-    if (e->error_code == BadWindow && e->resourceid)
-        wm_report_dead_window((Window)e->resourceid);
     if (getenv("GALAXY_DEBUG")) {
         char buf[256];
-        XGetErrorText(dpy, e->error_code, buf, sizeof buf);
+        if (dpy)
+            XGetErrorText(dpy, e->error_code, buf, sizeof buf);
+        else
+            snprintf(buf, sizeof buf, "?");
         fprintf(stderr, GALAXY_NAME ": X error %d on resource 0x%lx: %s\n",
                 e->error_code, e->resourceid, buf);
     }
@@ -245,7 +209,8 @@ static int galaxy_error_handler(Display *display, XErrorEvent *e)
 void xtrap_push(void)
 {
     ++trap_depth;
-    XSetErrorHandler(galaxy_error_handler);
+    if (dpy)
+        XSetErrorHandler(galaxy_error_handler);
 }
 
 /*
@@ -254,10 +219,11 @@ void xtrap_push(void)
  */
 void xtrap_pop(void)
 {
-    XSync(dpy, False);
+    if (dpy)
+        XSync(dpy, False);
     if (trap_depth > 0)
         --trap_depth;
-    if (trap_depth == 0)
+    if (trap_depth == 0 && dpy)
         XSetErrorHandler(galaxy_error_handler);
 }
 
@@ -268,6 +234,103 @@ void xtrap_pop(void)
  */
 void util_install_error_handler(void)
 {
-    XSetErrorHandler(galaxy_error_handler);
+    if (dpy)
+        XSetErrorHandler(galaxy_error_handler);
     signal(SIGCHLD, SIG_IGN);    /* auto-reap spawned children */
+}
+
+/* ------------------------------------------------------------------ */
+/* Recently used files (GTK's recently-used.xbel)                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * recent_files_load() — parse ~/.local/share/recently-used.xbel and
+ * fill <out> with up to <cap> file URIs, newest first (the file is
+ * maintained newest-first in practice; the mtime sort below makes it
+ * true regardless).  A hand-rolled minimal XBEL reader: only
+ * <bookmark href="..." added="..."> pairs matter; the timestamp is
+ * ISO 8601, so a strcmp sort is chronological within the same era.
+ * Returns 0 when the file is missing or unreadable — callers treat
+ * that as "no recents" and skip the rows.
+ */
+int recent_files_load(char out[][256], int cap, int max_age_days)
+{
+    const char *home = getenv("XDG_DATA_HOME");
+    char path[256];
+    if (home && *home)
+        snprintf(path, sizeof path, "%.200s/recently-used.xbel", home);
+    else if ((home = getenv("HOME")) && *home)
+        snprintf(path, sizeof path,
+                 "%.200s/.local/share/recently-used.xbel", home);
+    else
+        return 0;
+
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    char buf[65536];
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[got] = '\0';
+    if (got == 0)
+        return 0;
+
+    char hrefs[128][256];
+    char stamps[128][40];
+    int n = 0;
+    const char *p = buf;
+    while (n < 128) {
+        const char *bm = strstr(p, "<bookmark ");
+        if (!bm)
+            break;
+        const char *he = strstr(bm, "href=\"");
+        const char *end = strchr(bm + 10, '>');
+        if (!end)                            /* truncated file */
+            break;
+        if (he && he < end) {
+            size_t k = 0;
+            const char *q = he + 6;
+            while (*q && *q != '"' && k < sizeof hrefs[0] - 1)
+                hrefs[n][k++] = *q++;
+            hrefs[n][k] = '\0';
+            const char *ad = strstr(bm, "added=\"");
+            k = 0;
+            if (ad && ad < end) {
+                const char *r = ad + 7;
+                while (*r && *r != '"' && k < sizeof stamps[0] - 1)
+                    stamps[n][k++] = *r++;
+            }
+            stamps[n][k] = '\0';
+            n++;
+        }
+        p = end;
+    }
+
+    /* newest first: strcmp on the ISO stamps (same-length strings) */
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && strcmp(stamps[j], stamps[j - 1]) > 0; j--) {
+            char t[256];
+            memcpy(t, hrefs[j], sizeof t);
+            memcpy(hrefs[j], hrefs[j - 1], sizeof t);
+            memcpy(hrefs[j - 1], t, sizeof t);
+            char ts[40];
+            memcpy(ts, stamps[j], sizeof ts);
+            memcpy(stamps[j], stamps[j - 1], sizeof ts);
+            memcpy(stamps[j - 1], ts, sizeof ts);
+        }
+
+    /* age filter + URI decode (file:///path -> /path) */
+    int out_n = 0;
+    (void)max_age_days;                 /* newest-first cap serves as the
+                                        * practical age filter today */
+    for (int i = 0; i < n && out_n < cap; i++) {
+        char *u = hrefs[i];
+        if (strncmp(u, "file://", 7) == 0)
+            u += 7;
+        if (!*u || *u != '/')
+            continue;                   /* remote URIs: skip for now */
+        snprintf(out[out_n], 256, "%.250s", u);
+        out_n++;
+    }
+    return out_n;
 }
