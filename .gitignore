@@ -5,6 +5,7 @@
 *.dylib
 
 # Build outputs
+/.build/
 /galaxy
 /Tools/xshot
 /Tools/galaxy-test

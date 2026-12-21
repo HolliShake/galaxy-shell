@@ -132,10 +132,9 @@ sudo apt install build-essential pkg-config git \
 Ubuntu 24.04 LTS (Noble) and Debian 12 (bookworm) only carry wlroots 0.17;
 build wlroots 0.18 from source into `/usr/local` (meson + libliftoff-dev +
 libdisplay-info-dev) and point `PKG_CONFIG_PATH` at it. The
-`wayland-scanner` protocol-header gap noted below applies on Debian and
-Ubuntu alike — both skip the generated `-protocol.h` files from the
-wlroots package, so `make GALAXY_PROTO=$PWD/proto` is the norm there.
-`make check-deps` verifies everything resolves before compiling.
+build automatically generates any missing Wayland protocol headers from the
+installed `wayland-protocols` package; `make check-deps` verifies everything
+resolves before compiling.
 
 Install the matching development packages using your distribution's package
 manager. `make check-deps` verifies the pkg-config modules, headers and
@@ -143,24 +142,12 @@ linkable libraries before compilation. Cairo/Pango draw the reusable controls,
 procedural internal icons and every shell surface; wlroots presents the
 composited scene on GLES2 (GPU) or pixman (software).
 
-wlroots' headers `#include` generated protocol headers (`xdg-shell-protocol.h`
-& friends). Most distributions ship them; where they don't (Debian), generate
-them into a directory of their own and point the build at it:
-
-```sh
-mkdir -p proto && cd proto
-for xml in stable/xdg-shell/xdg-shell \
-           staging/tearing-control/tearing-control-v1 \
-           staging/content-type/content-type-v1 \
-           staging/cursor-shape/cursor-shape-v1 \
-           unstable/tablet/tablet-unstable-v2 \
-           unstable/pointer-constraints/pointer-constraints-unstable-v1 \
-           unstable/fullscreen-shell/fullscreen-shell-unstable-v1; do
-  name=$(basename $xml)-protocol.h
-  wayland-scanner server-header /usr/share/wayland-protocols/$xml.xml $name
-done
-cd .. && make GALAXY_PROTO=$PWD/proto galaxy
-```
+wlroots' headers include generated Wayland protocol headers
+(`xdg-shell-protocol.h` and related files). If the distribution does not
+provide them, Make generates the missing headers under
+`.build/wayland-protocols/` using `wayland-scanner` and the installed
+`wayland-protocols` package. Set `GALAXY_PROTO` only when supplying headers
+from a non-standard directory.
 
 zlib is **not** required at build time: the icon loader dlopens `libz.so.1`,
 and the audio applet dlopens nothing (it shells out to `pactl` or `amixer`
