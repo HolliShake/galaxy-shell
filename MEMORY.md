@@ -1115,3 +1115,30 @@ frosted-blur effects; regenerate the archive with the new features.
 - Verify: smoke 11/11; VLM PASS on all five checks; the center's
   "ghost text" report was SEE-THROUGH-OK (frost blurring the
   desktop behind, intended).
+
+## This round: one-command build — GALAXY_PROTO auto-detect + auto-generate
+
+User report: check-deps failed on Debian/Ubuntu (wlroots ships without the
+generated -protocol.h headers); the manual workaround
+`make GALAXY_PROTO="$PWD/.build/wayland-protocols"` worked, so the goal was
+a plain `make` / `sudo make install`.
+
+- GOTCHA: the work-tree Makefile had lost its TABs (an earlier Edit-tool
+  pass normalized them to spaces = "missing separator"); the delivered
+  archive was fine. Restored from the archive, then patched via python
+  (binary-safe) — never Edit the Makefile here, the editor eats tabs.
+- scripts/proto-headers.sh (new): `detect` = .build/wayland-protocols >
+  ./proto > /usr/include, else the dir `fetch` will fill; `fetch` =
+  wayland-scanner over the installed wayland-protocols XMLs into .build
+  (no-op when any usable header set already exists; missing XMLs skipped).
+  15-protocol list = README's validated 7 + harmless extras.
+- Makefile: GALAXY_PROTO ?= auto-detect shell-out; `fetch-protos` target,
+  prereq of check-deps (so it also runs for `make galaxy`, `make test`,
+  `sudo make install` — objects are order-only-gated on check-deps, no
+  -j race). release.sh/debian/rules/PKGBUILD overrides still respected (?=).
+- README: the manual proto recipe is now the offline fallback; quick path
+  documented as plain `make` / `sudo make install`.
+- Verified in-sandbox (no wlroots here): make -n parse, fetch-protos
+  ordering, stub wayland-scanner generation (3/15 XMLs → 3 headers,
+  idempotent re-run), legacy proto/ no-op, missing-scanner/missing-XML
+  error messages.

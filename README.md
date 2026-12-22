@@ -134,9 +134,7 @@ build wlroots 0.18 from source into `/usr/local` (meson + libliftoff-dev +
 libdisplay-info-dev) and point `PKG_CONFIG_PATH` at it. The
 `wayland-scanner` protocol-header gap noted below applies on Debian and
 Ubuntu alike — both skip the generated `-protocol.h` files from the
-wlroots package. The Makefile checks `/usr/include`,
-`.build/wayland-protocols`, and `proto` for generated headers automatically.
-If you generate them elsewhere, set `GALAXY_PROTO` to that directory.
+wlroots package, so `make GALAXY_PROTO=$PWD/proto` is the norm there.
 `make check-deps` verifies everything resolves before compiling.
 
 Install the matching development packages using your distribution's package
@@ -146,8 +144,23 @@ procedural internal icons and every shell surface; wlroots presents the
 composited scene on GLES2 (GPU) or pixman (software).
 
 wlroots' headers `#include` generated protocol headers (`xdg-shell-protocol.h`
-& friends). Most distributions ship them; where they don't (Debian), generate
-them into a directory of their own and point the build at it:
+& friends). Most distributions ship them; where they don't (Debian and
+Ubuntu both skip the generated `-protocol.h` files from the wlroots
+package), `make` now generates them itself: the `fetch-protos` step runs
+`wayland-scanner` over the installed `wayland-protocols` XMLs into
+`.build/wayland-protocols` and the build picks that directory up
+automatically — no `GALAXY_PROTO` override needed:
+
+```sh
+make                    # protocol headers generated into .build/wayland-protocols
+sudo make install       # same, then installs
+```
+
+An existing `.build/wayland-protocols` or a manual `proto/` directory is
+auto-detected and used as-is; pass `GALAXY_PROTO=<dir>` only for exotic
+setups (as `release.sh`, `debian/rules` and `PKGBUILD` still do). The
+manual recipe, kept for offline systems that want the headers in their own
+directory:
 
 ```sh
 mkdir -p proto && cd proto
@@ -161,8 +174,11 @@ for xml in stable/xdg-shell/xdg-shell \
   name=$(basename $xml)-protocol.h
   wayland-scanner server-header /usr/share/wayland-protocols/$xml.xml $name
 done
-cd .. && make galaxy
+cd .. && make GALAXY_PROTO=$PWD/proto galaxy
 ```
+
+(`make` still uses its auto-generated `.build/wayland-protocols` even when a
+manual `proto/` exists — pass the override to force the manual one.)
 
 zlib is **not** required at build time: the icon loader dlopens `libz.so.1`,
 and the audio applet dlopens nothing (it shells out to `pactl` or `amixer`
@@ -229,6 +245,46 @@ repositories as needed; `sudo make install` does the same before installing.
 ./galaxy                            # normal start (DRM/GLES2 on a real seat)
 WLR_BACKENDS=wayland ./galaxy      # nested inside another Wayland compositor
 WLR_BACKENDS=headless WLR_RENDERER=pixman ./galaxy   # headless / CI
+```
+
+## Troubleshooting: "logged out a few seconds after login"
+
+The DM (GDM/SDDM) reads *any* session-process exit as "session over" and
+returns you to the greeter — so a compositor that crashes or fails to boot
+shows up as an auto-logout seconds after login.  Two mechanisms catch it:
+
+- **Every session leaves its story in
+  `~/.local/state/galaxyshell/session.log`**: `Tools/galaxy-session`
+  captures the compositor's stderr (the wlroots/libseat/EGL boot messages
+  verbatim) plus start/end lines with the real exit status, and the
+  compositor itself logs "session started"/"clean exit"/"crashed with
+  signal N"/"FATAL: cannot start the Wayland display" there.
+- **`galaxy-doctor`** (installed next to `galaxy`) collects that log plus
+  the machine's side of the story into one report: missing runtime
+  libraries (`ldd` — the classic "built fine, loader cannot start it"),
+  logind session and seat state, `/dev/dri` nodes and GPU driver, the
+  wlroots/wayland version stack, `XDG_RUNTIME_DIR`, and the journal
+  commands that show the DM's side.  Run it from a TTY (Ctrl+Alt+F3)
+  after a bounce:
+
+```sh
+galaxy-doctor                 # checks /usr/bin/galaxy
+galaxy-doctor ~/galaxyshell/galaxy   # a dev-tree binary
+```
+
+Degraded starts are logged and kept alive, never silently exited: if the
+seat does not appear within the retry window the session runs on a real
+*headless* backend (wlroots 0.18 has no API to attach headless outputs to
+the running multi-backend — the shell re-execs itself once with
+`GALAXY_FORCE_HEADLESS=1` and stays up, degraded); the same applies to a
+missing renderer/allocator on an exotic GPU.  `GALAXY_NO_REEXEC=1`
+restores the old fail-and-exit behaviour when debugging a real seat
+problem, and a crash always re-raises the signal after logging it, so
+core dumps still work:
+
+```sh
+ulimit -c unlimited     # then reproduce the logout and gdb the core
+GALAXY_NO_REEXEC=1 galaxy   # watch the real failure happen live
 ```
 
 ## Configuration

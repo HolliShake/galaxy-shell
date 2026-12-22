@@ -17,9 +17,105 @@
 #include "galaxy/wayland_internal.h"
 
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <fcntl.h>
 #include <locale.h>
+#include <signal.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
 #include <errno.h>
 #include <dbus/dbus.h>            /* dbus_shutdown: free libdbus caches */
+
+/* ================================================================== */
+/* Session state log — the auto-logout forensics                      */
+/* ================================================================== */
+/*
+ * A compositor session that dies "a few seconds after login" leaves
+ * no evidence: GDM/SDDM throw the session's stderr away, and the
+ * greeter the user lands back on has nothing to show.  Everything
+ * the shell itself knows about its own death — boot, clean exit,
+ * crash signal, failed backend — is therefore appended to
+ *
+ *   ${XDG_STATE_HOME:-$HOME/.local/state}/galaxyshell/session.log
+ *
+ * and Tools/galaxy-session appends the compositor's captured stderr
+ * (wlroots/libseat messages included) to the same file, so the log
+ * tells the whole story.  `galaxy-doctor` prints it. */
+static int g_state_log_fd = -1;
+
+static void state_log_open(void)
+{
+    char dir[512], path[512];
+    const char *xsh = getenv("XDG_STATE_HOME");
+    if (xsh && xsh[0] == '/') {
+        snprintf(dir, sizeof dir, "%s/galaxyshell", xsh);
+    } else {
+        const char *home = getenv("HOME");
+        if (!home || home[0] != '/')
+            return;                    /* nowhere to put it: run without */
+        char local[512], base[512];
+        snprintf(local, sizeof local, "%s/.local", home);
+        mkdir(local, 0700);            /* a fresh account may lack it  */
+        snprintf(base, sizeof base, "%s/.local/state", home);
+        mkdir(base, 0700);            /* EEXIST is fine */
+        snprintf(dir, sizeof dir, "%s/galaxyshell", base);
+    }
+    mkdir(dir, 0700);
+    snprintf(path, sizeof path, "%s/session.log", dir);
+    g_state_log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+}
+
+static void state_log_line(const char *what)
+{
+    if (g_state_log_fd < 0)
+        return;
+    char stamp[24] = "";
+    time_t t = time(nullptr);
+    struct tm tm;
+    if (localtime_r(&t, &tm))
+        strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm);
+    char line[640];
+    int n = snprintf(line, sizeof line, "%s galaxy: %s\n", stamp, what);
+    if (n > 0)
+        (void)write(g_state_log_fd, line, (size_t)n);
+}
+
+/* signal-safe decimal append (no printf family inside a handler) */
+static size_t state_log_append_int(char *dst, size_t n, int v)
+{
+    if (v < 0) { dst[n++] = '-'; v = -v; }
+    if (v == 0) { dst[n++] = '0'; return n; }
+    char tmp[12];
+    int t = 0;
+    while (v && t < 11) { tmp[t++] = (char)('0' + v % 10); v /= 10; }
+    while (t) dst[n++] = tmp[--t];
+    return n;
+}
+
+/* on_crash_signal() — record the crash, then die honestly.  The
+ * handler writes one line with write(2) only (async-signal-safe),
+ * restores the default disposition and re-raises so a core dump and
+ * the DM's crash bookkeeping still happen as they would have. */
+static void on_crash_signal(int sig)
+{
+    if (g_state_log_fd >= 0) {
+        char line[128];
+        size_t n = 0;
+        const char *msg = "compositor crashed with signal ";
+        while (*msg) line[n++] = *msg++;
+        n = state_log_append_int(line, n, sig);
+        line[n++] = '\n';
+        (void)write(g_state_log_fd, line, n);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+/* ================================================================== */
+/* Signals and the event loop                                          */
+/* ================================================================== */
 
 /*
  * on_signal() — SIGINT/SIGTERM handler: only lowers g_running.
@@ -338,13 +434,30 @@ int main(void)
 {
     setlocale(LC_ALL, "");                    /* for UTF-8 text conversion */
 
+    state_log_open();               /* forensics live past the death  */
+    state_log_line("session started");
+
     signal(SIGINT,  on_signal);               /* graceful exit on Ctrl+C   */
     signal(SIGTERM, on_signal);               /* ... and on kill          */
     signal(SIGHUP,  on_signal);               /* reload config (Sec 9) */
 
+    /* crash forensics: the state log gets the signal, then the default
+     * action takes over (core dump / DM crash handling as before) */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_crash_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESETHAND;     /* a second crash runs the default */
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGBUS,  &sa, nullptr);
+    sigaction(SIGFPE,  &sa, nullptr);
+
     if (!backend_wayland_init()) {    /* boots wlroots: backend, renderer,
                                        * scene, seat, xdg-shell, XWayland */
         fprintf(stderr, GALAXY_NAME ": cannot start the Wayland display\n");
+        state_log_line("FATAL: cannot start the Wayland display — "
+                       "see the stderr captured above (wlroots, libseat)");
         return 1;
     }
 
@@ -416,12 +529,18 @@ int main(void)
             break;                             /* a handler asked us to quit */
 
         /* Watch the wl loop, the XWayland connection and every async
-         * system poll's pipe. */
+         * system poll's pipe.  (fd >= FD_SETSIZE would corrupt the
+         * on-stack fd_set: guard the set and complain once instead.) */
         fd_set fds;
         FD_ZERO(&fds);
-        if (wlfd >= 0)
-            FD_SET(wlfd, &fds);
-        int maxfd = wlfd;
+        if (wlfd >= 0) {
+            if (wlfd < FD_SETSIZE)
+                FD_SET(wlfd, &fds);
+            else
+                fprintf(stderr, GALAXY_NAME ": wl fd %d >= FD_SETSIZE; "
+                        "not polled this round\n", wlfd);
+        }
+        int maxfd = wlfd < FD_SETSIZE ? wlfd : -1;
         xfd = tray_fill_fds(&fds);              /* -1 while XWayland is down */
         if (xfd > maxfd)
             maxfd = xfd;
@@ -527,5 +646,6 @@ int main(void)
 
     shutdown_shell();
     fprintf(stderr, GALAXY_NAME ": goodbye\n");
+    state_log_line("clean exit");
     return 0;
 }

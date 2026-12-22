@@ -2050,8 +2050,41 @@ bool galaxy_screenshot_to_png(const char *path)
 }
 
 /* ================================================================== */
-/* The vtable                                                         */
+/* Degraded-start fallback                                            */
 /* ================================================================== */
+
+/* reexec_headless() — replace this process with a pure-headless run.
+ *
+ * The degraded paths (no seat after the retry window, no output after
+ * the wait window, a renderer/allocator that will not come up on the
+ * real GPU) must NOT exit the session: an exit is what the DM reads
+ * as "session over" and answers with the auto-logout.  wlroots 0.18
+ * exposes no public API to attach a headless output to the running
+ * multi-backend — the old code tried exactly that and crashed on the
+ * backend-type assert — so the clean degraded path is a fresh process
+ * on a pure headless backend: re-exec ourselves ONCE with
+ * GALAXY_FORCE_HEADLESS=1.  GALAXY_NO_REEXEC=1 disables the re-exec
+ * (keeps the old fail-and-exit behaviour while debugging); the env
+ * flag itself is the loop guard — a forced run never re-execs.
+ *
+ * Returns only when exec is impossible or re-exec is disabled; the
+ * caller then fails the old way (main() logs it and exits). */
+static void reexec_headless(void)
+{
+    if (getenv("GALAXY_NO_REEXEC") || getenv("GALAXY_FORCE_HEADLESS"))
+        return;                       /* debug escape / loop guard  */
+    char self[4096];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n <= 0)
+        return;
+    self[n] = '\0';
+    fprintf(stderr, GALAXY_NAME ": re-execing headless: %s\n", self);
+    fflush(nullptr);
+    setenv("GALAXY_FORCE_HEADLESS", "1", 1);
+    execl(self, self, (char *)nullptr);
+    fprintf(stderr, GALAXY_NAME ": re-exec failed: %s\n",
+            strerror(errno));
+}
 
 static bool wl_connect(void)
 {
@@ -2087,35 +2120,63 @@ static bool wl_connect(void)
      */
     struct wlr_session *session = nullptr;
     S.backend = nullptr;
-    for (int attempt = 0; attempt < 25 && !S.backend; attempt++) {
-        if (attempt) {
-            fprintf(stderr, GALAXY_NAME
-                    ": retrying backend/seat acquisition (%d/25)...\n",
-                    attempt + 1);
-            /* let udev + logind advance between attempts */
-            wl_event_loop_dispatch(S.loop, 0);
-            usleep(100 * 1000);
-        }
-        S.backend = wlr_backend_autocreate(S.loop, &session);
-    }
-    if (!S.backend) {
-        /* last resort: keep the session alive on the headless backend
-         * — degraded (no real output), but the session does not exit
-         * and log the user out behind their back. */
+    if (getenv("GALAXY_FORCE_HEADLESS")) {
+        /* a degraded re-exec: pure headless, no seat/DRM to acquire */
         fprintf(stderr, GALAXY_NAME
-                ": no seat available; falling back to the headless "
+                ": GALAXY_FORCE_HEADLESS is set; using the headless "
                 "backend (session stays up, degraded)\n");
-        wl_event_loop_dispatch(S.loop, 0);
-        S.backend = wlr_backend_autocreate(S.loop, &session);
-        if (S.backend)
-            wlr_headless_add_output(S.backend, 1280, 720);
+        S.backend = wlr_headless_backend_create(S.loop);
+        if (!S.backend)
+            return false;
+    } else {
+        for (int attempt = 0; attempt < 25 && !S.backend; attempt++) {
+            if (attempt) {
+                fprintf(stderr, GALAXY_NAME
+                        ": retrying backend/seat acquisition (%d/25)...\n",
+                        attempt + 1);
+                /* let udev + logind advance between attempts */
+                wl_event_loop_dispatch(S.loop, 0);
+                usleep(100 * 1000);
+            }
+            S.backend = wlr_backend_autocreate(S.loop, &session);
+        }
+        if (!S.backend) {
+            /* last resort: keep the session alive on the headless
+             * backend — degraded (no real output), but the session
+             * does not exit and log the user out behind their back.
+             *
+             * THE REAL headless backend this time: the old code called
+             * wlr_backend_autocreate again — rebuilding the very
+             * DRM+seat stack that had just failed 25 times, so the
+             * "fallback" failed too — and then handed that
+             * multi-backend to wlr_headless_add_output(), which only
+             * accepts an actual headless backend: an assert (or an
+             * unchecked downcast) crashed the session seconds after
+             * login, which the DM showed as an instant auto-logout.
+             * (No output is added here: the new-output listeners are
+             * not registered yet — the default-output block further
+             * down adds one once they are.) */
+            fprintf(stderr, GALAXY_NAME
+                    ": no seat available; starting the headless "
+                    "backend (session stays up, degraded)\n");
+            wl_event_loop_dispatch(S.loop, 0);
+            S.backend = wlr_headless_backend_create(S.loop);
+            if (!S.backend)
+                return false;
+        }
     }
-    if (!S.backend)
-        return false;
 
     S.renderer = wlr_renderer_autocreate(S.backend);
-    if (!S.renderer)
+    if (!S.renderer) {
+        /* a GPU whose EGL will not initialise used to be an instant
+         * exit — an auto-logout; the surfaceless headless EGL still
+         * works, so degrade instead of dying */
+        fprintf(stderr, GALAXY_NAME
+                ": no renderer on the real GPU; restarting headless "
+                "(session stays up, degraded)\n");
+        reexec_headless();
         return false;
+    }
     wlr_renderer_init_wl_shm(S.renderer, S.display);
 
     if (wlr_renderer_get_texture_formats(S.renderer,
@@ -2124,8 +2185,14 @@ static bool wl_connect(void)
                                                   S.renderer);
 
     S.allocator = wlr_allocator_autocreate(S.backend, S.renderer);
-    if (!S.allocator)
+    if (!S.allocator) {
+        /* same policy as the renderer: degrade, do not log out */
+        fprintf(stderr, GALAXY_NAME
+                ": no allocator on the real GPU; restarting headless "
+                "(session stays up, degraded)\n");
+        reexec_headless();
         return false;
+    }
 
     S.compositor = wlr_compositor_create(S.display, 6, S.renderer);
     wlr_data_device_manager_create(S.display);
@@ -2232,8 +2299,10 @@ static bool wl_connect(void)
     if (S.xwayland && S.xwayland->display_name)
         setenv("DISPLAY", S.xwayland->display_name, false);
 
-    /* the headless smoke test gets a default output */
-    if (wlr_backend_is_headless(S.backend))
+    /* the headless smoke test (or a degraded fallback run) gets a
+     * default output — now that the new-output listeners are up (the
+     * sw/sh guard keeps the re-exec path from adding a second one) */
+    if (wlr_backend_is_headless(S.backend) && sw <= 0)
         wlr_headless_add_output(S.backend, 1280, 720);
 
     /* start the backend and run one dispatch round so outputs are
@@ -2247,24 +2316,32 @@ static bool wl_connect(void)
      * hundreds of milliseconds (DPMS wake-up, MST topology, a slow
      * EDID read); the old single dispatch + fail gave those machines
      * a dead session the DM recycled into an auto-logout.  Bounded
-     * 2 s of polling (10 rounds, 200 ms apart, loop dispatched every
+     * 3 s of polling (15 rounds, 200 ms apart, loop dispatched every
      * round so the new_output signal can land) recovers every case;
-     * after that the headless fallback below keeps the session alive.
+     * after that the headless re-exec fallback keeps the session alive.
      */
-    for (int wait = 0; wait < 10 && (sw <= 0 || sh <= 0); wait++) {
+    for (int wait = 0; wait < 15 && (sw <= 0 || sh <= 0); wait++) {
         wl_event_loop_dispatch(S.loop, 0);
-        if (wait != 9)
+        if (wait != 14)
             usleep(200 * 1000);
     }
-    if (sw <= 0 || sh <= 0 && !wlr_backend_is_headless(S.backend)) {
-        /* no real output answered: stay alive degraded — a session
-         * that exits here bounces the user straight back to the
-         * greeter ("auto logout"), which is what we are fixing. */
+    if ((sw <= 0 || sh <= 0) && !wlr_backend_is_headless(S.backend)) {
+        /* No real output answered — and the backend here is the DRM
+         * multi-backend from autocreate, NOT a headless one: the old
+         * code called wlr_headless_add_output() on it, which only
+         * accepts an actual headless backend — the assert (or the
+         * unchecked downcast on NDEBUG builds) crashed the session,
+         * and the user saw the crash as "auto logout a few seconds
+         * after login".  wlroots 0.18 offers no public API to attach
+         * a headless output to the running multi-backend, so the safe
+         * degraded path is reexec_headless(): a fresh process on a
+         * pure headless backend, loop-guarded by the env flag.
+         * (Note the explicit parens: the old condition relied on
+         * && binding tighter than || and mis-fired on headless.) */
         fprintf(stderr, GALAXY_NAME
-                ": no output answered; adding a headless one (session "
-                "stays up, degraded)\n");
-        wlr_headless_add_output(S.backend, 1280, 720);
-        wl_event_loop_dispatch(S.loop, 0);
+                ": no output answered; restarting headless "
+                "(session stays up, degraded)\n");
+        reexec_headless();          /* execs, or falls through to fail */
     }
     if (sw <= 0 || sh <= 0) {           /* still nothing: last resort */
         fprintf(stderr, GALAXY_NAME ": no output available\n");

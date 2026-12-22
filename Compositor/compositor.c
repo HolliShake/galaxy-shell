@@ -832,18 +832,25 @@ static void frost_refresh(Frost *f)
         unsigned lift_r = (unsigned)(panel.r * 255.0 + 0.5);
         unsigned lift_g = (unsigned)(panel.g * 255.0 + 0.5);
         unsigned lift_b = (unsigned)(panel.b * 255.0 + 0.5);
-        for (size_t p = 0; p < (size_t)tw * th; p++) {
-            uint32_t px = data[p];
-            unsigned a = (px >> 24) & 0xff, r = (px >> 16) & 0xff,
-                     g = (px >> 8) & 0xff, b = px & 0xff;
-            unsigned lum = (r * 30 + g * 59 + b * 11) / 100;
-            r = (r * 80 + lum * 20) / 100;               /* desaturate */
-            g = (g * 80 + lum * 20) / 100;
-            b = (b * 80 + lum * 20) / 100;
-            r = (r * 80 + lift_r * 20) / 100;            /* lift       */
-            g = (g * 80 + lift_g * 20) / 100;
-            b = (b * 80 + lift_b * 20) / 100;
-            data[p] = (a << 24) | (r << 16) | (g << 8) | b;
+        /* stride-aware walk: cairo may pad a row (stride > width), so
+         * the pixels live at data + y*stride — the old flat
+         * tw*th loop interpreted the padding as pixels whenever the
+         * stride differed from the width. */
+        for (int y = 0; y < th; y++) {
+            uint32_t *row = data + (size_t)y * stride;
+            for (int x = 0; x < tw; x++) {
+                uint32_t px = row[x];
+                unsigned a = (px >> 24) & 0xff, r = (px >> 16) & 0xff,
+                         g = (px >> 8) & 0xff, b = px & 0xff;
+                unsigned lum = (r * 30 + g * 59 + b * 11) / 100;
+                r = (r * 80 + lum * 20) / 100;           /* desaturate */
+                g = (g * 80 + lum * 20) / 100;
+                b = (b * 80 + lum * 20) / 100;
+                r = (r * 80 + lift_r * 20) / 100;        /* lift       */
+                g = (g * 80 + lift_g * 20) / 100;
+                b = (b * 80 + lift_b * 20) / 100;
+                row[x] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
         }
 
         /* AURORA FROST: after the vibrancy lift, blend a subtle

@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# galaxy-doctor — post-bounce diagnostics for a GalaxyShell session.
+#
+# "The session logged me out a few seconds after login" has a short
+# list of causes (missing runtime library, seat/logind denial, EGL
+# failure on the GPU, no output, a compositor crash), and until now
+# none of them left a trace: the DM discards the session's stderr.
+# The compositor and Tools/galaxy-session now append everything to
+#   ~/.local/state/galaxyshell/session.log
+# and this script collects that log plus the machine's own story
+# (linker resolution, logind session, DRI nodes, wlroots build) into
+# one report with a verdict per check.
+#
+# Run it from a TTY (Ctrl+Alt+F3) or any other desktop after the
+# bounce:   galaxy-doctor            (assumes /usr/bin/galaxy)
+#           galaxy-doctor ./galaxy   (a dev-tree binary)
+set -u
+export PATH="${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+
+say()  { printf '%s\n' "$*"; }
+hdr()  { printf '\n== %s ==\n' "$*"; }
+bad()  { printf '  [X] %s\n' "$*"; problems=$((problems + 1)); }
+warn() { printf '  [!] %s\n' "$*"; warnings=$((warnings + 1)); }
+ok()   { printf '  [ok] %s\n' "$*"; }
+info() { printf '  .. %s\n' "$*"; }
+
+problems=0 warnings=0
+
+galaxy_bin="${1:-}"
+if [[ -z "$galaxy_bin" ]]; then
+    for candidate in /usr/local/bin/galaxy /usr/bin/galaxy \
+            "$(dirname "${BASH_SOURCE[0]}")/galaxy" ./galaxy; do
+        if [[ -x "$candidate" ]]; then
+            galaxy_bin="$candidate"
+            break
+        fi
+    done
+fi
+
+say "GalaxyShell doctor — $(date '+%Y-%m-%d %H:%M:%S')"
+say "kernel $(uname -r) on $(uname -m)"
+[[ -n "$galaxy_bin" ]] && say "binary: $galaxy_bin" || say "binary: NOT FOUND"
+
+# --- 1. the binary and its runtime libraries --------------------------
+hdr "binary and shared libraries"
+if [[ -z "$galaxy_bin" ]]; then
+    bad "no galaxy binary found (sudo make install PREFIX=/usr ?)"
+else
+    ok "found: $galaxy_bin"
+    if ! missing=$(ldd "$galaxy_bin" 2>/dev/null | sed -n 's/^\s*\(.*\) => not found\s*$/\1/p'); then
+        warn "ldd failed on the binary"
+    elif [[ -n "$missing" ]]; then
+        while IFS= read -r lib; do
+            bad "library not found at RUNTIME: $lib"
+        done <<<"$missing"
+        info "the build linked it, the loader cannot: usually wlroots"
+        info "installed under /usr/local without ldconfig, or a newer"
+        info "libwlroots soname — check 'ldconfig -p | grep wlroots'"
+    else
+        ok "every library the dynamic loader needs resolves"
+        ldd "$galaxy_bin" 2>/dev/null |
+            sed -n 's/^\s*libwlroots[^ ]* => \(.*\) (0x.*$/\1/p' |
+            head -1 | while IFS= read -r lib; do
+                info "wlroots: $lib"
+            done
+    fi
+fi
+
+# --- 2. the session's own log — the whole point -----------------------
+hdr "session log (the compositor's own words)"
+state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+state_log="$state_home/galaxyshell/session.log"
+if [[ -r "$state_log" ]]; then
+    say "  last 50 lines of $state_log:"
+    say "  ----------------------------------------------------------"
+    tail -n 50 "$state_log" | sed 's/^/  /'
+    say "  ----------------------------------------------------------"
+    if grep -q 'crashed with signal' "$state_log"; then
+        bad "the compositor CRASHED — see the signal lines above;"
+        info "reproduce with core dumps for a backtrace:"
+        info "  ulimit -c unlimited; systemd-coredump or gdb on the core"
+        info "  (or run 'galaxy' from a TTY to watch it die live)"
+    fi
+    if grep -q 'FATAL: cannot start the Wayland display' "$state_log"; then
+        bad "the compositor could not boot wlroots — the stderr right"
+        info "above the FATAL line names the missing piece (seat, EGL,"
+        info "renderer, socket); fix that and the logout disappears"
+    fi
+    if grep -q 'restarting headless' "$state_log"; then
+        warn "the session degraded to the headless backend (no seat or"
+        info "no output answered): the session stays up but shows"
+        info "nothing on the real screen — seat/DRM/GPU problem, see"
+        info "the log lines around it"
+    fi
+else
+    warn "no session log yet: $state_log"
+    info "it appears after the first run of the new galaxy-session"
+fi
+
+# --- 3. the seat: logind session and DRI nodes ------------------------
+hdr "seat and GPU"
+if command -v loginctl >/dev/null 2>&1; then
+    if my_session=$(loginctl --no-legend list-sessions 2>/dev/null |
+            awk -v me="$(id -un)" '$3 == me {print $1; exit}'); then
+        if [[ -n "$my_session" ]]; then
+            ok "logind session: $my_session"
+            loginctl show-session "$my_session" 2>/dev/null |
+                grep -E '^(State|Type|Class|Active|Seat|VTNr)=' |
+                sed 's/^/  .. /'
+        else
+            warn "no logind session for this user (normal from a TTY"
+            info "login; from inside the desktop it is not)"
+        fi
+    fi
+else
+    warn "loginctl not available"
+fi
+dri_found=0
+for node in /dev/dri/*; do
+    [[ -e "$node" ]] || continue
+    dri_found=1
+    driver=""
+    for link in /sys/class/drm/"${node##*/}"/device/driver; do
+        driver=$(readlink "$link" 2>/dev/null) && driver=${driver##*/}
+    done
+    if [[ -r "$node" && -w "$node" ]]; then
+        ok "$node (driver: ${driver:-?}) is readable+writable"
+    else
+        warn "$node not readable/writable by this user"
+        info "inside a real logind session that is normal (the"
+        info "compositor gets them via DRM master, not directly)"
+    fi
+done
+(( dri_found )) || warn "no /dev/dri nodes — software rendering only"
+if grep -qrn amdgpu /sys/class/drm/*/device/driver 2>/dev/null; then :; fi
+for d in /sys/class/drm/card*/device/driver; do
+    [[ -L "$d" ]] && info "GPU driver: $(readlink "$d" | sed 's|.*/||')"
+done 2>/dev/null | sort -u | head -3
+
+# --- 4. the wlroots/wayland stack versions ----------------------------
+hdr "wlroots stack"
+if command -v pkg-config >/dev/null 2>&1; then
+    for mod in wlroots-0.18 wlroots wayland-client wayland-server \
+            wayland-protocols; do
+        ver=$(pkg-config --modversion "$mod" 2>/dev/null) || continue
+        info "$mod ${ver}"
+    done
+fi
+ldconfig -p 2>/dev/null | grep -i wlroots | sed 's/^/  .. /' | head -5
+if ! ldconfig -p 2>/dev/null | grep -q libwlroots; then
+    bad "no libwlroots in the loader cache — the compositor cannot start"
+    info "build wlroots 0.18 from source and run 'sudo ldconfig', or:"
+    info "  sudo apt install libwlroots-0.18-1  (if 26.04 ships it)"
+fi
+
+# --- 5. runtime dir + journal hints ------------------------------------
+hdr "runtime dir and journal"
+rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -d "$rt" && -O "$rt" ]]; then
+    perms=$(stat -c '%a' "$rt")
+    [[ "$perms" == "700" ]] && ok "$rt (0700)" ||
+        warn "$rt perms $perms (logind wants 0700)"
+else
+    bad "runtime dir missing or not owned: $rt"
+fi
+say "  journal hints (run these yourself):"
+say "    journalctl -b --user -t galaxy -n 200"
+say "    journalctl -b _COMM=galaxy -n 200"
+say "    journalctl -b -u gdm -n 100        # the DM's side of the story"
+
+# --- verdict ----------------------------------------------------------
+hdr "verdict"
+say "  problems: $problems   warnings: $warnings"
+if (( problems == 0 )); then
+    say "  Nothing fatal found by the static checks — the session log"
+    say "  above is the authoritative record of why a session died."
+else
+    say "  Fix the [X] items above, then log into GalaxyShell again."
+fi
+exit $(( problems > 0 ? 1 : 0 ))

@@ -438,4 +438,62 @@ if [[ -n "$galaxy_dir" && "$galaxy_dir" == /* ]]; then
     esac
 fi
 
-exec "$galaxy_bin" "$@"
+# --- session forensics: keep the compositor's own words ---------------
+# GDM/SDDM discard the session's stderr, so when the compositor dies
+# "a few seconds after login" the reason (a wlroots/libseat/EGL error,
+# a crash report from main.c's signal handlers) vanishes with it and
+# the user sees only an auto-logout.  The compositor's own state log
+# (~/.local/state/galaxyshell/session.log) gets everything:
+#   * its stderr/stdout, verbatim — the wlroots boot messages included
+#   * a start line and an end line with the real exit status
+# `galaxy-doctor` prints the file after the bounce.
+state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+state_dir="$state_home/galaxyshell"
+state_log="$state_dir/session.log"
+if mkdir -p "$state_dir" 2>/dev/null; then
+    printf '%s session start: galaxy=%s uid=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$galaxy_bin" "$uid" \
+        >>"$state_log" 2>/dev/null || state_log=""
+else
+    state_log=""
+fi
+
+forward_signal() {
+    [[ -n "${galaxy_pid:-}" ]] || return 0
+    kill -s "$1" "$galaxy_pid" 2>/dev/null || true
+}
+trap 'forward_signal TERM' TERM
+trap 'forward_signal INT' INT
+trap 'forward_signal HUP' HUP
+
+if [[ -n "$state_log" ]]; then
+    "$galaxy_bin" "$@" >>"$state_log" 2>&1 &
+else
+    "$galaxy_bin" "$@" &
+fi
+galaxy_pid=$!
+rc=0
+wait "$galaxy_pid" || rc=$?
+# a trapped signal interrupts wait() before the child is reaped —
+# forward the signal, then wait once more for the real exit status
+if (( rc > 128 )) && kill -0 "$galaxy_pid" 2>/dev/null; then
+    wait "$galaxy_pid" || rc=$?
+fi
+trap - TERM INT HUP
+
+if [[ -n "$state_log" ]]; then
+    if (( rc >= 128 )); then
+        printf '%s session end: killed by signal %d\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" $(( rc - 128 )) \
+            >>"$state_log" 2>/dev/null || true
+    else
+        printf '%s session end: exit=%d\n' \
+            "$(date '+%Y-%m-%d %H:%M:%S')" "$rc" \
+            >>"$state_log" 2>/dev/null || true
+    fi
+    if (( rc != 0 )); then
+        printf 'galaxy-session: compositor exited %d — reason captured in %s\n' \
+            "$rc" "$state_log" >&2
+    fi
+fi
+exit "$rc"
