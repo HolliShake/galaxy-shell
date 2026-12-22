@@ -45,6 +45,7 @@
 #include "galaxy/default_config_value.h"
 
 #include <wlr/backend.h>
+#include <wlr/backend/session.h>
 #include <wlr/backend/x11.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/backend/headless.h>
@@ -87,6 +88,7 @@
 #include <wlr/xwayland/xwayland.h>
 #include <xkbcommon/xkbcommon-names.h>
 #include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <cairo/cairo.h>
 #include <drm_fourcc.h>
@@ -1455,8 +1457,15 @@ static void x11_fullscreen_host(void)
  */
 static void galaxy_x11_fill_screens(void)
 {
-    if (!getenv("DISPLAY"))
-        return;                     /* nothing nested anywhere      */
+    /* DISPLAY may be our own XWayland, which cannot answer until the
+     * event loop runs. Only touch X when an output is actually nested. */
+    bool nested_x11 = false;
+    GalaxyOutputNode *probe;
+    wl_list_for_each(probe, &S.outputs, link)
+        if (wlr_output_is_x11(probe->output))
+            nested_x11 = true;
+    if (!nested_x11)
+        return;
     Display *host = XOpenDisplay(nullptr);
     if (!host)
         return;
@@ -1649,6 +1658,8 @@ static bool consumed_take(uint32_t key)
     return false;
 }
 
+static struct wlr_session *s_session;
+
 static void kbds_key_notify(struct wl_listener *listener, void *data)
 {
     (void)listener;
@@ -1675,6 +1686,16 @@ static void kbds_key_notify(struct wl_listener *listener, void *data)
         .unicode = (mods & GMOD_CONTROL) ? 0 : unicode,
         .modifiers = mods,
     };
+
+    if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+            sym >= XKB_KEY_XF86Switch_VT_1 &&
+            sym <= XKB_KEY_XF86Switch_VT_12) {
+        if (s_session)
+            wlr_session_change_vt(s_session,
+                                  sym - XKB_KEY_XF86Switch_VT_1 + 1);
+        consumed_add(event->keycode);
+        return;
+    }
 
     if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         /* the keyboard grab (launcher / lock / polkit / alt-tab):
@@ -2329,6 +2350,8 @@ static bool wl_connect(void)
             }
             S.backend = wlr_backend_autocreate(S.loop, &session);
         }
+        if (!S.backend && getenv("GALAXY_SESSION"))
+            return false;   /* real login: fail back to the greeter */
         if (!S.backend) {
             /* last resort: keep the session alive on the headless
              * backend — degraded (no real output), but the session
@@ -2355,6 +2378,7 @@ static bool wl_connect(void)
         }
     }
 
+    s_session = session;
     S.renderer = wlr_renderer_autocreate(S.backend);
     if (!S.renderer) {
         /* a GPU whose EGL will not initialise used to be an instant
@@ -2438,6 +2462,8 @@ static bool wl_connect(void)
         }
     }
 
+    wlr_keyboard_set_repeat_info(&S.kbds->keyboard, 25, 600);
+    wlr_seat_set_keyboard(S.seat, &S.kbds->keyboard);
     S.on.kbds_key.notify = kbds_key_notify;
     wl_signal_add(&S.kbds->keyboard.events.key, &S.on.kbds_key);
     S.on.kbds_mods.notify = kbds_mods_notify;

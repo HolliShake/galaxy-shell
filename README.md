@@ -272,15 +272,17 @@ galaxy-doctor                 # checks /usr/bin/galaxy
 galaxy-doctor ~/galaxyshell/galaxy   # a dev-tree binary
 ```
 
-Degraded starts are logged and kept alive, never silently exited: if the
-seat does not appear within the retry window the session runs on a real
+Degraded starts are logged and kept alive for direct/development runs: if
+the seat does not appear within the retry window the shell uses a real
 *headless* backend (wlroots 0.18 has no API to attach headless outputs to
 the running multi-backend — the shell re-execs itself once with
-`GALAXY_FORCE_HEADLESS=1` and stays up, degraded); the same applies to a
-missing renderer/allocator on an exotic GPU.  `GALAXY_NO_REEXEC=1`
-restores the old fail-and-exit behaviour when debugging a real seat
-problem, and a crash always re-raises the signal after logging it, so
-core dumps still work:
+`GALAXY_FORCE_HEADLESS=1`); the same applies to a missing renderer,
+allocator or output. The `galaxy-session` launcher sets
+`GALAXY_SESSION=1`, which disables that fallback so a real login fails
+back to the display manager instead of leaving the user with a blank
+headless session. `GALAXY_NO_REEXEC=1` also disables re-exec for debugging,
+and a crash always re-raises the signal after logging it, so core dumps
+still work:
 
 ```sh
 ulimit -c unlimited     # then reproduce the logout and gdb the core

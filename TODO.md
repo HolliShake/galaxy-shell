@@ -246,7 +246,7 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 - [x] `data-control` global created (external clipboard managers work against the shell); the shell's own clipboard-history applet is still open
 - [x] `text-input-v3` and `input-method-v2` globals created (IME clients can connect); the shell's own fields do not consume IME yet
 - [x] Global shortcuts: the compositor's own `[keys]` config (portal GlobalShortcuts remains open)
-- [x] Protocol detection: wlroots' autocreate + headless fallback; graceful degradation is structural (pixman renderer, XWayland no-ops)
+- [x] Protocol detection: wlroots' autocreate + headless fallback for direct runs; `GALAXY_SESSION=1` fails back to the display manager instead of starting headless when login setup fails; graceful degradation is structural (pixman renderer, XWayland no-ops)
 - [x] XWayland: built-in (tray host + XSETTINGS + ICCCM), documented in BACKEND.md
 
 ## 11. Quality, packaging and documentation (ongoing)

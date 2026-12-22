@@ -5,6 +5,11 @@ warn() {
     printf 'galaxy-session: %s\n' "$*" >&2
 }
 
+if [[ "${XDG_SESSION_TYPE:-}" == x11 ]]; then
+    warn "this GalaxyShell build is Wayland only; pick the Wayland session in your display manager"
+    exit 77
+fi
+
 script_path="${BASH_SOURCE[0]}"
 if [[ "$script_path" != */* ]]; then
     script_path=$(command -v -- "$script_path") || {

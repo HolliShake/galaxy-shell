@@ -381,6 +381,7 @@ install: all
 	        $(DESTDIR)$(DATADIR)/galaxyshell/default_config_value.h
 	install -d $(DESTDIR)$(DATADIR)/wayland-sessions
 	install -m 644 Data/galaxyshell.desktop $(DESTDIR)$(DATADIR)/wayland-sessions/
+	rm -f $(DESTDIR)$(DATADIR)/xsessions/galaxyshell.desktop
 	install -d $(DESTDIR)$(DATADIR)/applications
 	install -m 644 Data/galaxyshell-settings.desktop $(DESTDIR)$(DATADIR)/applications/
 	install -m 644 Data/galaxyshell-screenshot.desktop $(DESTDIR)$(DATADIR)/applications/
