@@ -134,7 +134,9 @@ build wlroots 0.18 from source into `/usr/local` (meson + libliftoff-dev +
 libdisplay-info-dev) and point `PKG_CONFIG_PATH` at it. The
 `wayland-scanner` protocol-header gap noted below applies on Debian and
 Ubuntu alike — both skip the generated `-protocol.h` files from the
-wlroots package, so `make GALAXY_PROTO=$PWD/proto` is the norm there.
+wlroots package. The Makefile checks `/usr/include`,
+`.build/wayland-protocols`, and `proto` for generated headers automatically.
+If you generate them elsewhere, set `GALAXY_PROTO` to that directory.
 `make check-deps` verifies everything resolves before compiling.
 
 Install the matching development packages using your distribution's package
@@ -159,7 +161,7 @@ for xml in stable/xdg-shell/xdg-shell \
   name=$(basename $xml)-protocol.h
   wayland-scanner server-header /usr/share/wayland-protocols/$xml.xml $name
 done
-cd .. && make GALAXY_PROTO=$PWD/proto galaxy
+cd .. && make galaxy
 ```
 
 zlib is **not** required at build time: the icon loader dlopens `libz.so.1`,

@@ -19,12 +19,9 @@ PKG_CONFIG ?= pkg-config
 PKG_MODULES := wlroots-0.18 wayland-server xkbcommon dbus-1 cairo pangocairo fontconfig pixman-1 x11 xext xcb-icccm xcb-res
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
-# wlroots' headers include the generated Wayland protocol headers
-# (xdg-shell-protocol.h & friends); most distros ship them inside the
-# wlroots or wayland-protocols packages — where they don't, drop the
-# generated files into a directory of their own and point GALAXY_PROTO
-# at it.
-GALAXY_PROTO ?= /usr/include
+# wlroots' headers include generated Wayland protocol headers. Prefer
+# system-installed headers, then the repo-local generated-header folders.
+GALAXY_PROTO ?= $(if $(wildcard /usr/include/xdg-shell-protocol.h),/usr/include,$(if $(wildcard .build/wayland-protocols/xdg-shell-protocol.h),.build/wayland-protocols,$(if $(wildcard proto/xdg-shell-protocol.h),proto,/usr/include)))
 CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude -I$(GALAXY_PROTO) $(INCLUDES) \
 	     -DWLR_USE_UNSTABLE -D_GNU_SOURCE \
 	     -DGALAXY_DATA_DIR='"$(DATADIR)"'
