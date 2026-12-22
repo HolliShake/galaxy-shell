@@ -47,7 +47,7 @@ Cairo/Pango canvas. Keep this boundary intact for future backends.
 - [x] Bridge the fixed Gruvbox-dark palette into `GalaxyColor`/Cairo
 - [x] Share rounded rectangle and chip drawing through the canvas helpers
 - [x] (PRIORITY) Glass surface: draw the background with Cairo gradients and alpha; keep compositor blur as the optional backdrop effect.  Done: `panel.alpha` (0..100, default 0 = today's opaque bar) paints the bar background as a vertical `gdraw_gradient` with that alpha through the Cairo canvas; with `[material] blur` the compositor frosts the backdrop behind the translucent bar (both render paths); non-composited mode falls back to opaque automatically
-- [x] (PRIORITY) Enhance frosted blur effects (currently not visible).  Two causes fixed: the panel was excluded from the blur set entirely (now frosted when translucent, gated on `panel.alpha` and `material.blur`), and the OSD/toast frost was drawn at hard-coded full strength (now multiplied by the window's fade alpha, so it fades WITH the bubble instead of lingering)
+- [x] (PRIORITY) Enhance frosted blur effects (currently not visible).  Two causes fixed: the panel was excluded from the blur set entirely (now frosted when translucent, gated on `panel.alpha` and `material.blur`), and the OSD/toast frost was drawn at hard-coded full strength (now multiplied by the window's fade alpha, so it fades WITH the bubble instead of lingering).  Regression fix: Wayland frost backdrops are mapped when created; disabled scene nodes had left translucent popovers without their blur layer.
 - [x] (PRIORITY) Make the aurora frosted blur respect border radius.  Done this round: `compositor_set_glass_radius()` (Compositor/compositor.c) attaches each frost with the glass surface's OWN corner radius — dock 18 px, popovers/menus/calendar/OSD/launcher/Settings 16 px, the overflow strip 12 px, the full-bleed bar square — and `frost_refresh()` clears the frost canvas then clips the upscale to the same rounded rect (radius scaled into the downsized image's coordinates), so the blurred backdrop and the aurora wash it carries end exactly at the rounded edge; verified visually on the previous round's screenshot (a square blurred sheet leaked past the launcher's corner)
 - [x] (PRIORITY) One frosted blur level for every UI element.  Done this round: ONE veil — `theme_glass_veil()` (gdraw call sites) / `pal_glass_veil()` (legacy `win_*` call sites) — `PAL_PANEL` at a single `GLASS_VEIL_A8` (0xb4) painted by the dock, the popovers, the session menu, the notification centre, the calendar, the OSD bubbles, the launcher (was 0xd0: the frost read smothered) and Settings (was 0xf2: nearly opaque); the panel bar derives its veil from `[panel] alpha` (default 70 ≈ the same level) over the same `PAL_PANEL` role, so panel + every popup read at one frost strength
 - [x] (PRIORITY) Palette follows the uploaded design sheet exactly.  Done this round: every hex re-sampled from the uploaded "Dark Mode Design" sheet (drifted accents corrected: dark amber `fbbf24`→`fbbe25`, cyan `22d3ee`→`21d3ed`, red `f87171`→`f87072`; light amber/cyan/red likewise), the sheet's three missing accents added as `PAL_GREEN`/`PAL_PINK`/`PAL_LIME`, the panel background now reads `PAL_PANEL` (the sheet's panel-surface swatch), and the active workspace pill is the sheet's blue selection chip (`PAL_PRIMARY` fill + `PAL_ON_PRIMARY` text; `Docs/PALETTE.md` regenerated)
@@ -180,13 +180,13 @@ Currently audio/network rely on `pactl`/`amixer` and `nm-applet`/`pasystray`.
 - [x] Skip compositor frames when the scene is idle
 - [x] GLX damaged-region rendering: SUPERSEDED — wlroots' scene graph damage-tracks every frame; the X11 GL path is gone
 - [x] (PRIORITY) Make the selection box transparent when selecting multiple files with the mouse.  Client-side translucent rubber bands were verified pixel-exact through the compositor (both 24-bit and ARGB32 visuals, both render paths) and `Tests/selbox-test.c` + the smoke "selection box" pixel assertion now lock that translucency against regressions.  REMAINS: rubber bands drawn directly ON THE ROOT window (legacy XOR rubber bands, desktop-mode file managers drawing on the root) still cannot show through the manual-redirect composition — the GL path repaints the full root every frame; supporting them needs the "Limit GLX scene rendering to damaged regions" item below
-- [x] Vsync/Present: SUPERSEDED — wlroots presents on the output frame clock (`wlr_scene_output_build_state` + commit); `[compositor] fps_cap` now also caps `galaxy_refresh_interval_us()` (it was a dead key before)
+- [x] Vsync/Present: SUPERSEDED — wlroots presents on the output frame clock (`wlr_scene_output_commit` owns scene damage bookkeeping and frame completion); `[compositor] fps_cap` now also caps `galaxy_refresh_interval_us()` (it was a dead key before)
 - [x] Per-window opacity (`_NET_WM_WINDOW_OPACITY`)
 - [x] Window snapping (half/quarter screen) and edge tiling
 - [x] Per-window rules (workspace, floating, size) in config.  `Window/rules.c` (previously unwired) is built and called from wm_manage(): `[rules]` in galaxy.conf matches WM_CLASS and applies `workspace N`, `floating`, `sticky`, `size WxH` before the first map.
 - [x] Configurable keybindings in `galaxy.conf`
 - [x] Configurable workspace count
-- [x] Configurable titlebar position (`top` or `left`) with live geometry and saved Settings state
+- [x] Configurable titlebar position (`top` or `left`) with live geometry and saved Settings state; Wayland client-decoration surfaces are mapped when created so the frame and titlebar render.
 - [x] Stable client anchoring inside frame decorations
 - [x] (PRIORITY) Make the window decoration title-bar icon use the correct default application icon or follow the configured icon theme.  `taskbar_icon_draw` now resolves, in order: the desktop-entry themed icon (the dock's own identity machinery), `_NET_WM_ICON` pixels, a themed icon by WM_CLASS — dock, dock previews and both titlebar positions share one cached resolution per client; only clients with no findable icon fall to the letter tile
 - [x] Flicker-resistant drag/move snapshots and immediate compositor repaint
@@ -265,19 +265,36 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 - [x] Update README.md and MEMORY.md with every landed feature (this round's entry included)
 - [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface
 
+## 12. Production login/session blockers (P0)
+
+All issues below remain open until verified fixed in the target login environment. Full
+evidence, safe recovery steps and deployment constraints are documented in
+[PRIORITYPROBLEMS.md](./PRIORITYPROBLEMS.md).
+
+- [ ] (PRIORITY) Fix the Wayland startup deadlock: `wl_connect()` calls `galaxy_x11_fill_screens()` before the event loop can service XWayland; only probe X when a nested X11 output exists, and verify panel, dock and notifications initialize.
+- [ ] (PRIORITY) Restore keyboard input in Wayland apps: set the wlroots seat keyboard and repeat info, then verify keymap events, typing and repeat.
+- [ ] (PRIORITY) Add VT switching for Ctrl+Alt+F3 by routing XF86 VT keysyms through the active wlroots session; verify on hardware.
+- [ ] (PRIORITY) Resolve the SDDM hang: investigate the busy GPU device and prevent a real `GALAXY_SESSION=1` login from silently falling back to an invisible headless session.
+- [ ] (PRIORITY) Prevent the Wayland-only build from starting nested in X11: remove the stale GalaxyShell X11 session entry on install and reject `XDG_SESSION_TYPE=x11` in `galaxy-session`.
+- [ ] (PRIORITY) Diagnose and fix the compositor segfault from a current build using a captured backtrace; the existing report is from an older run and the cause is unknown.
+- [ ] (PRIORITY) Reproduce and diagnose the owner-reported transparent/invisible shell surfaces and missing keyboard/mouse input; cause unknown.
+- [ ] (PRIORITY) Diagnose and fix the X11 shell session unexpectedly logging out and returning to the display manager login screen; owner-reported, cause unknown and not yet reproduced.
+- [ ] (PRIORITY) Ensure GalaxyShell sessions work with Greetd, LightDM, SDDM, GDM and other display managers; document any manager-specific setup and verify login and logout behavior.
+
 ---
 
 ## Suggested order
 
-1. Cairo drawing layer for panels, taskbar (section 0)
-2. StatusNotifierItem (section 1)
-3. Backend and canvas abstraction (section 2), building on the Cairo canvas from step 1
-4. Multi-monitor support (section 3)
-5. logind, UPower, lock screen, polkit agent (section 4)
-6. Notification actions and icons (section 5)
-7. GLX dirty-region rendering (section 7)
-8. Native applets and IPC (sections 6, 9)
-9. Wayland backend (section 10)
-10. Custom wallpaper selection and KDE/Qt theme integration (section 8)
+1. Production login/session blockers (section 12)
+2. Cairo drawing layer for panels, taskbar (section 0)
+3. StatusNotifierItem (section 1)
+4. Backend and canvas abstraction (section 2), building on the Cairo canvas from step 1
+5. Multi-monitor support (section 3)
+6. logind, UPower, lock screen, polkit agent (section 4)
+7. Notification actions and icons (section 5)
+8. GLX dirty-region rendering (section 7)
+9. Native applets and IPC (sections 6, 9)
+10. Wayland backend (section 10)
+11. Custom wallpaper selection and KDE/Qt theme integration (section 8)
 
 Sections 0, 1, 4 and 5 are mostly backend-independent, so they carry over unchanged to a Wayland backend later.
