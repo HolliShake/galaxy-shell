@@ -5,7 +5,7 @@
  * built on libdbusmenu/libappindicator (pasystray, nm-applet, Chromium,
  * ...) is clicked: those apps do not draw their menus, they publish a
  * com.canonical.dbusmenu object and expect the tray host to render it.
- * GalaxyShell can draw it itself (Applets/sni_menu.c, the Gruvbox
+ * GalaxyShell can draw it itself (Applets/sni_menu.c, the
  * canvas) — but a GTK app's menu only looks right in that GTK theme,
  * so when this helper is available the menu is handed over here and
  * shown as a real GtkMenu: fonts, checkmarks, radio groups, hover

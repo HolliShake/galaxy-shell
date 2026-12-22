@@ -77,9 +77,15 @@ static void session_menu_paint(void)
     if (!s_mapped)
         return;
 
-    gdraw_round_rect(s_window, theme_color(PAL_FRAME_BG),
-                     theme_color(PAL_FRAME),
-                     0, 0, SESSION_MENU_W, SESSION_MENU_H, 12);
+    /* frost-glass card with a softer 16 px corner — the same styling
+     * as the notification center and calendar (one visual language
+     * for every popover, this round's [4] polish) — now painted with
+     * the UNIFIED glass veil: the sheet's panel colour at the one
+     * shared 0xb4 level, so the frost reads at the same strength as
+     * the bar, the dock and every other glass surface. */
+    gdraw_round_rect(s_window, theme_glass_veil(),
+                     theme_color_alpha(PAL_FRAME, 0x80),
+                     0, 0, SESSION_MENU_W, SESSION_MENU_H, 16);
     GFont *title_font = gfont_get(FONT_PANEL_BOLD);
     GFont *body_font = gfont_get(FONT_OSD_BODY);
 
@@ -96,7 +102,7 @@ static void session_menu_paint(void)
                 ? theme_color_alpha(PAL_DANGER, 0x20)
                 : theme_color_alpha(PAL_PRIMARY, 0x14);
             gdraw_round_rect(s_window, accent, (GalaxyColor){0},
-                             10, y, SESSION_MENU_W - 20, 30, 9);
+                             10, y, SESSION_MENU_W - 20, 30, 10);
             GalaxyColor icon_color = actions[i] == SESSION_ACTION_SHUTDOWN
                 ? theme_color(PAL_DANGER) : theme_color(PAL_TEXT);
             draw_action_icon_badge(s_window, actions[i], 15, y + 4,
@@ -116,9 +122,9 @@ static void session_menu_paint(void)
     draw_action_icon_badge(s_window, action, 14, 8, 26, 16, icon_color);
     gdraw_text(s_window, title_font, 48, 28, prompt, theme_color(PAL_TEXT));
     gdraw_round_rect(s_window, theme_color(PAL_PANEL), theme_color(PAL_FRAME),
-                     10, 72, 96, 34, 9);
+                     10, 72, 96, 34, 10);
     gdraw_round_rect(s_window, theme_color_alpha(PAL_DANGER, 0x35),
-                     theme_color(PAL_DANGER), 118, 72, 100, 34, 9);
+                     theme_color(PAL_DANGER), 118, 72, 100, 34, 10);
     draw_centered(s_window, body_font, "Cancel", 10, 94, 96,
                   theme_color(PAL_TEXT));
     draw_centered(s_window, body_font, action_label(action),
@@ -207,9 +213,11 @@ void session_menu_toggle(int anchor_x, int anchor_w)
         y = 8;
     backend_surface_move(s_window, x, y);
     backend_surface_raise(s_window);
-    /* the frosted backdrop (macOS/Hyprland glass) behind the menu */
+    /* the frosted backdrop (macOS/Hyprland glass) behind the menu,
+     * clipped to the menu's own 16 px corner radius */
     if (g_composite && g_have_argb)
-        compositor_set_glass(s_window, x, y, SESSION_MENU_W, SESSION_MENU_H);
+        compositor_set_glass_radius(s_window, x, y, SESSION_MENU_W,
+                                     SESSION_MENU_H, 16);
     backend_surface_map(s_window);
     s_mapped = true;
     s_confirm = SESSION_ACTION_NONE;

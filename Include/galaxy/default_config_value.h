@@ -14,7 +14,7 @@
 
 #define DEFAULT_CONFIG_ICONS_THEME "MacTahoe-gruvbox"
 #define DEFAULT_CONFIG_ICONS_SIZE 24
-#define DEFAULT_CONFIG_GTK_THEME "Gruvbox-Orange-Dark"
+#define DEFAULT_CONFIG_GTK_THEME "GalaxySheet-Dark"
 #define DEFAULT_CONFIG_CURSOR_THEME "Gruvbox-Charcoal"
 
 /* [gtk] — the theme the shell publishes and follows */
@@ -33,7 +33,7 @@
 /* Glass-bar translucency percent (the macOS/Hyprland frosted bar);
  * with [material] blur on (default) the backdrop is frosted behind
  * it.  0 keeps the classic opaque solid bar. */
-#define DEFAULT_CONFIG_PANEL_ALPHA 62
+#define DEFAULT_CONFIG_PANEL_ALPHA 70
 
 /* [xwayland] — run the XWayland server (legacy X apps + the XEmbed
  * tray island).  false = a pure-Wayland session: no XWayland process,

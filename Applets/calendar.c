@@ -89,10 +89,14 @@ static void calendar_open(int anchor_x, int anchor_w)
     backend_surface_raise(s_window);
     backend_surface_map(s_window);
     s_mapped = true;
-    /* the frosted backdrop (macOS/Hyprland glass) behind the card */
+    /* the frosted backdrop (macOS/Hyprland glass) behind the card,
+     * clipped to the card's own 16 px corner radius */
     if (g_composite && g_have_argb)
-        compositor_set_glass(s_window, x, y, CAL_POPUP_W,
-                             CAL_GRID_Y + 6 * CAL_CELL + 14);
+        compositor_set_glass_radius(s_window, x, y, CAL_POPUP_W,
+                                   CAL_GRID_Y + 6 * CAL_CELL + 14, 16);
+    /* open animation: materialize like a macOS popover */
+    if (g_composite)
+        compositor_fade_in(s_window, 0.0, 1.0);
     if (!backend->grab_pointer(s_window,
                                GEM_PRESS | GEM_RELEASE | GEM_MOTION)) {
         backend_surface_unmap(s_window);
@@ -126,8 +130,14 @@ static void calendar_paint(void)
         return;
     int grid_rows = 6;
     int height = CAL_GRID_Y + grid_rows * CAL_CELL + 14;
-    gdraw_round_rect(s_window, theme_color(PAL_FRAME_BG),
-                     theme_color(PAL_FRAME), 0, 0, CAL_POPUP_W, height, 12);
+    /* frost-glass card (matching the session menu / notification
+     * center styling) with a softer 16 px corner — the old opaque
+     * FRAME_BG card read as a grey box beside the translucent menus;
+     * now the UNIFIED veil (the sheet's panel colour at the one 0xb4
+     * level) so every glass surface reads at one frost strength */
+    gdraw_round_rect(s_window, theme_glass_veil(),
+                     theme_color_alpha(PAL_FRAME, 0x80), 0, 0, CAL_POPUP_W,
+                     height, 16);
     GFont *title_font = gfont_get(FONT_PANEL_BOLD);
     GFont *body_font = gfont_get(FONT_OSD_BODY);
 

@@ -46,12 +46,16 @@ typedef struct {
 /* Build a color from 8-bit channels (a = 255 opaque). */
 GalaxyColor gcolor(int r, int g, int b, int a);
 
-/* Theme bridge: the Gruvbox palette as canvas colors.  These are the
+/* Theme bridge: the sheet palette as canvas colors.  These are the
  * panel-world counterparts of pal()/pal_alpha() (Common/theme.c);
  * live theme reapply swaps the palette underneath them. */
 GalaxyColor theme_color(PalId id);
 GalaxyColor theme_color_alpha(PalId id, int a8);   /* custom 8-bit alpha */
 GalaxyColor theme_icon_fallback(unsigned index);   /* letter-tile accents */
+GalaxyColor theme_glass_veil(void);   /* the ONE unified glass veil:
+                                      * PAL_PANEL at 0xb4 — every
+                                      * frosted surface reads at the
+                                      * same level (frost + veil) */
 
 /* ------------------------------------------------------------------ */
 /* Fonts (PangoCairo)                                                  */

@@ -144,6 +144,7 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
                 "<node>\n"
                 "  <interface name='org.galaxyshell.Control'>\n"
                 "    <method name='OpenLauncher'/>\n"
+                "    <method name='OpenNotificationCenter'/>\n"
                 "    <method name='OpenSettings'/>\n"
                 "    <method name='ReloadConfig'/>\n"
                 "    <method name='SwitchWorkspace'>"
@@ -177,6 +178,13 @@ static DBusMessage *handle_call(DBusConnection *c, DBusMessage *m)
         }
     }
 
+    if (strcmp(member, "OpenNotificationCenter") == 0) {
+        if (!has_no_arguments(m))
+            return reply_invalid_args(m,
+                    "OpenNotificationCenter takes no arguments");
+        notify_popup_toggle();
+        return reply_ok(m);
+    }
     if (strcmp(member, "OpenLauncher") == 0) {
         if (!has_no_arguments(m))
             return reply_invalid_args(m, "OpenLauncher takes no arguments");

@@ -18,7 +18,6 @@ exclude_args=(
     --exclude='*executable'
     --exclude='./Icons/gruvbox-macos-tahoe-icons'
     --exclude='./Icons/gruvbox-cursors'
-    --exclude='./Themes/gruvbox-theme-lite'
     --exclude='./galaxy-shell.tar.gz'
 )
 
@@ -42,7 +41,6 @@ done < <(
             -name .git \
             -o -path "$ROOT/Icons/gruvbox-macos-tahoe-icons" \
             -o -path "$ROOT/Icons/gruvbox-cursors" \
-            -o -path "$ROOT/Themes/gruvbox-theme-lite" \
         \) -prune \) -o \
         \( -type f -print0 \)
 )

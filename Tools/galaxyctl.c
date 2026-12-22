@@ -2,6 +2,7 @@
  * galaxyctl.c — the org.galaxyshell.Control CLI (Tools/, Sec 9).
  *
  *   galaxyctl launcher          open/close the run dialog
+ *   galaxyctl notify-center    open/close the notification center
  *   galaxyctl settings          open/close the Settings GUI
  *   galaxyctl ws N              switch to workspace N (1-based)
  *   galaxyctl dnd on|off        toggle do-not-disturb
@@ -73,11 +74,12 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
-                "usage: galaxyctl launcher|settings|ws N|dnd on|off|"
+                "usage: galaxyctl launcher|notify-center|settings|ws N|dnd on|off|"
                 "lock|suspend|poweroff|reboot|logout|state|history|reload\n");
         return 1;
     }
     if (strcmp(argv[1], "launcher") == 0)        call("OpenLauncher", 0, nullptr);
+    else if (strcmp(argv[1], "notify-center") == 0) call("OpenNotificationCenter", 0, nullptr);
     else if (strcmp(argv[1], "settings") == 0)   call("OpenSettings", 0, nullptr);
     else if (strcmp(argv[1], "reload") == 0)     call("ReloadConfig", 0, nullptr);
     else if (strcmp(argv[1], "state") == 0)      call("GetState", 0, nullptr);

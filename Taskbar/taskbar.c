@@ -1,5 +1,5 @@
 /*
- * taskbar.c — the floating Gruvbox dock (Taskbar/): a centered glass
+ * taskbar.c — the floating dock (Taskbar/): a centered glass
  * shelf with a launcher button and one icon per app group.
  *
  * Icons magnify on hover and running windows show a small state dot.
@@ -476,6 +476,7 @@ void taskbar_init(void)
 void taskbar_shutdown(void)
 {
     taskbar_preview_hide();
+    compositor_clear_glass(tb_win);   /* drop the dock's frost first */
     if (tb_preview_win) {
         backend_surface_destroy(tb_preview_win);
         tb_preview_win = None;
@@ -1210,8 +1211,25 @@ void taskbar_update(void)
 
     gdraw_clear(w);
     if (g_composite && g_have_argb) {
-        gdraw_round_rect(w, theme_color_alpha(PAL_PANEL, 0xe0),
-                         theme_color_alpha(PAL_FRAME, 0x90),
+        /* the frosted-blur backdrop rides under the dock's glass —
+         * this round's [2] fix: the dock was ARGB glass with NO frost
+         * behind it, so on a bright wallpaper it read as a flat pill.
+         * [taskbar] blur (default on) gates it; blur_strength is the
+         * shared [material] key. */
+        if (cfg_bool("taskbar.blur", true))
+            /* the dock's own corner radius, so the frost behind it is
+             * clipped to the dock's rounded shape (no square blur
+             * corners leaking past the pill) */
+            compositor_set_glass_radius(w, tb_x, tb_home_y, tb_w, dock_h,
+                                        taskbar_corner_radius());
+        else
+            compositor_clear_glass(w);
+        /* the dock's glass is the UNIFIED veil (theme_glass_veil):
+         * the sheet's panel colour at the one shared 0xb4 level —
+         * the same recipe as every other frosted surface, so the
+         * frost reads at the same strength shell-wide. */
+        gdraw_round_rect(w, theme_glass_veil(),
+                         theme_color_alpha(PAL_FRAME, 0x80),
                          0, 0, tb_w, tb_h, taskbar_corner_radius());
     } else {
         gdraw_fill(w, theme_color(PAL_PANEL), 0, 0, tb_w, tb_h);
@@ -1531,6 +1549,18 @@ void taskbar_tick(void)
     if (y != tb_y) {
         tb_y = y;
         backend_surface_move(tb_win, tb_x, tb_y);
+        /* the frost follows the dock's slide (the glass rect tracks
+         * the window, so the blur glides with it); once the dock has
+         * fully retreated there is nothing on screen to frost — drop
+         * it so an invisible dock leaves no frost shelf behind. */
+        if (cfg_bool("taskbar.blur", true) && g_composite && g_have_argb) {
+            if (show || tb_slide < (double)taskbar_height() - 2.0)
+                compositor_set_glass_radius(tb_win, tb_x, tb_home_y, tb_w,
+                                            taskbar_height() - TB_BOTTOM_GAP,
+                                            taskbar_corner_radius());
+            else
+                compositor_clear_glass(tb_win);
+        }
     }
 }
 

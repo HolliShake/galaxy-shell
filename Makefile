@@ -7,8 +7,6 @@
 
 CC        ?= gcc                 # any C23-capable compiler works
 
-.DEFAULT_GOAL := all
-
 CSTD      ?= -std=c23            # the shell targets C23 (nullptr, bool)
 WARN      ?= -Wall -Wextra -Wno-unused-parameter
 PREFIX    ?= /usr/local
@@ -21,52 +19,15 @@ PKG_CONFIG ?= pkg-config
 PKG_MODULES := wlroots-0.18 wayland-server xkbcommon dbus-1 cairo pangocairo fontconfig pixman-1 x11 xext xcb-icccm xcb-res
 INCLUDES  := $(shell $(PKG_CONFIG) --cflags $(PKG_MODULES) 2>/dev/null)
 LIBS      := $(shell $(PKG_CONFIG) --libs $(PKG_MODULES) 2>/dev/null) -lm -ldl
-# wlroots' headers include generated Wayland protocol headers. Use
-# distribution-provided headers when present, and generate any missing ones
-# into a private build directory from the wayland-protocols package.
+# wlroots' headers include the generated Wayland protocol headers
+# (xdg-shell-protocol.h & friends); most distros ship them inside the
+# wlroots or wayland-protocols packages — where they don't, drop the
+# generated files into a directory of their own and point GALAXY_PROTO
+# at it.
 GALAXY_PROTO ?= /usr/include
-WAYLAND_SCANNER ?= wayland-scanner
-WAYLAND_PROTOCOLS_DIR ?= $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols 2>/dev/null)
-WAYLAND_PROTO_BUILD_DIR ?= .build/wayland-protocols
-WAYLAND_PROTO_HEADERS := xdg-shell-protocol.h \
-			 tearing-control-v1-protocol.h \
-			 content-type-v1-protocol.h \
-			 cursor-shape-v1-protocol.h \
-			 tablet-unstable-v2-protocol.h \
-			 pointer-constraints-unstable-v1-protocol.h \
-			 fullscreen-shell-unstable-v1-protocol.h
-WAYLAND_PROTO_MISSING := $(filter-out \
-	$(notdir $(wildcard $(addprefix $(GALAXY_PROTO)/,$(WAYLAND_PROTO_HEADERS)))), \
-	$(WAYLAND_PROTO_HEADERS))
-WAYLAND_PROTO_OUTPUTS := $(addprefix $(WAYLAND_PROTO_BUILD_DIR)/,$(WAYLAND_PROTO_MISSING))
-PROTO_INCLUDES := -I$(WAYLAND_PROTO_BUILD_DIR) -I$(GALAXY_PROTO)
-CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude $(PROTO_INCLUDES) $(INCLUDES) \
+CFLAGS    := $(CSTD) -O2 $(WARN) -IInclude -I$(GALAXY_PROTO) $(INCLUDES) \
 	     -DWLR_USE_UNSTABLE -D_GNU_SOURCE \
 	     -DGALAXY_DATA_DIR='"$(DATADIR)"'
-
-define wayland_protocol_header
-$(WAYLAND_PROTO_BUILD_DIR)/$(2): $(wildcard $(WAYLAND_PROTOCOLS_DIR)/$(1).xml)
-	@set -eu; \
-	if ! command -v "$(WAYLAND_SCANNER)" >/dev/null 2>&1; then \
-		echo "check-deps: $(WAYLAND_SCANNER) is required to generate missing Wayland protocol headers" >&2; \
-		exit 1; \
-	fi; \
-	xml="$(WAYLAND_PROTOCOLS_DIR)/$(1).xml"; \
-	if [ ! -f "$$$$xml" ]; then \
-		echo "check-deps: missing Wayland protocol XML: $$$$xml (install wayland-protocols)" >&2; \
-		exit 1; \
-	fi; \
-	mkdir -p "$(WAYLAND_PROTO_BUILD_DIR)"; \
-	"$(WAYLAND_SCANNER)" server-header "$$$$xml" "$$@"
-endef
-
-$(eval $(call wayland_protocol_header,stable/xdg-shell/xdg-shell,xdg-shell-protocol.h))
-$(eval $(call wayland_protocol_header,staging/tearing-control/tearing-control-v1,tearing-control-v1-protocol.h))
-$(eval $(call wayland_protocol_header,staging/content-type/content-type-v1,content-type-v1-protocol.h))
-$(eval $(call wayland_protocol_header,staging/cursor-shape/cursor-shape-v1,cursor-shape-v1-protocol.h))
-$(eval $(call wayland_protocol_header,unstable/tablet/tablet-unstable-v2,tablet-unstable-v2-protocol.h))
-$(eval $(call wayland_protocol_header,unstable/pointer-constraints/pointer-constraints-unstable-v1,pointer-constraints-unstable-v1-protocol.h))
-$(eval $(call wayland_protocol_header,unstable/fullscreen-shell/fullscreen-shell-unstable-v1,fullscreen-shell-unstable-v1-protocol.h))
 
 # One source file per shell module; Applets/ holds the individual panel
 # applets that Applets/applets.c registers for Panel/panel.c to lay out.
@@ -197,14 +158,14 @@ fetch-assets:
 	clone_if_missing Icons/gruvbox-macos-tahoe-icons \
 		Icons/gruvbox-macos-tahoe-icons/README.md \
 		https://github.com/HolliShake/gruvbox-macos-tahoe-icons.git; \
-	clone_if_missing Themes/gruvbox-theme-lite \
-		Themes/gruvbox-theme-lite/index.theme \
+	clone_if_missing Themes/galaxysheet-dark \
+		Themes/galaxysheet-dark/index.theme \
 		https://github.com/HolliShake/gruvbox-theme-lite.git
 
 # Fail early with actionable diagnostics instead of partial compiler/linker
 # errors. The compile-and-link probe catches missing headers or libraries even
 # when pkg-config metadata is present but the development files are broken.
-check-deps: $(WAYLAND_PROTO_OUTPUTS)
+check-deps:
 	@set -eu; \
 	if ! command -v $(firstword $(CC)) >/dev/null 2>&1; then \
 		echo "check-deps: C compiler not found: $(firstword $(CC))" >&2; \
@@ -242,7 +203,7 @@ check-deps: $(WAYLAND_PROTO_OUTPUTS)
 		'#include <X11/Xlib.h>' \
 		'int main(void) { wlr_log_init(0, 0); (void)pango_cairo_font_map_get_default(); (void)dbus_threads_init_default(); (void)FcInit(); (void)XOpenDisplay(0); return 0; }' \
 		> "$$tmpdir/check.c"; \
-	if ! $(CC) $(CSTD) $(INCLUDES) $(PROTO_INCLUDES) -DWLR_USE_UNSTABLE "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
+	if ! $(CC) $(CSTD) $(INCLUDES) -I$(GALAXY_PROTO) -DWLR_USE_UNSTABLE "$$tmpdir/check.c" -o "$$tmpdir/check" $(LIBS) >/dev/null 2>&1; then \
 		echo "check-deps: required development headers or linkable libraries are missing." >&2; \
 		echo "Install the development packages listed in README.md, then retry." >&2; \
 		exit 1; \
@@ -328,7 +289,7 @@ Components/%.o: Components/%.c Components/components_internal.h \
 # the tree ready for a normal build again.  Use: make asan
 asan:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude $(PROTO_INCLUDES) $(INCLUDES) -DWLR_USE_UNSTABLE -D_GNU_SOURCE -DGALAXY_DATA_DIR='\"$(DATADIR)\"'" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
+	$(MAKE) CFLAGS="-std=c23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -IInclude -I$(GALAXY_PROTO) $(INCLUDES) -DWLR_USE_UNSTABLE -D_GNU_SOURCE -DGALAXY_DATA_DIR='\"$(DATADIR)\"'" LIBS="$(LIBS) -fsanitize=address,undefined" galaxy tools
 	ASAN_OPTIONS=detect_leaks=1:abort_on_error=0 \
 	LSAN_OPTIONS=suppressions=$(CURDIR)/Tests/asan-suppressions.txt \
 	UBSAN_OPTIONS=print_stacktrace=1 \
@@ -427,22 +388,22 @@ install: all
 		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-light \
 		$(DESTDIR)$(DATADIR)/icons/MacTahoe-gruvbox-dark -type f \
 		-exec chmod 644 {} +
-	install -d $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark
-	cp -R Themes/gruvbox-theme-lite/gtk-2.0 \
-		Themes/gruvbox-theme-lite/gtk-3.0 \
-		Themes/gruvbox-theme-lite/gtk-4.0 \
-		Themes/gruvbox-theme-lite/index.theme \
-		$(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark/
-	find $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark -type d \
+	install -d $(DESTDIR)$(DATADIR)/themes/GalaxySheet-Dark
+	cp -R Themes/galaxysheet-dark/gtk-2.0 \
+		Themes/galaxysheet-dark/gtk-3.0 \
+		Themes/galaxysheet-dark/gtk-4.0 \
+		Themes/galaxysheet-dark/index.theme \
+		$(DESTDIR)$(DATADIR)/themes/GalaxySheet-Dark/
+	find $(DESTDIR)$(DATADIR)/themes/GalaxySheet-Dark -type d \
 		-exec chmod 755 {} +
-	find $(DESTDIR)$(DATADIR)/themes/Gruvbox-Orange-Dark -type f \
+	find $(DESTDIR)$(DATADIR)/themes/GalaxySheet-Dark -type f \
 		-exec chmod 644 {} +
 
 # Remove build outputs and test artifacts.
 clean:
 	rm -f $(GALAXY_OBJ) Tools/*.o Tests/*.o galaxy $(TOOLS) \
 	    Tools/galaxy-sni-menu
-	rm -rf Tests/artifacts .build/wayland-protocols
+	rm -rf Tests/artifacts
 
 # --- Animation maths check ---------------------------------------------
 # Numerical checks of Common/anim.c — the easing curves and the damped
@@ -638,5 +599,5 @@ check-runtime:
 	done
 	@echo "check-runtime: all $(words $(RUNTIME_LINK_LIBS)) linked + $(words $(RUNTIME_DLOPEN_LIBS)) dlopen'd libraries present"
 
-.PHONY: all clean tools test stress stabilize asan install check-deps check-cairo check-anim check-comp check-config check-launcher check-fuzz \
+.PHONY: all clean tools test stress stabilize asan install check-cairo check-anim check-comp check-config check-launcher check-fuzz \
 	check-deps check-gtktheme check-runtime check-fdconf check-dri3 fetch-assets

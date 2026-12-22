@@ -75,6 +75,8 @@ static const char *const c_st_labels[]   = { "Modules", "Powerline" };
 static const char *const c_st_values[]   = { "module", "powerline" };
 static const char *const c_title_labels[] = { "Top", "Left" };
 static const char *const c_title_values[] = { "top", "left" };
+static const char *const c_mode_labels[] = { "Dark", "Light" };
+static const char *const c_mode_values[] = { "dark", "light" };
 
 /* on-change hooks (defined below the table) */
 static void hook_wallpaper(void);
@@ -83,6 +85,7 @@ static void hook_generic(void);
 static void hook_titlebar(void);
 static void hook_tiling(void);
 static void hook_panel_style(void);
+static void hook_theme_mode(void);
 
 /*
  * s_rows — the single source of truth.  Order == display order; the
@@ -108,6 +111,11 @@ static const SettingRow s_rows[] = {
       .labels = c_title_labels, .values = c_title_values,
       .n_choices = 2, .on_change = hook_titlebar },
 
+
+    { .kind = SET_CHOICE,  .label = "Mode",
+      .key = "theme.mode",
+      .labels = c_mode_labels, .values = c_mode_values,
+      .n_choices = 2, .on_change = hook_theme_mode },
 
     /* Dock */
     { .kind = SET_STEPPER, .label = "Dock icon size", .key = "taskbar.icon_size",
@@ -234,17 +242,17 @@ typedef struct { const char *title; int first_row; } SectionHead;
  */
 static const SectionHead s_heads[] = {
     { "Appearance", 0 },
-    { "Dock", 5 },
-    { "Tiling", 6 },
-    { "Wallpaper", 8 },
-    { "Animation", 11 },
-    { "Compositor", 14 },
-    { "Notifications", 16 },
-    { "Panel applets", 17 },
-    { "Displays", 27 },
-    { "Clock", 28 },
-    { "Idle & power", 29 },
-    { "Panel", 32 },
+    { "Dock", 6 },
+    { "Tiling", 7 },
+    { "Wallpaper", 9 },
+    { "Animation", 12 },
+    { "Compositor", 15 },
+    { "Notifications", 17 },
+    { "Panel applets", 18 },
+    { "Displays", 28 },
+    { "Clock", 29 },
+    { "Idle & power", 30 },
+    { "Panel", 33 },
 };
 enum { N_HEADS = (int)(sizeof s_heads / sizeof s_heads[0]) };
 enum { N_ROWS = (int)(sizeof s_rows / sizeof s_rows[0]) };
@@ -403,6 +411,23 @@ static void hook_wallpaper(void)
 {
     wallpaper_reapply();                /* regenerate the backdrop */
     repaint_shell_surfaces();
+}
+
+/*
+ * hook_theme_mode() — the Dark/Light choice row.  The palette itself
+ * re-reads [theme] mode on the next per-second theme_palette_refresh
+ * tick; the hook repulls it NOW (no waiting a second to flip), then
+ * regenerates the wallpaper (the tech/nebula backdrops are mode-tinted
+ * too) and repaints every shell surface.
+ */
+static void hook_theme_mode(void)
+{
+    cfg_touch();                        /* bump the config generation */
+    theme_palette_refresh();            /* re-read mode -> new palette */
+    wallpaper_reapply();                /* mode-tinted backdrop       */
+    compositor_note_backdrop_changed(); /* the frost follows the recolor */
+    repaint_shell_surfaces();
+    panel_update();
 }
 
 static void hook_panel(void)
@@ -778,7 +803,12 @@ void settings_paint(void)
 
     win_fill(w, rc8(0, 0, 0, 0), 0, 0, set_w, set_h);
     if (g_composite && g_have_argb)
-        win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xf2), pal_alpha(PAL_PRIMARY, 0xb4),
+        /* the UNIFIED glass veil (pal_glass_veil — the sheet's panel
+         * colour at the one shared 0xb4 level): the old 0xf2 card
+         * smothered the frost behind it, so the Settings blur read far
+         * weaker than every other glass surface.  Same recipe as the
+         * launcher, the menus and the bar now — one frost strength. */
+        win_rounded(w, pal_glass_veil(), pal_alpha(PAL_PRIMARY, 0xb4),
                     0, 0, set_w, set_h, 16);
     else
         win_fill(w, pal(PAL_FRAME_BG), 0, 0, set_w, set_h);
@@ -999,10 +1029,10 @@ void settings_toggle(void)
     settings_paint();
     /* the frosted backdrop (macOS/Hyprland glass): blurred scene copy
      * behind the translucent card — needs composite + ARGB like the
-     * panel and the launcher */
+     * panel and the launcher; clipped to the card's own 16 px corners */
     if (g_composite && g_have_argb)
-        compositor_set_glass(set_win, (sw - set_w) / 2, panel_height() + 40,
-                             set_w, set_h);
+        compositor_set_glass_radius(set_win, (sw - set_w) / 2,
+                                    panel_height() + 40, set_w, set_h, 16);
     backend_surface_map(set_win);
     backend_surface_raise(set_win);
     /* open animation: fade the dialog in over ~120ms (the compositor's

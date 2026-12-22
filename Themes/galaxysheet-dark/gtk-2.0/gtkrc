@@ -1,0 +1,289 @@
+# Gruvbox-Orange-Dark for GTK 2
+# Palette aligned with HolliShake/galaxy-shell (Common/theme.c):
+#   BG #1d1c2e, PANEL #1d1c2e, PRIMARY blue #61a5fa,
+#   ON_PRIMARY #13132f, SECONDARY purple #a78bfa, TERTIARY amber #fbbf24,
+#   AQUA #22d3ee, DANGER #f87171.
+# Colors only (no engine required) - works with the default GTK2 engine.
+#
+# Install as:  ~/.themes/Gruvbox-Orange-Dark/gtk-2.0/gtkrc
+# Then select the theme (gtk-theme-name) or add to ~/.gtkrc-2.0:
+#   gtk-theme-name = "Gruvbox-Orange-Dark"
+#
+# GTK2 has no CSS: widgets are matched by class / widget_class / widget path.
+
+gtk-auto-mnemonics = 1
+
+# Named colors some GTK2 apps and engines look up
+gtk-color-scheme = "bg_color:#1d1c2e\nfg_color:#f5f5f5\nbase_color:#13132f\ntext_color:#f5f5f5\nselected_bg_color:#61a5fa\nselected_fg_color:#13132f\ntooltip_bg_color:#252541\ntooltip_fg_color:#f5f5f5\nlink_color:#22d3ee"
+
+# --------------------------------------------------------------------------
+# Base style: every widget inherits from this
+# --------------------------------------------------------------------------
+style "gruvbox-default" {
+  GtkWidget::focus-line-width = 1
+  GtkWidget::focus-padding    = 0
+  GtkWidget::link-color          = "#22d3ee"   # aqua links
+  GtkWidget::visited-link-color  = "#a78bfa"   # purple visited links
+  GtkWidget::cursor-color           = "#fbbf24"   # yellow caret
+  GtkWidget::secondary-cursor-color = "#61a5fa"
+  GtkWidget::interior-focus      = 1
+
+  GtkScrolledWindow::scrollbar-spacing = 0
+  GtkScrolledWindow::scrollbars-within-bevel = 1
+  GtkTreeView::odd-row-color     = "#13132f"
+  GtkTreeView::even-row-color    = "#13132f"
+  GtkTreeView::allow-rules       = 0
+  GtkTreeView::grid-line-pattern = "\000\001"
+  GtkExpander::expander-size     = 12
+
+  bg[NORMAL]        = "#13132f"   # PAL_BG
+  bg[PRELIGHT]      = "#1d1c2e"   # PAL_PANEL
+  bg[ACTIVE]        = "#252541"   # PAL_PRIMARY_CONTAINER
+  bg[SELECTED]      = "#61a5fa"   # PAL_PRIMARY
+  bg[INSENSITIVE]   = "#13132f"
+
+  fg[NORMAL]        = "#f5f5f5"   # PAL_TEXT
+  fg[PRELIGHT]      = "#ffffff"   # fg0
+  fg[ACTIVE]        = "#f5f5f5"
+  fg[SELECTED]      = "#13132f"   # dark text on orange
+  fg[INSENSITIVE]   = "#757a8a"   # dimmed
+
+  base[NORMAL]      = "#13132f"   # bg0_hard: sunken wells vs bg0 #13132f
+  base[PRELIGHT]    = "#13132f"
+  base[ACTIVE]      = "#1d1c2e"
+  base[SELECTED]    = "#61a5fa"   # PAL_PRIMARY
+  base[INSENSITIVE] = "#1d1c2e"
+
+  text[NORMAL]      = "#f5f5f5"
+  text[PRELIGHT]    = "#ffffff"
+  text[ACTIVE]      = "#f5f5f5"
+  text[SELECTED]    = "#13132f"   # dark text on orange
+  text[INSENSITIVE] = "#757a8a"
+
+  xthickness = 1
+  ythickness = 1
+}
+
+# --------------------------------------------------------------------------
+# Buttons (normal / hover / pressed / disabled)
+# --------------------------------------------------------------------------
+style "gruvbox-button" = "gruvbox-default" {
+  xthickness = 3
+  ythickness = 3
+  GtkButton::default-border         = { 1, 1, 1, 1 }
+  GtkButton::default-outside-border = { 1, 1, 1, 1 }
+  GtkButton::inner-border           = { 6, 6, 3, 3 }
+
+  bg[NORMAL]        = "#252541"
+  bg[PRELIGHT]      = "#44446a"
+  bg[ACTIVE]        = "#61a5fa"   # pressed: orange
+  bg[INSENSITIVE]   = "#1d1c2e"
+
+  fg[NORMAL]        = "#f5f5f5"
+  fg[PRELIGHT]      = "#ffffff"
+  fg[ACTIVE]        = "#13132f"
+  fg[INSENSITIVE]   = "#757a8a"
+}
+
+# Toggle / check / radio buttons: aqua marks on a dark well
+style "gruvbox-check" = "gruvbox-default" {
+  base[NORMAL]      = "#13132f"
+  base[PRELIGHT]    = "#1d1c2e"
+  base[ACTIVE]      = "#1d1c2e"
+  base[INSENSITIVE] = "#1d1c2e"
+
+  text[NORMAL]      = "#22d3ee"   # aqua check / radio dot
+  text[PRELIGHT]    = "#22d3ee"
+  text[ACTIVE]      = "#22d3ee"
+  text[INSENSITIVE] = "#757a8a"
+}
+
+# --------------------------------------------------------------------------
+# Entries, spin buttons, combo entries
+# --------------------------------------------------------------------------
+style "gruvbox-entry" = "gruvbox-default" {
+  xthickness = 4
+  ythickness = 4
+
+  base[NORMAL]      = "#13132f"
+  base[ACTIVE]      = "#13132f"
+  base[INSENSITIVE] = "#1d1c2e"
+  text[NORMAL]      = "#f5f5f5"
+  text[INSENSITIVE] = "#757a8a"
+  bg[SELECTED]      = "#61a5fa"
+}
+
+# --------------------------------------------------------------------------
+# Menus: PAL_PANEL surface
+# --------------------------------------------------------------------------
+style "gruvbox-menu" = "gruvbox-default" {
+  bg[NORMAL]        = "#1d1c2e"
+  bg[PRELIGHT]      = "#252541"
+  bg[ACTIVE]        = "#44446a"
+  bg[INSENSITIVE]   = "#1d1c2e"
+}
+
+# Menu items: orange prelight with dark text
+style "gruvbox-menu-item" = "gruvbox-default" {
+  xthickness = 3
+  ythickness = 3
+  bg[PRELIGHT]      = "#61a5fa"   # PAL_PRIMARY
+  fg[PRELIGHT]      = "#13132f"
+  fg[NORMAL]        = "#f5f5f5"
+  fg[INSENSITIVE]   = "#757a8a"
+  text[PRELIGHT]    = "#13132f"
+}
+
+# Menu separators
+style "gruvbox-separator" = "gruvbox-default" {
+  bg[NORMAL]        = "#252541"
+  fg[NORMAL]        = "#252541"
+}
+
+# --------------------------------------------------------------------------
+# Toolbars, menubars, statusbars: PAL_PANEL
+# --------------------------------------------------------------------------
+style "gruvbox-bar" = "gruvbox-default" {
+  bg[NORMAL]        = "#1d1c2e"
+  bg[ACTIVE]        = "#1d1c2e"
+  bg[PRELIGHT]      = "#1d1c2e"
+}
+
+# --------------------------------------------------------------------------
+# Notebook
+# --------------------------------------------------------------------------
+style "gruvbox-notebook" = "gruvbox-default" {
+  xthickness = 4
+  ythickness = 3
+  bg[NORMAL]        = "#1d1c2e"
+  bg[ACTIVE]        = "#1d1c2e"
+  bg[PRELIGHT]      = "#1d1c2e"
+  fg[ACTIVE]        = "#757a8a"
+}
+
+# --------------------------------------------------------------------------
+# Scrollbars and scales: dim trough, grey slider, orange hover
+# --------------------------------------------------------------------------
+style "gruvbox-scrollbar" = "gruvbox-default" {
+  GtkScrollbar::slider-width     = 10
+  GtkScrollbar::trough-border    = 1
+  GtkScrollbar::has-backward-stepper = 0
+  GtkScrollbar::has-forward-stepper  = 0
+  GtkRange::trough-border        = 1
+  GtkRange::slider-width         = 10
+  GtkRange::stepper-size         = 10
+
+  bg[NORMAL]        = "#757a8a"   # slider
+  bg[PRELIGHT]      = "#757a8a"   # slider hover
+  bg[ACTIVE]        = "#1d1c2e"   # trough
+  bg[SELECTED]      = "#fbbf24"
+  bg[INSENSITIVE]   = "#1d1c2e"
+}
+
+style "gruvbox-scale" = "gruvbox-default" {
+  GtkScale::slider-length = 16
+  GtkScale::slider-width  = 16
+  GtkRange::trough-border = 0
+
+  bg[NORMAL]        = "#757a8a"   # slider
+  bg[PRELIGHT]      = "#61a5fa"   # slider hover
+  bg[ACTIVE]        = "#252541"   # trough
+  bg[SELECTED]      = "#61a5fa"
+  bg[INSENSITIVE]   = "#1d1c2e"
+}
+
+# --------------------------------------------------------------------------
+# Progress bars: orange fill on a dim trough
+# --------------------------------------------------------------------------
+style "gruvbox-progressbar" = "gruvbox-default" {
+  xthickness = 1
+  ythickness = 1
+
+  bg[NORMAL]        = "#252541"   # trough
+  bg[ACTIVE]        = "#252541"
+  bg[PRELIGHT]      = "#61a5fa"   # fill
+  bg[SELECTED]      = "#61a5fa"
+  fg[PRELIGHT]      = "#13132f"   # text over the fill
+}
+
+# --------------------------------------------------------------------------
+# Tree view headers: flat panel buttons
+# --------------------------------------------------------------------------
+style "gruvbox-treeview-header" = "gruvbox-default" {
+  xthickness = 2
+  ythickness = 2
+  bg[NORMAL]        = "#1d1c2e"
+  bg[PRELIGHT]      = "#252541"
+  bg[ACTIVE]        = "#252541"
+  fg[NORMAL]        = "#757a8a"
+  fg[PRELIGHT]      = "#ffffff"
+}
+
+# --------------------------------------------------------------------------
+# Frames and statusbar
+# --------------------------------------------------------------------------
+style "gruvbox-frame" = "gruvbox-default" {
+  GtkFrame::shadow-type = GTK_SHADOW_ETCHED_IN
+  xthickness = 1
+  ythickness = 1
+  bg[NORMAL]        = "#13132f"
+  fg[NORMAL]        = "#cfcfd1"
+}
+
+# --------------------------------------------------------------------------
+# Tooltips
+# --------------------------------------------------------------------------
+style "gruvbox-tooltips" {
+  bg[NORMAL]        = "#1d1c2e"
+  bg[ACTIVE]        = "#1d1c2e"
+  fg[NORMAL]        = "#f5f5f5"
+  xthickness = 4
+  ythickness = 4
+}
+
+# --------------------------------------------------------------------------
+# Dialog / button-box sizing. Let labels and the button's own padding
+# determine the width instead of giving every action a uniform minimum.
+# --------------------------------------------------------------------------
+style "gruvbox-buttonbox" {
+  GtkButtonBox::child-min-width      = 0
+  GtkButtonBox::child-min-height     = 24
+  GtkButtonBox::child-internal-pad-x = 0
+  GtkButtonBox::child-internal-pad-y = 0
+}
+
+# --------------------------------------------------------------------------
+# Rules: later rules win for the same widget
+# --------------------------------------------------------------------------
+class "GtkWidget"         style "gruvbox-default"
+class "GtkButton"         style "gruvbox-button"
+class "GtkToggleButton"   style "gruvbox-button"
+class "GtkCheckButton"    style "gruvbox-check"
+class "GtkRadioButton"    style "gruvbox-check"
+class "GtkEntry"          style "gruvbox-entry"
+class "GtkSpinButton"     style "gruvbox-entry"
+class "GtkMenu"           style "gruvbox-menu"
+class "GtkButtonBox"      style "gruvbox-buttonbox"
+class "GtkScrollbar"      style "gruvbox-scrollbar"
+class "GtkRange"          style "gruvbox-scale"
+class "GtkScrollbar"      style "gruvbox-scrollbar"
+class "GtkProgressBar"    style "gruvbox-progressbar"
+class "GtkSeparator"      style "gruvbox-separator"
+class "GtkFrame"          style "gruvbox-frame"
+
+widget_class "*<GtkMenuBar>*"           style "gruvbox-bar"
+widget_class "*<GtkMenuItem>*"          style "gruvbox-menu-item"
+widget_class "*<GtkSeparatorMenuItem>*" style "gruvbox-separator"
+widget_class "*<GtkToolbar>*"           style "gruvbox-bar"
+widget_class "*<GtkStatusbar>*"         style "gruvbox-bar"
+widget_class "*<GtkNotebook>*"          style "gruvbox-notebook"
+widget_class "*<GtkScale>*"             style "gruvbox-scale"
+widget_class "*<GtkTreeView>*<GtkButton>*" style "gruvbox-treeview-header"
+widget_class "*<GtkCTree>*<GtkButton>*"    style "gruvbox-treeview-header"
+widget_class "*<GtkList>*<GtkButton>*"     style "gruvbox-treeview-header"
+
+# Buttons inside menus and toolbars keep their panel look
+widget_class "*<GtkToolbar>*<GtkButton>*"  style "gruvbox-button"
+
+widget "gtk-tooltip"   style "gruvbox-tooltips"
+widget "gtk-tooltips"  style "gruvbox-tooltips"

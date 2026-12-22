@@ -376,4 +376,66 @@ if [[ "$configured" != true ]]; then
     warn "no session settings service accepted the theme; GTK settings files were updated"
 fi
 
-exec galaxy "$@"
+# --- login hardening (this round's [6]/[7] fixes) ----------------------
+# The greeter starts this script the instant the session forks, but
+# logind may still be flipping the VT and registering the session's
+# seat.  Export what libseat/logind needs so the compositor's session
+# lookup resolves, and make sure the shell binary is actually found —
+# a bare "exec galaxy" that fails to resolve made the session exit
+# instantly and the DM returned to the greeter ("auto logout").
+
+# The logind session id, if not already exported by the DM.
+if [[ -z "${XDG_SESSION_ID:-}" ]] && command -v loginctl >/dev/null 2>&1; then
+    XDG_SESSION_ID=$(loginctl --no-legend list-sessions 2>/dev/null |
+        awk -v me="$username" -v myuid="$uid" \
+            '$3 == me || $2 == myuid {print $1; exit}')
+    [[ -n "${XDG_SESSION_ID:-}" ]] && export XDG_SESSION_ID || true
+fi
+
+# Seat name (libseat's logind backend looks the session up by it).
+[[ -n "${XDG_SEAT:-}" ]] || export XDG_SEAT="seat0"
+
+# The compositor picks its own fresh socket; forget any compositor we
+# were nested in (the DRM backend takes over the seat).
+unset WAYLAND_DISPLAY
+
+# Resolve the shell binary: prefer a galaxy next to this script (dev
+# tree), then the system prefixes, then PATH.  "exec galaxy" alone dies
+# with "galaxy: command not found" when a DM starts the session with a
+# stripped PATH — and a dead session script is an instant auto-logout.
+galaxy_bin=""
+for candidate in \
+        "$script_dir/galaxy" \
+        "$script_dir/../galaxy" \
+        "$script_dir/../../galaxy" \
+        /usr/local/bin/galaxy /usr/bin/galaxy; do
+    if [[ -x "$candidate" ]]; then
+        galaxy_bin="$candidate"
+        break
+    fi
+done
+if [[ -z "$galaxy_bin" ]] && command -v galaxy >/dev/null 2>&1; then
+    galaxy_bin=$(command -v galaxy)
+fi
+if [[ -z "$galaxy_bin" ]]; then
+    warn "cannot find the galaxy compositor binary"
+    if command -v xmessage >/dev/null 2>&1; then
+        xmessage -nearmouse -timeout 10 \
+            "GalaxyShell: compositor binary not found. Session cannot start." &
+    fi
+    # 77 = session failed: the DM shows an error instead of silently
+    # bouncing the user back to the greeter in a loop.
+    exit 77
+fi
+
+# Put the resolved binary's directory on PATH so the tray helpers,
+# galaxyctl and galaxy-sni-menu resolve the same way.
+galaxy_dir=${galaxy_bin%/*}
+if [[ -n "$galaxy_dir" && "$galaxy_dir" == /* ]]; then
+    case ":$PATH:" in
+        *":$galaxy_dir:"*) : ;;
+        *) PATH="$galaxy_dir:$PATH"; export PATH ;;
+    esac
+fi
+
+exec "$galaxy_bin" "$@"

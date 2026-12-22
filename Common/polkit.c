@@ -22,7 +22,7 @@
  * identities never shipped — the released protocol, 0.105 through
  * 126, is BeginAuthentication with (sa{sv}) identity structs).
  *
- * BeginAuthentication pops ONE modal themed dialog (a centered Gruvbox
+ * BeginAuthentication pops ONE modal themed dialog (a centered
  * card over a dark scrim, keyboard+pointer grabs held — the OSD/lock.c
  * pattern): the authority's message, the identity's user name, a dot
  * password field, an error flash and Cancel/Authenticate buttons.  The
@@ -89,7 +89,7 @@ static DBusMessage *s_pending;             /* BeginAuthentication call
 /*
  * draw_polkit() — the modal card: a translucent dark scrim over the
  * whole screen (the session dims but stays visible), one rounded
- * Gruvbox card centered on it with the title, the authority's message,
+ * themed card centered on it with the title, the authority's message,
  * the "Password for <user>" line, the dot field, the failure flash and
  * the Cancel / Authenticate buttons (the OSD/lock.c + session_menu
  * confirm styling).

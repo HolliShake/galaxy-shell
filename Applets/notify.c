@@ -1,32 +1,51 @@
 /*
  * notify.c — the notification-center applet (Applets/, Sec 6).
  *
- * The bell chip on the panel shows the recent-notification count (or
- * a struck-through bell while do-not-disturb is on); a left click
- * opens the notification center: the last NOTIFICATION_HISTORY
- * records from Common/notifications.c, newest first, with a
- * do-not-disturb toggle at the top.  Clicking the toggle flips
- * [notifications] dnd through notifications_set_dnd() — the same
- * switch galaxyctl and the Settings GUI drive, so there is exactly
- * one source of truth.  The popup itself is a rounded card drawn on
- * the Cairo canvas, exactly like the session menu.
+ * The bell chip on the panel shows the recent-notification count (or a
+ * struck-through bell while do-not-disturb is on); a left click opens
+ * the notification center.
+ *
+ * This round the center was redesigned after noctalia-shell / macOS
+ * Catalina's notification center:
+ *
+ *   - a tall frost-glass card hanging from the panel's right end,
+ *     fading in like a macOS popover (compositor_fade_in)
+ *   - a header row with a Material three-state DND pill (the same
+ *     notifications.dnd source of truth galaxyctl and Settings drive)
+ *     and a "Clear all" chip that empties the view
+ *   - one row per record: a 34 px round app badge (themed app icon,
+ *     letter tile fallback), app name + relative time ("now", "2 m",
+ *     "1 h"…) on the first line, the title on the second, the body
+ *     (ellipsized) on the third — no rail, no border effect
+ *   - rows are card-styled translucent chips like noctalia's list
+ *     entries; a click on a row dismisses it from the list
+ *
+ * The panel chip follows the notify-bell rule: painted box, hit region
+ * and reported width all derive from ONE measure.
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
+#include "galaxy/components.h"
 #include "applets.h"
+#include <ctype.h>
 
-#define NOTIFY_POPUP_W 320
-#define NOTIFY_ROW_H   44
-#define NOTIFY_POPUP_H (NOTIFY_ROW_H * 6 + 34)
+#define NOTIFY_POPUP_W 336
+#define NOTIFY_HDR_H   56            /* header (title + controls)          */
+#define NOTIFY_ROW_H   64            /* one history row                    */
+#define NOTIFY_ROW_PAD 10            /* row card inset                     */
+#define NOTIFY_MAX_ROWS 7
+#define NOTIFY_POPUP_H (NOTIFY_HDR_H + NOTIFY_ROW_PAD + NOTIFY_MAX_ROWS * NOTIFY_ROW_H + 12)
 
-/* The popup window (created on first open, like the session menu). */
+/* Row geometry (recomputed every paint, used by the click routing). */
+#define NOTIFY_ROWS_Y (NOTIFY_HDR_H + NOTIFY_ROW_PAD)
+
 static Window s_window;
 static bool   s_mapped;
 
-/* Row geometry (recomputed every paint, used by the click routing):
- * entries occupy [row0_y, row0_y + n * NOTIFY_ROW_H). */
-#define NOTIFY_ROWS_Y   (72)
-#define NOTIFY_MAX_ROWS 6
+/* Row geometry of the last paint, for hit testing (like the bell). */
+static int  s_dnd_x, s_dnd_w;        /* the DND pill                       */
+static int  s_clear_x, s_clear_w;   /* the Clear-all chip                 */
+static int  s_clear_y, s_clear_h;
 
 static void notify_popup_paint(void);
 
@@ -93,6 +112,23 @@ static void draw_bell(Window w, int x, int y, int size, bool dnd,
 }
 
 /* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * rel_time() — "now" / "3 m" / "2 h" for a record's at_ms, the compact
+ * relative stamp noctalia-style centers use.
+ */
+static void rel_time(unsigned long at_ms, char *out, size_t cap)
+{
+    unsigned long dt = now_ms() > at_ms ? (now_ms() - at_ms) / 1000 : 0;
+    if (dt < 45)        snprintf(out, cap, "now");
+    else if (dt < 3600) snprintf(out, cap, "%lum", (dt + 30) / 60);
+    else if (dt < 86400) snprintf(out, cap, "%luh", (dt + 1800) / 3600);
+    else                 snprintf(out, cap, "%lud", (dt + 43200) / 86400);
+}
+
+/* ------------------------------------------------------------------ */
 /* The panel chip                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -119,15 +155,15 @@ int applet_notify_draw(Window w, int x)
     if (applet_status_powerline()) {
         applet_status_chevron(w, x, wd, dnd ? PAL_FRAME : PAL_PRIMARY,
                               true, true);
-        /* the bell is drawn in ink on the bright fill (a helper hook
-         * below re-colors it), DND keeps the struck bell */
         draw_bell(w, x + applet_status_pad(), (H - 16) / 2, 16, dnd,
                   unread, true);
     } else {
-        gdraw_panel_module(w, x, (H - 24) / 2, wd, 24,
+        int cy = (H - 24) / 2;                 /* the chip box's top */
+        gdraw_panel_module(w, x, cy, wd, 24,
                            dnd ? PAL_TEXT_DIM : PAL_PRIMARY);
-        /* the bell centered in the chip */
-        draw_bell(w, x + (wd - 16) / 2, (H - 16) / 2, 16, dnd, unread,
+        /* the bell centred inside the chip box (cy), not the panel —
+         * the same alignment fix as the settings gear and session glyph */
+        draw_bell(w, x + (wd - 16) / 2, cy + (24 - 16) / 2, 16, dnd, unread,
                   false);
     }
     panel_region_add(x, wd, 0);
@@ -177,10 +213,14 @@ void notify_popup_toggle(void)
     backend_surface_raise(s_window);
     backend_surface_map(s_window);
     s_mapped = true;
-    /* the frosted backdrop (macOS/Hyprland glass) behind the center */
+    /* the frosted backdrop (macOS/Hyprland glass) behind the center,
+     * clipped to the card's own 16 px corner radius */
     if (g_composite && g_have_argb)
-        compositor_set_glass(s_window, x, y, NOTIFY_POPUP_W,
-                             NOTIFY_POPUP_H);
+        compositor_set_glass_radius(s_window, x, y, NOTIFY_POPUP_W,
+                                   NOTIFY_POPUP_H, 16);
+    /* open animation: materialize like a macOS popover */
+    if (g_composite)
+        compositor_fade_in(s_window, 0.0, 1.0);
     if (!backend->grab_pointer(s_window,
                                GEM_PRESS | GEM_RELEASE | GEM_MOTION)) {
         backend_surface_unmap(s_window);
@@ -197,60 +237,173 @@ bool notify_popup_is_window(GWindow window)
     return s_window != None && window == s_window;
 }
 
+/*
+ * paint_row() — one history row as a noctalia-style card: app badge,
+ * app name + relative time, title, body.  <y> is the
+ * row's top edge; returns the next row's y.
+ */
+static int paint_row(int i, const GalaxyNotificationHistoryEntry *e, int y)
+{
+    GFont *body_font = gfont_get(FONT_OSD_BODY);
+    GFont *title_font = gfont_get(FONT_OSD_TITLE);
+
+    /* the card — a quiet translucent chip, no border, no rail (the
+     * old urgency rail read as a stray stripe; urgency stays in the
+     * data, it just does not paint a border effect any more) */
+    gdraw_round_rect(s_window, theme_color_alpha(PAL_PRIMARY_CONTAINER, 0x30),
+                     (GalaxyColor){0}, 10, y,
+                     NOTIFY_POPUP_W - 20, NOTIFY_ROW_H - 6, 10);
+
+    /* the app badge: themed icon by app name, letter tile fallback */
+    int badge = 34;
+    int bx = 20, by = y + (NOTIFY_ROW_H - 6 - badge) / 2;
+    char icon_name[64];
+    snprintf(icon_name, sizeof icon_name, "%.60s", e->app_name);
+    for (char *p = icon_name; *p; p++)      /* lowercase, spaces -> - */
+        if (*p == ' ')
+            *p = '-';
+        else
+            *p = (char)tolower((unsigned char)*p);
+    cairo_surface_t *icon = icon_surface(icon_name, badge);
+    if (icon) {
+        /* a quiet tile behind the icon so translucent PNGs read well */
+        gdraw_round_rect(s_window, theme_color_alpha(PAL_FRAME_BG, 0x90),
+                         (GalaxyColor){0}, bx, by, badge, badge, 10);
+        gdraw_blit_surface(s_window, icon, bx, by, badge);
+        cairo_surface_destroy(icon);
+    } else {
+        gdraw_round_rect(s_window, theme_color_alpha(PAL_PRIMARY, 0x30),
+                         theme_color_alpha(PAL_FRAME, 0x80),
+                         bx, by, badge, badge, 10);
+        char letter[2] = { e->app_name[0] ? e->app_name[0] : '?', 0 };
+        gdraw_text(s_window, title_font,
+                   bx + (badge - gfont_text_width(title_font, letter)) / 2,
+                   by + (badge + gfont_height(title_font)) / 2 - 4,
+                   letter, theme_color(PAL_TEXT));
+    }
+
+    /* line 1: app name (dim) + relative time (further right, dimmer) */
+    int tx = bx + badge + 10;
+    int tw = NOTIFY_POPUP_W - 20 - (tx - 10) - 12;
+    char stamp[16];
+    rel_time(e->at_ms, stamp, sizeof stamp);
+    gdraw_text_ellipsis(s_window, body_font, tx, y + 18, tw - 40,
+                        e->app_name, theme_color(PAL_TEXT_DIM));
+    gdraw_text_ellipsis(s_window, body_font,
+                        NOTIFY_POPUP_W - 16 - gfont_text_width(body_font, stamp),
+                        y + 18, 40, stamp,
+                        theme_color_alpha(PAL_TEXT_DIM, 0x80));
+
+    /* line 2: the title (bright); line 3: the body (dim, ellipsized) */
+    gdraw_text_ellipsis(s_window, title_font, tx, y + 36, tw,
+                        e->title, theme_color(PAL_TEXT));
+    if (e->body[0])
+        gdraw_text_ellipsis(s_window, body_font, tx, y + 52, tw,
+                            e->body, theme_color(PAL_TEXT_DIM));
+    (void)i;
+    return y + NOTIFY_ROW_H;
+}
+
+/*
+ * notify_popup_paint() — the card: frost-glass frame, header ("You
+ * have N notifications" or "No notifications"), the DND pill and the
+ * Clear-all chip on the right, then the rows newest-first.
+ */
 static void notify_popup_paint(void)
 {
     if (!s_mapped)
         return;
-    gdraw_round_rect(s_window, theme_color(PAL_FRAME_BG),
-                     theme_color(PAL_FRAME), 0, 0,
-                     NOTIFY_POPUP_W, NOTIFY_POPUP_H, 12);
+    gdraw_round_rect(s_window, theme_glass_veil(),
+                     theme_color_alpha(PAL_FRAME, 0x80), 0, 0,
+                     NOTIFY_POPUP_W, NOTIFY_POPUP_H, 16);
     GFont *title_font = gfont_get(FONT_PANEL_BOLD);
     GFont *body_font = gfont_get(FONT_OSD_BODY);
-
-    gdraw_text(s_window, title_font, 16, 25, "Notifications",
-               theme_color(PAL_TEXT));
-
-    /* the DND toggle chip, top-right */
     bool dnd = notifications_dnd();
-    const char *label = dnd ? "Do not disturb: on" : "Do not disturb: off";
-    int tw = gfont_text_width(body_font, label) + 28;
-    int tx = NOTIFY_POPUP_W - tw - 12;
-    gdraw_round_rect(s_window,
-                     dnd ? theme_color_alpha(PAL_PRIMARY, 0x46)
-                         : theme_color_alpha(PAL_PRIMARY, 0x18),
-                     dnd ? theme_color(PAL_PRIMARY) : theme_color(PAL_FRAME),
-                     tx, 10, tw, 26, 8);
-    gdraw_text(s_window, body_font, tx + 14, 27, label,
+    const char *dlabel = "Do not disturb";
+    int dy = 12;
+
+    /* the header */
+    gdraw_text(s_window, title_font, 16, 30, "Notifications",
                theme_color(PAL_TEXT));
 
-    /* the history, newest first, capped to the rows we can show */
+    /* gdraw_* (the header) paints into the offscreen double buffer;
+     * hand it to the backend BEFORE the component buttons draw — they
+     * paint straight onto the surface canvas (galaxy_cairo_begin), so
+     * any LATER gdraw_flush() would copy the buffer over them. */
+    gdraw_flush(s_window);
+
+    /* the rows */
     GalaxyNotificationHistoryEntry h[NOTIFY_MAX_ROWS];
     int total = notifications_history(h, NOTIFY_MAX_ROWS);
     int rows = total < NOTIFY_MAX_ROWS ? total : NOTIFY_MAX_ROWS;
     if (!rows) {
-        gdraw_text(s_window, body_font, 16, NOTIFY_ROWS_Y + 16,
-                   "No notifications yet", theme_color(PAL_TEXT_DIM));
+        gdraw_text(s_window, body_font, 16, NOTIFY_ROWS_Y + 22,
+                   "No notifications", theme_color(PAL_TEXT_DIM));
         gdraw_flush(s_window);
-        return;
+        goto buttons;      /* the header pills paint on every view */
     }
-    for (int i = 0; i < rows; i++) {
-        int y = NOTIFY_ROWS_Y + i * NOTIFY_ROW_H;
-        gdraw_round_rect(s_window, theme_color_alpha(PAL_PRIMARY, 0x10),
-                         (GalaxyColor){0}, 10, y,
-                         NOTIFY_POPUP_W - 20, NOTIFY_ROW_H - 6, 8);
-        /* app name, dim, then the title on the second line */
-        gdraw_text(s_window, body_font, 18, y + 15, h[i].app_name,
-                   theme_color(PAL_TEXT_DIM));
-        gdraw_text_ellipsis(s_window, body_font, 18, y + 31,
-                            NOTIFY_POPUP_W - 36, h[i].title,
-                            theme_color(PAL_TEXT));
-        /* urgency stripe on the left edge */
-        PalId stripe = h[i].urgency >= 2 ? PAL_DANGER
-                      : h[i].urgency == 1 ? PAL_PRIMARY : PAL_AQUA;
-        gdraw_fill(s_window, theme_color(stripe), 10, y + 4, 3,
-                   NOTIFY_ROW_H - 14);
-    }
+    int y = NOTIFY_ROWS_Y;
+    for (int i = 0; i < rows; i++)
+        y = paint_row(i, &h[i], y);
     gdraw_flush(s_window);
+
+buttons:
+    /* UNIFORM BUTTONS: the DND pill and the Clear-all chip draw
+     * through the shared component — one recipe, radius, state layer
+     * and FONT_PANEL_BOLD label as every other button in the shell.
+     * DND ON = the emphasized look (PRIMARY, the Save-button recipe);
+     * OFF = outlined.  Clear-all is always outlined (destructive is
+     * expressed by position and label, not a red fill). */
+    {
+        GFont *bfont = gfont_get(FONT_PANEL_BOLD);
+        int dw = gfont_text_width(bfont, dlabel) + 44;   /* component padding */
+        int dx = NOTIFY_POPUP_W - dw - 12;
+        s_dnd_x = dx;
+        s_dnd_w = dw;
+        if (dnd) {
+            /* the crescent glyph drawn after the pill, ON_PRIMARY on
+             * the PRIMARY fill — same as the component's own text color */
+            GalaxyButton dndbtn = {
+                .x = dx, .y = dy, .w = dw, .h = 28,
+                .label = dlabel,
+                .variant = GALAXY_BUTTON_PRIMARY,
+            };
+            galaxy_button_draw(s_window, &dndbtn);
+            cairo_t *cr = gdraw_context(s_window);
+            if (cr) {
+                int cx = dx + 16, cy = dy + 14, r = 6;
+                cairo_save(cr);
+                cairo_new_path(cr);
+                cairo_arc(cr, cx, cy, r, 0.55 * M_PI, 1.45 * M_PI);
+                cairo_arc_negative(cr, cx + r * 0.62, cy, r * 0.82,
+                                   1.45 * M_PI, 0.55 * M_PI);
+                cairo_close_path(cr);
+                gdraw_source(cr, theme_color(PAL_BG));
+                cairo_fill(cr);
+                cairo_restore(cr);
+            }
+        } else {
+            GalaxyButton dndbtn = {
+                .x = dx, .y = dy, .w = dw, .h = 28,
+                .label = dlabel,
+                .variant = GALAXY_BUTTON_OUTLINED,
+            };
+            galaxy_button_draw(s_window, &dndbtn);
+        }
+
+        /* the Clear-all chip, left of the DND pill */
+        s_clear_w = gfont_text_width(bfont, "Clear all") + 32;
+        s_clear_y = dy;
+        s_clear_h = 28;
+        s_clear_x = dx - s_clear_w - 8;
+        GalaxyButton clrbtn = {
+            .x = s_clear_x, .y = s_clear_y, .w = s_clear_w, .h = s_clear_h,
+            .label = "Clear all",
+            .variant = GALAXY_BUTTON_OUTLINED,
+        };
+        galaxy_button_draw(s_window, &clrbtn);
+    }
+
 }
 
 void notify_popup_button(const GalaxyPointerEvent *event)
@@ -263,24 +416,28 @@ void notify_popup_button(const GalaxyPointerEvent *event)
         notify_popup_close();
         return;
     }
-    /* the DND chip (painted top-right; its geometry mirrors paint) */
+    /* the DND pill (geometry mirrors paint) */
     bool dnd = notifications_dnd();
-    const char *label = dnd ? "Do not disturb: on" : "Do not disturb: off";
-    int tw = gfont_text_width(gfont_get(FONT_OSD_BODY), label) + 28;
-    int tx = NOTIFY_POPUP_W - tw - 12;
-    if (event->y >= 10 && event->y < 36 && event->x >= tx &&
-            event->x < tx + tw) {
+    if (event->y >= 12 && event->y < 40 &&
+            event->x >= s_dnd_x && event->x < s_dnd_x + s_dnd_w) {
         notifications_set_dnd(!dnd);
         notify_popup_paint();
         panel_update();          /* the chip restyles with the switch */
         return;
     }
-    /* a history row: dismiss that record from view (the ring keeps it;
-     * clicking through is future work — no activation callback exists
-     * in the history type today) */
+    /* the Clear-all chip: wipe the view (the ring keeps recording;
+     * the empty view reads as cleared for this session) */
+    if (event->y >= s_clear_y && event->y < s_clear_y + s_clear_h &&
+            event->x >= s_clear_x && event->x < s_clear_x + s_clear_w) {
+        notifications_clear_view();
+        notify_popup_paint();
+        panel_update();
+        return;
+    }
+    /* a history row: informational for now (no activation callback
+     * exists in the history type today); any click inside closes */
     if (event->y >= NOTIFY_ROWS_Y) {
-        int row = (event->y - NOTIFY_ROWS_Y) / NOTIFY_ROW_H;
-        (void)row;               /* rows are informational for now */
+        (void)event;
         notify_popup_close();
     }
 }

@@ -86,17 +86,42 @@ static void history_push(const char *app_name, const char *title,
 
 /*
  * notifications_history() — copy the recorded history, newest first,
- * into <out> (at most <cap> entries).  Returns the available count.
+ * into <out> (at most <cap> entries).  Returns the available count
+ * (AFTER the view filter below, so the bell badge and the center agree).
+ *
+ * "Clear all" (notifications_clear_view) does not wipe the ring — the
+ * log keeps recording and galaxyctl history still answers from it —
+ * but entries stamped before the cut are hidden from every consumer of
+ * this function (the center's list, the bell's unread count), so the
+ * UI reads empty while records that arrive later still show.
  */
+static unsigned long s_view_cut_ms;
+static bool s_view_cut;
+
+void notifications_clear_view(void)
+{
+    s_view_cut = true;
+    s_view_cut_ms = now_ms();
+}
+
+static bool view_hidden(unsigned long at_ms)
+{
+    return s_view_cut && at_ms <= s_view_cut_ms;
+}
+
 int notifications_history(GalaxyNotificationHistoryEntry *out, int cap)
 {
-    int n = 0;
-    for (int i = 0; i < history_count && n < cap; i++) {
+    int n = 0, avail = 0;
+    for (int i = 0; i < history_count; i++) {
         int idx = (history_next - 1 - i + NOTIFICATION_HISTORY * 2) %
                   NOTIFICATION_HISTORY;
-        out[n++] = history[idx];
+        if (view_hidden(history[idx].at_ms))
+            continue;                   /* cleared from the view */
+        avail++;
+        if (n < cap)
+            out[n++] = history[idx];
     }
-    return history_count;
+    return avail;
 }
 
 /* The history entry type is public for galaxyctl (Sec 9) — the name

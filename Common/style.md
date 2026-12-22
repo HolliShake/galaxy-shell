@@ -1,28 +1,33 @@
 # GalaxyShell style reference
 
-Extracted from the shell's C source (`HolliShake/galaxy-shell`, `main` at `7d6706f`, 2026-12-14). It describes the shell's own drawing, not the GTK theme. Use it as the target when editing `gtk.css`.
+Extracted from the shell's C source (`HolliShake/galaxy-shell`, `dev`). It describes the shell's own drawing, not the GTK theme. Use it as the target when editing `gtk.css`. Updated for the sheet-palette round (see `Docs/PALETTE.md`, `Docs/PREVIEWS.md`).
 
 Sources: `Common/theme.c`, `Common/draw.c`, `Include/galaxy/default_config_value.h`, `Components/`, `Panel/`, `Applets/`, `Launcher/`, `OSD/`, `Window/frames.c`, `Taskbar/`, `Settings/`, `Compositor/`.
 
-## 1. Palette (Gruvbox dark, fixed)
+## 1. Palette (the design sheet — dark mode; light mode swaps to the sheet's light tones)
 
 | Role | Hex | Used for |
 |---|---|---|
-| `BG` | `#282828` | background; text on orange fills |
-| `PANEL` | `#32302f` | top panel, window title bars, dock |
-| `FRAME_BG` | `#3c3836` | raised surfaces: menus, popups, OSD, cards |
-| `PRIMARY_CONTAINER` | `#504945` | selected or active row and chip |
-| `FRAME` | `#665c54` | borders, separators |
-| `TEXT` | `#ebdbb2` | foreground |
-| `ON_PRIMARY` | `#ebdbb2` | text on `PRIMARY_CONTAINER` |
-| `TEXT_DIM` | `#a89984` | secondary and disabled text |
-| `PRIMARY` | `#fe8019` | accent: orange |
-| `SECONDARY` | `#d3869b` | purple |
-| `TERTIARY` | `#fabd2f` | yellow |
-| `AQUA` | `#8ec07c` | toggle on, healthy status |
-| `DANGER` | `#fb4934` | destructive, error |
+| `BG` | `#13132f` | background; scrim |
+| `PANEL` | `#1d1c2e` | top panel, glass veil colour (`theme_glass_veil`), window title bars |
+| `FRAME_BG` | `#252541` | raised surfaces: menus, popups, OSD, cards |
+| `PRIMARY_CONTAINER` | `#1e2a52` | selected or active row and chip |
+| `FRAME` | `#44446a` | borders, separators |
+| `TEXT` | `#f5f5f5` | foreground |
+| `ON_PRIMARY` | `#0d1526` | text on `PRIMARY` |
+| `TEXT_DIM` | `#8a8ea0` | secondary and disabled text (WCAG AA ≥ 4.5:1) |
+| `PRIMARY` | `#61a5fa` | accent: blue — selection, active workspace pill |
+| `SECONDARY` | `#a78bfa` | purple |
+| `TERTIARY` | `#fbbe25` | amber |
+| `AQUA` | `#21d3ed` | toggle on, healthy status |
+| `GREEN` | `#4ade80` | success (light `#24c462`) |
+| `PINK` | `#f472b8` | decorative (light `#ec499a`) |
+| `LIME` | `#a3e636` | decorative (light `#85cc16`) |
+| `DANGER` | `#f87072` | destructive, error (light `#ef4545`) |
 
-Window controls only: close `#fb4934`, minimize `#fabd2f`, maximize `#b8bb26`. Hover glyph `#3c3836`.
+Light mode (`[theme] mode = light`): `BG #f5f5f7`, `PANEL #ffffff`, `FRAME_BG #e8e6e7`, `FRAME #d4d4d8`, `TEXT #1a1a1a`, `TEXT_DIM #70707a`, `PRIMARY #3b82f6`, `SECONDARY #8b5cf6`, `TERTIARY #f49e0b`, `AQUA #02b5d5`, `DANGER #ef4545` (see `Docs/PALETTE.md`, which mirrors `Common/theme.c`).
+
+Window controls only: close uses `DANGER`, minimize `TERTIARY`, maximize `GREEN`-family `AQUA`. Hover glyph darkens to `FRAME_BG`.
 
 ## 2. Typography (defaults; `galaxy.conf [fonts]` can override)
 
@@ -96,9 +101,9 @@ Alpha is given as a percentage of the role color.
 - Confirm buttons 34px: cancel `PANEL` + `FRAME`; destructive `DANGER` 21% + 1px `DANGER`.
 
 ### Top panel
-- Height 36px (28–56), fill `PANEL`.
+- Height 36px (28–56), fill `PANEL` (opaque mode) / glass gradient on `PANEL` at `[panel] alpha` (default 70%).
 - Status module: 24px high, `FRAME_BG` 85%, 1px `FRAME` 44%, 2px accent bar at left (half height, inset 4px).
-- Workspace chip: 28px high, 6px apart. Active: `PRIMARY_CONTAINER`. Inactive: 1px `FRAME` 56%, text `TEXT_DIM`.
+- Workspace chip: 28px high, 8px apart. Active: `PRIMARY` fill with `ON_PRIMARY` text (the sheet's blue selection chip). Inactive: 1px `FRAME` 56%, text `TEXT_DIM`. Pill text is centred on the font's own metrics (half-leading), like every other centred label.
 - Hover: white 13%. Pressed: black 31%.
 - Overflow chevron: `PRIMARY` pill, glyph `BG`.
 
@@ -112,15 +117,20 @@ Alpha is given as a percentage of the role color.
 - Selected row: `PRIMARY_CONTAINER` 82% with 1px `PRIMARY`.
 - Icon tile: `FRAME_BG`, 1px `FRAME` 44%. Prompt and caret `PRIMARY`.
 
-### Popups
-| Surface | Fill | Border |
-|---|---|---|
-| Panel overflow popover | `PANEL` 95% | `PRIMARY` 71% |
-| Settings dialog | `FRAME_BG` 95% | `PRIMARY` 71% |
-| Notification | `FRAME_BG` 88% | `PRIMARY` 71% (critical `DANGER` 85%, low `FRAME` 85%) |
-| Large OSD | `FRAME_BG` 94% | `PRIMARY` 71% |
-| Window preview | `PANEL` 93% | `FRAME` 56% |
-| Dock | `PANEL` 88% | `FRAME` 56% |
+### Popups — the unified glass recipe
+
+Every popup is a glass surface over the compositor's frosted backdrop. ONE recipe: the veil is `PAL_PANEL` at 71% (`theme_glass_veil()`/`pal_glass_veil()`), the frost is the shared `[material] blur` behind it, and the frost is CLIPPED to the surface's own corner radius (`compositor_set_glass_radius`) — the aurora wash follows the rounded shape, so no blurred square corner leaks past a rounded edge. (Historic per-surface alphas — 82/95/88/94/93% — were retired this round.)
+
+| Surface | Veil | Border | Frost radius |
+|---|---|---|---|
+| Panel overflow popover | `PANEL` 71% | `PRIMARY` 71% | 12px |
+| Settings dialog | `PANEL` 71% | `PRIMARY` 71% | 16px |
+| Notification center / calendar / session menu | `PANEL` 71% | `FRAME` 50% | 16px |
+| OSD bubble | `PANEL` 71% | none | 16px |
+| Window preview | `PANEL` 71% | `FRAME` 56% | — |
+| Dock | `PANEL` 71% | `FRAME` 50% | 18px |
+| Launcher dialog | `PANEL` 71% | `FRAME` 50% | 16px |
+| Top panel bar | `PANEL` gradient at `[panel] alpha` | — | square (full-bleed) |
 
 ### Settings layout
 Row 34px, section header 26px in bold `PRIMARY` with a 1px `FRAME` 50% rule.
@@ -133,8 +143,8 @@ Row 34px, section header 26px in bold `PRIMARY` with a 1px `FRAME` 50% rule.
 ## 6. Notes for editing gtk.css
 
 - Map surfaces: title/header bars → `PANEL`; windows and views → `BG`; menus, popovers, cards → `FRAME_BG`; selected rows → `PRIMARY_CONTAINER`.
-- The shell uses `PRIMARY_CONTAINER` for selection and keeps solid orange for primary actions, checked menu boxes and accents. The current theme fills selected rows with solid orange.
-- Shell toggles switch on in aqua, while tray-menu checkboxes check in orange. Keep that split.
+- The shell uses `PRIMARY` (the sheet blue) for the active workspace pill, primary actions and checked menu boxes; `PRIMARY_CONTAINER` for selected rows inside popovers.
+- Shell toggles switch on in aqua, while tray-menu checkboxes check in `PRIMARY` (the sheet blue). Keep that split.
 - Shell menus use radius 12 and `FRAME_BG`; the current theme uses 8 and `#32302f`.
 - GTK popups and the shell are separate renderers: `gtk.css` does not change the tray menus.
 - GTK decorations: the shell's compositor already rounds and shadows framed windows, so do not add GTK CSD radius or shadow to them.

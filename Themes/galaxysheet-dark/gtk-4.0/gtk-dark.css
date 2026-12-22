@@ -1,0 +1,767 @@
+/* ==========================================================================
+ * Gruvbox-Orange-Dark override for libadwaita / Adwaita GTK 4 apps
+ * --------------------------------------------------------------------------
+ * Palette aligned with HolliShake/galaxy-shell (Common/theme.c):
+ *   PAL_BG #282828 · PAL_PANEL #32302f · PRIMARY orange #fe8019 ·
+ *   ON_PRIMARY #ebdbb2 · SECONDARY #d3869b · TERTIARY yellow #fabd2f ·
+ *   AQUA #8ec07c · DANGER #fb4934  (no blue, no green).
+ *
+ * libadwaita apps ignore the installed GTK theme; copy this file to
+ *
+ *     ~/.config/gtk-4.0/gtk.css
+ *
+ * How it is organised:
+ *   1. palette
+ *   2. libadwaita named colors  <- the part libadwaita fully honors; most of
+ *                                   the recolor happens here
+ *   3. selector overrides       <- only for things the named colors do not
+ *                                   reach (entries, switches, checks, rows...)
+ *
+ * libadwaita only honors a subset of CSS, so warnings printed by apps about
+ * unsupported properties can be ignored.
+ * ========================================================================== */
+
+/* --------------------------------------------------------------------------
+ * 1. Palette
+ * -------------------------------------------------------------------------- */
+@define-color bg0 #13132f;
+@define-color bg0_hard #13132f;
+@define-color bg0_soft #1d1c2e;
+@define-color bg1 #1d1c2e;
+@define-color bg2 #252541;
+@define-color bg3 #44446a;
+@define-color bg4 #757a8a;
+@define-color fg0 #ffffff;
+@define-color fg1 #f5f5f5;
+@define-color fg2 #e8e6e7;
+@define-color fg3 #cfcfd1;
+@define-color fg4 #757a8a;
+@define-color gruv_orange #fe8019;
+@define-color gruv_orange_l #ff9a3d;
+@define-color gruv_purple #d3869b;
+@define-color gruv_yellow #fabd2f;
+@define-color gruv_aqua #8ec07c;
+@define-color gruv_red #fb4934;
+
+/* --------------------------------------------------------------------------
+ * 2. libadwaita named colors
+ * -------------------------------------------------------------------------- */
+@define-color accent_color                 @gruv_orange;
+@define-color accent_bg_color              @gruv_orange;
+@define-color accent_fg_color              @bg0_hard;
+
+@define-color destructive_color            @gruv_red;
+@define-color destructive_bg_color         @gruv_red;
+@define-color destructive_fg_color         @fg0;
+
+@define-color success_color                @gruv_aqua;
+@define-color success_bg_color             @gruv_aqua;
+@define-color success_fg_color             @bg0_hard;
+
+@define-color warning_color                @gruv_yellow;
+@define-color warning_bg_color             @gruv_yellow;
+@define-color warning_fg_color             @bg0_hard;
+
+@define-color error_color                  @gruv_red;
+@define-color error_bg_color               @gruv_red;
+@define-color error_fg_color               @fg0;
+
+@define-color window_bg_color              @bg0;
+@define-color window_fg_color              @fg1;
+
+@define-color view_bg_color                @bg0;
+@define-color view_fg_color                @fg1;
+
+@define-color headerbar_bg_color           @bg0_soft;
+@define-color headerbar_fg_color           @fg1;
+@define-color headerbar_border_color       @bg2;
+@define-color headerbar_backdrop_color     @bg0;
+@define-color headerbar_shade_color        rgba(0, 0, 0, 0.36);
+@define-color headerbar_darker_shade_color rgba(0, 0, 0, 0.36);
+
+@define-color card_bg_color                @bg1;
+@define-color card_fg_color                @fg1;
+@define-color card_shade_color             rgba(0, 0, 0, 0.36);
+
+@define-color dialog_bg_color              @bg0;
+@define-color dialog_fg_color              @fg1;
+
+@define-color popover_bg_color             @bg0_soft;
+@define-color popover_fg_color             @fg1;
+@define-color popover_shade_color          rgba(0, 0, 0, 0.36);
+
+@define-color sidebar_bg_color             @bg0;
+@define-color sidebar_fg_color             @fg1;
+@define-color sidebar_backdrop_color       @bg0;
+@define-color sidebar_border_color         @bg2;
+@define-color sidebar_shade_color          rgba(0, 0, 0, 0.36);
+
+@define-color secondary_sidebar_bg_color        @bg0_soft;
+@define-color secondary_sidebar_fg_color        @fg1;
+@define-color secondary_sidebar_backdrop_color  @bg0;
+@define-color secondary_sidebar_border_color    @bg2;
+@define-color secondary_sidebar_shade_color     rgba(0, 0, 0, 0.36);
+
+@define-color thumbnail_bg_color           @bg1;
+@define-color thumbnail_fg_color           @fg1;
+
+@define-color shade_color                  rgba(0, 0, 0, 0.36);
+@define-color scrollbar_outline_color      @bg0_hard;
+
+/* --------------------------------------------------------------------------
+ * 3. Selector overrides
+ * -------------------------------------------------------------------------- */
+
+/* --- focus ring: solid yellow, galaxy TERTIARY ---------------- */
+*:focus {
+  outline-style: solid;
+  outline-width: 2px;
+  outline-offset: -2px;
+  outline-color: alpha(@gruv_yellow, 0.7);
+}
+
+/* --- windows, dialogs, popovers ------------------------------- */
+window,
+dialog {
+  background-color: @bg0;
+  color: @fg1;
+}
+
+popover,
+popover.background {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: @fg1;
+}
+
+window:backdrop {
+  color: @fg4;
+}
+
+popover > contents,
+popover.background > contents {
+  background-color: @bg0_soft;
+  color: @fg1;
+  border: 1px solid @bg3;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+popover > arrow,
+popover.background > arrow {
+  background-color: @bg0_soft;
+  border: 1px solid @bg3;
+}
+
+popover modelbutton:hover,
+popover button.flat:hover {
+  background-color: alpha(@bg2, 0.85);
+}
+
+popover separator {
+  background-color: @bg2;
+}
+
+/* --- headerbars (PAL_PANEL) ------------------------------------ */
+headerbar {
+  background-color: @bg0_soft;
+  color: @fg1;
+  border-bottom: 1px solid @bg2;
+  box-shadow: none;
+}
+
+headerbar:backdrop {
+  background-color: @bg0;
+  color: @fg4;
+}
+
+headerbar windowcontrols button:hover {
+  background-color: @bg3;
+}
+
+headerbar windowcontrols button.close:hover {
+  background-color: @gruv_red;
+  color: @fg0;
+}
+
+/* --- toolbars, search bars, action bars, tab bars -------------- */
+toolbarview > .top-bar,
+toolbarview > .bottom-bar {
+  background-color: @bg0_soft;
+  color: @fg1;
+}
+
+searchbar,
+actionbar {
+  background-color: @bg1;
+  border-color: @bg2;
+}
+
+tabbar .box,
+tabbar > revealer > box {
+  background-color: @bg0_soft;
+  border-color: @bg2;
+}
+
+tabbar tab:selected {
+  background-color: @bg0;
+}
+
+tabbar tab:hover:not(:selected) {
+  background-color: @bg1;
+}
+
+/* --- content views (text, lists, grids) ----------------------- */
+.view,
+textview > text,
+iconview,
+listview,
+columnview,
+gridview {
+  background-color: @bg0;
+  color: @fg1;
+}
+
+textview > border {
+  background-color: @bg1;
+}
+
+columnview > header > button {
+  background-color: @bg1;
+  color: @fg4;
+  border-bottom: 1px solid @bg2;
+}
+
+columnview > header > button:hover {
+  color: @fg0;
+}
+
+/* --- plain buttons and flat buttons ---------------------------- */
+button {
+  color: @fg1;
+}
+
+button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.titlebutton) {
+  background-color: @bg2;
+  border: 1px solid @bg3;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+button:not(.flat):not(.suggested-action):not(.destructive-action):hover {
+  background-color: @bg3;
+  color: @fg0;
+}
+
+button:checked:not(.suggested-action):not(.destructive-action) {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+button:disabled {
+  color: @bg4;
+}
+
+button.flat:hover {
+  background-color: alpha(@gruv_orange, 0.13);
+  color: @fg0;
+}
+
+button.flat:active,
+button.flat:checked {
+  background-color: alpha(@gruv_orange, 0.28);
+  color: @fg0;
+}
+
+button.suggested-action {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+button.suggested-action:hover {
+  background-color: @gruv_orange_l;
+}
+
+button.destructive-action {
+  background-color: @gruv_red;
+  color: @fg0;
+}
+
+button.destructive-action:hover {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+button.pill {
+  border-radius: 9999px;
+}
+
+button.circular {
+  border-radius: 9999px;
+}
+
+/* Let libadwaita dialog responses use their natural label width. */
+dialog .dialog-action-area > button,
+dialog .dialog-action-box button,
+window.messagedialog .response-area > button,
+window.dialog.message .response-area > button {
+  min-width: 0;
+}
+
+/* --- entries: sunken dark wells (bg0_hard on bg0) -------------- */
+entry,
+searchbar entry,
+passwordentry,
+spinbutton,
+.card entry {
+  background-color: @bg0_hard;
+  color: @fg1;
+  border: 1px solid @bg2;
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+entry:hover {
+  border-color: @bg4;
+}
+
+entry:focus,
+entry:focus-within {
+  border-color: @gruv_yellow;
+}
+
+entry.error {
+  border-color: @gruv_red;
+}
+
+entry.warning {
+  border-color: @gruv_yellow;
+}
+
+entry:disabled {
+  background-color: @bg0_soft;
+  color: @bg4;
+}
+
+entry placeholder,
+text placeholder {
+  color: @bg4;
+}
+
+/* --- list rows: orange selection, dark text -------------------- */
+listview > row:hover,
+list > row:hover {
+  background-color: @bg0_soft;
+}
+
+listview > row:selected,
+gridview > child:selected,
+list > row:selected {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+row.activatable:hover {
+  background-color: @bg1;
+}
+
+row .subtitle {
+  color: @fg4;
+}
+
+/* --- cards, boxed lists, preferences groups -------------------- */
+.card,
+.boxed-list,
+list.boxed-list,
+list.rich-list.boxed-list {
+  background-color: @bg1;
+  color: @fg1;
+  border: 1px solid @bg2;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.boxed-list > row {
+  background-color: transparent;
+  border-color: @bg2;
+}
+
+/* --- sidebars / navigation ------------------------------------- */
+.sidebar-pane,
+.navigation-sidebar,
+list.navigation-sidebar {
+  background-color: @bg0;
+  color: @fg1;
+}
+
+.navigation-sidebar > row:hover,
+list.navigation-sidebar > row:hover {
+  background-color: @bg1;
+}
+
+.navigation-sidebar > row:selected,
+list.navigation-sidebar > row:selected {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+.navigation-sidebar > row:selected image,
+.navigation-sidebar > row:selected label {
+  color: @bg0_hard;
+}
+
+/* --- text selection ------------------------------------------- */
+selection {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+/* --- check / radio marks: on-state = aqua (Components/toggle.c) --- */
+checkbutton check,
+check,
+radiobutton radio,
+radio {
+  background-color: @bg0;
+  border: 1px solid @bg4;
+  color: @fg1;
+}
+
+checkbutton check:hover,
+radiobutton radio:hover {
+  border-color: @fg3;
+}
+
+checkbutton check:checked,
+checkbutton check:indeterminate,
+check:checked,
+check:indeterminate,
+radiobutton radio:checked,
+radiobutton radio:indeterminate,
+radio:checked,
+radio:indeterminate {
+  background-color: @gruv_aqua;
+  border-color: @gruv_aqua;
+  color: @bg0_hard;
+}
+
+checkbutton:disabled check,
+radiobutton:disabled radio {
+  background-color: @bg1;
+  border-color: @bg2;
+  color: @bg4;
+}
+
+/* --- switches: ON = aqua + dark knob (Components/toggle.c) ------ */
+switch {
+  background-color: @bg2;
+  border: 1px solid @bg3;
+  box-shadow: none;
+}
+
+switch:checked {
+  background-color: @gruv_aqua;
+  border-color: @gruv_aqua;
+}
+
+switch:disabled {
+  background-color: @bg1;
+}
+
+switch slider {
+  background-color: @fg4;
+  box-shadow: none;
+}
+
+switch:checked slider {
+  background-color: @bg0;
+}
+
+/* --- progress, levels, scales ---------------------------------- */
+progressbar trough,
+levelbar trough,
+scale trough {
+  background-color: @bg2;
+}
+
+progressbar progress,
+levelbar block.filled,
+scale highlight,
+scale fill {
+  background-color: @gruv_orange;
+}
+
+levelbar block.filled.low {
+  background-color: @gruv_red;
+}
+
+levelbar block.filled.high,
+levelbar block.filled.full {
+  background-color: @gruv_aqua;
+}
+
+levelbar block.empty {
+  background-color: @bg2;
+}
+
+scale slider {
+  background-color: @bg2;
+  border: 1px solid @fg4;
+  box-shadow: none;
+}
+
+scale slider:hover {
+  background-color: @fg1;
+  border-color: @gruv_orange;
+}
+
+scale slider:active {
+  background-color: @gruv_orange;
+  border-color: @fg0;
+}
+
+spinner {
+  color: @gruv_orange;
+}
+
+/* --- scrollbars ----------------------------------------------- */
+scrollbar slider {
+  background-color: @bg4;
+}
+
+scrollbar slider:hover {
+  background-color: @fg4;
+}
+
+scrollbar slider:active {
+  background-color: @gruv_yellow;
+}
+
+/* --- menus, dropdowns ------------------------------------------ */
+dropdown > button {
+  background-color: @bg0;
+  border-color: @bg3;
+}
+
+dropdown popover listview > row:selected {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+/* --- toasts, banners, info bars -------------------------------- */
+toast {
+  background-color: alpha(@bg0_hard, 0.95);
+  color: @fg1;
+  border: 1px solid @bg3;
+  border-radius: 9999px;
+}
+
+banner > revealer > widget {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+infobar.info,
+infobar.question {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+infobar.warning {
+  background-color: @gruv_yellow;
+  color: @bg0_hard;
+}
+
+infobar.error {
+  background-color: @gruv_red;
+  color: @fg0;
+}
+
+/* --- links: aqua, visited purple ------------------------------ */
+link,
+*:link {
+  color: @gruv_aqua;
+}
+
+link:visited,
+*:visited {
+  color: @gruv_purple;
+}
+
+link:hover {
+  color: @fg0;
+}
+
+/* --- calendar month-nav arrows "<" ">": semi-rounded square
+ *     chrome (FRAME_BG + FRAME border), orange hover fill ------ */
+calendar {
+  background-color: @bg0;
+  color: @fg1;
+}
+
+/* day cells stay flat so only the "<" ">" arrows get the box */
+calendar > grid > button {
+  background-color: transparent;
+  color: @fg1;
+  border: none;
+}
+
+calendar > grid > button:selected {
+  background-color: @gruv_orange;
+  color: @bg0_hard;
+}
+
+calendar > header > button {
+  color: @fg4;
+  background-color: @bg2;
+  border: 1px solid @bg3;
+  border-radius: 6px;
+  padding: 3px 7px;
+  margin: 2px;
+}
+
+calendar > header > button:hover {
+  color: @bg0_hard;
+  background-color: @gruv_orange;
+  border-color: @gruv_orange;
+}
+
+/* --- labeled frames: clean outline, airy padding (x and y) ----- */
+frame {
+  padding: 8px 12px;
+  border: 1px solid @bg3;
+  border-radius: 0;
+}
+
+frame > label {
+  color: @fg3;
+  font-weight: bold;
+  padding: 2px 8px;
+}
+
+frame.flat {
+  border-color: transparent;
+}
+
+/* --- separators and paned handles ------------------------------ */
+separator {
+  background-color: @bg2;
+}
+
+paned > separator:hover,
+paned > separator:active {
+  background-color: @gruv_orange;
+}
+
+/* --- labels & images ------------------------------------------- */
+label.dim-label,
+.dim-label {
+  color: @fg4;
+}
+
+label:disabled {
+  color: @bg4;
+}
+
+image:disabled {
+  color: @bg4;
+}
+
+.error {
+  color: @gruv_red;
+}
+
+.warning {
+  color: @gruv_yellow;
+}
+
+.success {
+  color: @gruv_aqua;
+}
+
+.accent {
+  color: @gruv_orange;
+}
+
+/* --- viewports / scrolled windows ------------------------------ */
+viewport,
+scrolledwindow {
+  background-color: @bg0;
+}
+
+scrolledwindow junction {
+  background-color: @bg2;
+}
+
+/* --- tooltips ------------------------------------------------- */
+tooltip,
+tooltip.background {
+  background-color: alpha(@bg0_hard, 0.95);
+  color: @fg1;
+  border: 1px solid @bg4;
+  border-radius: 6px;
+}
+
+/* --- on-screen-display ----------------------------------------- */
+.osd {
+  background-color: alpha(@bg0_hard, 0.85);
+  color: @fg1;
+  border: 1px solid @bg3;
+  border-radius: 8px;
+}
+
+/* --- popover / menu rows: hover, labels and check marks ------------ */
+popover label,
+popover label:backdrop,
+popover image,
+popover image:backdrop {
+  color: @fg1;
+}
+
+popover modelbutton:hover,
+popover.menu modelbutton:hover {
+  background-color: @bg2;
+  color: @fg0;
+}
+
+popover modelbutton:hover label,
+popover modelbutton:hover image {
+  color: @fg0;
+}
+
+popover modelbutton:disabled label {
+  color: @bg4;
+}
+
+popover *,
+popover.menu * {
+  outline-style: none;
+}
+
+/* generic check/radio styling must not turn menu marks into bordered boxes */
+modelbutton check,
+modelbutton radio {
+  min-width: 16px;
+  min-height: 16px;
+  margin: 0 6px 0 0;
+  padding: 0;
+  border: none;
+  background-color: transparent;
+  box-shadow: none;
+  color: @fg1;
+}
+
+modelbutton check:checked,
+modelbutton check:indeterminate,
+modelbutton radio:checked,
+modelbutton radio:indeterminate {
+  border: none;
+  background-color: transparent;
+  color: @gruv_aqua;
+}
+
+/* sliders inside popovers (volume rows) */
+popover scale trough {
+  background-color: @bg3;
+}

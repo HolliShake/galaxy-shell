@@ -52,7 +52,7 @@ int main(void)
     }
 
     /* The main css only imports; the colors live in the imported file
-     * (exactly how the bundled Gruvbox css is laid out).  Every color
+     * (exactly how the bundled theme css is laid out).  Every color
      * syntax the scanner supports appears once. */
     FILE *f = fopen(css, "w");
     if (!f)
@@ -63,13 +63,13 @@ int main(void)
     if (!f)
         return 1;
     fprintf(f,
-            "@define-color theme_bg_color #282828;\n"
-            "@define-color theme_fg_color #ebdbb2;\n"
-            "@define-color theme_base_color #32302f;\n"
-            "@define-color theme_selected_bg_color #fe8019;\n"
+            "@define-color theme_bg_color #1d1c2e;\n"
+            "@define-color theme_fg_color #f5f5f5;\n"
+            "@define-color theme_base_color #13132f;\n"
+            "@define-color theme_selected_bg_color #61a5fa;\n"
             "@define-color theme_selected_fg_color white;\n"
-            "@define-color borders rgb(102, 92, 84);\n"
-            "@define-color insensitive_fg_color rgba(168, 153, 132, 0.8);\n"
+            "@define-color borders rgb(68, 68, 106);\n"
+            "@define-color insensitive_fg_color rgba(117, 122, 138, 0.8);\n"
             "@define-color unrelated_color red;   /* stored, not needed */\n"
             "@define-color broken #12;           /* unparsable: skipped */\n");
     fclose(f);
@@ -82,13 +82,13 @@ int main(void)
         printf("FAIL: gtktheme_load did not find the fixture theme\n");
         return 1;
     }
-    expect_rgb("theme_bg_color", colors.bg, 0x282828);
-    expect_rgb("theme_fg_color", colors.fg, 0xebdbb2);
-    expect_rgb("theme_base_color", colors.base, 0x32302f);
-    expect_rgb("theme_selected_bg_color", colors.selected_bg, 0xfe8019);
+    expect_rgb("theme_bg_color", colors.bg, 0x1d1c2e);
+    expect_rgb("theme_fg_color", colors.fg, 0xf5f5f5);
+    expect_rgb("theme_base_color", colors.base, 0x13132f);
+    expect_rgb("theme_selected_bg_color", colors.selected_bg, 0x61a5fa);
     expect_rgb("theme_selected_fg_color", colors.selected_fg, 0xffffff);
-    expect_rgb("borders", colors.borders, 0x665c54);
-    expect_rgb("insensitive_fg_color", colors.insensitive_fg, 0xa89984);
+    expect_rgb("borders", colors.borders, 0x44446a);
+    expect_rgb("insensitive_fg_color", colors.insensitive_fg, 0x757a8a);
 
     /* a theme with no gtk-3.0/gtk.css is reported as not found */
     if (gtktheme_load("No-Such-Theme", &colors)) {
@@ -104,7 +104,7 @@ int main(void)
     snprintf(list, sizeof list, "/nonexistent-first-path:%s", dir);
     setenv("GTK_THEME_PATH", list, 1);
     GtkThemeColors again;
-    if (!gtktheme_load("Fixture-Test", &again) || again.bg != 0x282828) {
+    if (!gtktheme_load("Fixture-Test", &again) || again.bg != 0x1d1c2e) {
         printf("FAIL: gtktheme_load ignored a later GTK_THEME_PATH entry\n");
         failures++;
     } else {

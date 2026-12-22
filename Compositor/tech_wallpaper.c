@@ -1,7 +1,9 @@
+#include "galaxy/galaxy.h"
 #include <cairo/cairo.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Keep the 16:9 artwork authored at 1920x1080, then rasterize it at
  * 2560x1440 (QHD) for a crisp source on 2K displays. */
@@ -15,21 +17,40 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-/* ---------- Gruvbox Dark palette ---------- */
+/* ---------- The design-sheet palette: dark base + light variant (the
+ * uploaded spec).  The getters read [theme] mode per call so a mode
+ * flip recolors the wallpaper; the macros keep all 40+ existing call
+ * sites (set_rgb(cr, BG), …) compiling unchanged.  Dark surfaces use
+ * the sheet's navy ramp (#13132f/#1d1c2e/#252541), light the white
+ * ramp (#f5f5f7/#ffffff/#e8e6e7); accents are the sheet's adapted
+ * tones (blue replaces the old orange as the headline accent).
+ * ---------- */
 typedef struct { double r, g, b; } Color;
 
-static const Color BG     = {0x1d/255.0, 0x20/255.0, 0x21/255.0};
-static const Color FG     = {0xeb/255.0, 0xdb/255.0, 0xb2/255.0};
-static const Color FG2    = {0xbd/255.0, 0xae/255.0, 0x93/255.0};
-static const Color GRAY   = {0x92/255.0, 0x83/255.0, 0x74/255.0};
-static const Color DIM    = {0x66/255.0, 0x5c/255.0, 0x54/255.0};
-static const Color GRIDC  = {0x32/255.0, 0x30/255.0, 0x2f/255.0};
-static const Color RED    = {0xfb/255.0, 0x49/255.0, 0x34/255.0};
-static const Color GREEN  = {0xb8/255.0, 0xbb/255.0, 0x26/255.0};
-static const Color YELLOW = {0xfa/255.0, 0xbd/255.0, 0x2f/255.0};
-static const Color PURPLE = {0xd3/255.0, 0x86/255.0, 0x9b/255.0};
-static const Color AQUA   = {0x8e/255.0, 0xc0/255.0, 0x7c/255.0};
-static const Color ORANGE = {0xfe/255.0, 0x80/255.0, 0x19/255.0};
+static bool wp_light_mode(void)
+{
+    const char *mode = cfg_str("theme.mode", "dark");
+    return mode && strcmp(mode, "light") == 0;
+}
+
+static Color wp_pick(Color dark, Color light)
+{
+    return wp_light_mode() ? light : dark;
+}
+
+#define BG     wp_pick((Color){0x13/255.0,0x13/255.0,0x2f/255.0}, (Color){0xf5/255.0,0xf5/255.0,0xf7/255.0})
+#define FG     wp_pick((Color){0xf5/255.0,0xf5/255.0,0xf5/255.0}, (Color){0x1a/255.0,0x1a/255.0,0x1a/255.0})
+#define FG2    wp_pick((Color){0x75/255.0,0x7a/255.0,0x8a/255.0}, (Color){0xa3/255.0,0xa3/255.0,0xa3/255.0})
+#define GRAY   wp_pick((Color){0x75/255.0,0x7a/255.0,0x8a/255.0}, (Color){0xa3/255.0,0xa3/255.0,0xa3/255.0})
+#define DIM    wp_pick((Color){0x25/255.0,0x25/255.0,0x41/255.0}, (Color){0xe8/255.0,0xe6/255.0,0xe7/255.0})
+#define GRIDC  wp_pick((Color){0x1d/255.0,0x1c/255.0,0x2e/255.0}, (Color){0xd4/255.0,0xd4/255.0,0xd8/255.0})
+#define RED    ACCENT  /* art slot re-mapped: decorative red left with the gruvbox purge; red is reserved for the warn glyph */
+#define DANGER wp_pick((Color){0xf8/255.0,0x71/255.0,0x71/255.0}, (Color){0xef/255.0,0x44/255.0,0x44/255.0})
+#define GREEN  wp_pick((Color){0x4a/255.0,0xde/255.0,0x80/255.0}, (Color){0x22/255.0,0xc5/255.0,0x5e/255.0})
+#define YELLOW AQUA   /* art slot re-mapped: the cool family only; amber left the artwork with the gruvbox purge */
+#define PURPLE wp_pick((Color){0xa7/255.0,0x8b/255.0,0xfa/255.0}, (Color){0x8b/255.0,0x5c/255.0,0xf6/255.0})
+#define AQUA   wp_pick((Color){0x22/255.0,0xd3/255.0,0xee/255.0}, (Color){0x06/255.0,0xb6/255.0,0xd4/255.0})
+#define ACCENT wp_pick((Color){0x61/255.0,0xa5/255.0,0xfa/255.0}, (Color){0x3b/255.0,0x82/255.0,0xf6/255.0})
 
 /* ---------- tiny helpers ---------- */
 static void set_rgb(cairo_t *cr, Color c) { cairo_set_source_rgb(cr, c.r, c.g, c.b); }
@@ -198,8 +219,8 @@ static void iso_rack(cairo_t *cr, double x, double y, double s, double h,
     dot(cr, x + s * 0.55, y + h * 0.30, 2.4, GREEN);
     set_rgba(cr, GREEN, 0.15 + 0.85 * pulse_a);
     cairo_new_sub_path(cr); cairo_arc(cr, x + s * 0.55, y + h * 0.30, 2.4, 0, 2 * M_PI); cairo_fill(cr);
-    dot(cr, x + s * 0.72, y + h * 0.44, 2.0, ORANGE);
-    set_rgba(cr, ORANGE, 0.15 + 0.85 * pulse_b);
+    dot(cr, x + s * 0.72, y + h * 0.44, 2.0, ACCENT);
+    set_rgba(cr, ACCENT, 0.15 + 0.85 * pulse_b);
     cairo_new_sub_path(cr); cairo_arc(cr, x + s * 0.72, y + h * 0.44, 2.0, 0, 2 * M_PI); cairo_fill(cr);
 }
 
@@ -586,7 +607,7 @@ cairo_surface_t *tech_wallpaper_render(double t)
     shuffle_icon(cr, 1010, 945, FG2);
 
     /* 23. diamond warning */
-    diamond_warn(cr, 340, 935, YELLOW);
+    diamond_warn(cr, 340, 935, DANGER);
 
     /* 24. circuit traces (dense PCB texture) */
     {

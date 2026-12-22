@@ -4,7 +4,7 @@
  *
  * The shell draws every one of its own surfaces (panel, OSD, popovers,
  * the DBusMenu fallback) from the palette in Common/theme.c.  That
- * palette used to be the fixed Gruvbox dark scheme, which is exactly
+ * palette used to be the fixed sheet scheme, which is exactly
  * why a shell-drawn tray popover could never match what the GTK apps
  * themselves show: the applets' own windows follow the active GTK
  * theme, the shell did not.  This module reads that theme's
@@ -21,13 +21,13 @@
  *     prepends GALAXY_DATA_DIR to it, so the bundled theme resolves)
  *   /usr/share/themes and /usr/local/share/themes
  * Inside the theme directory the file read is gtk-3.0/gtk.css;
- * @import statements inside it are followed (the bundled Gruvbox css
+ * @import statements inside it are followed (the bundled theme css
  * is one @import of gtk-dark.css) to a small depth, each file once.
  *
  * Parsing is deliberately forgiving: a line it does not understand is
  * skipped, a color it cannot parse is skipped, and a theme with no
  * usable @define-color at all makes gtktheme_load() return false so the
- * caller keeps the Gruvbox palette.  Supported color syntax: #rrggbb,
+ * caller keeps its palette.  Supported color syntax: #rrggbb,
  * #rgb, rgb()/rgba() (ints or percentages), and the handful of named
  * colors GTK's base themes use.
  */
@@ -301,7 +301,7 @@ static bool search_colon_list(const char *list, const char *name,
 /*
  * gtktheme_load() — resolve the theme named <theme> and fill <out>
  * with its structural colors.  False when no gtk-3.0/gtk.css was found
- * (the caller then keeps its Gruvbox palette); a found theme whose css
+ * (the caller then keeps its palette); a found theme whose css
  * defines none of the colors we need still counts as loaded — the
  * caller keeps whichever roles it could not map.
  */

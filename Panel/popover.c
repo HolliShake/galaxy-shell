@@ -118,8 +118,21 @@ void popover_paint(void)
         s_hover_x0[i] = s_hover_x1[i] = 0;    /* reseeded per paint */
 
     panel_region_begin(s_win);
-    gdraw_round_rect(s_win, theme_color_alpha(PAL_PANEL, 0xf2),
-                     theme_color_alpha(PAL_PRIMARY, 0xb4),
+    /* the frosted-blur backdrop rides under the strip's glass — the
+     * [2] fix: the strip was ARGB glass with no frost, so on a bright
+     * desktop it read as a flat bar.  The rect follows the strip's
+     * current open position (the slide moves it every tick). */
+    if (g_composite && g_have_argb) {
+        int fy = (int)(0.5 + s_pos * (double)(H + POPOVER_DROP));
+        /* the strip's own 12 px corner radius, so the frost behind it
+         * is clipped to the same rounded shape */
+        compositor_set_glass_radius(s_win, s_x, fy, s_w, s_h, 12);
+    }
+    /* the strip's glass is the UNIFIED veil (theme_glass_veil): the
+     * sheet's panel colour at the one shared 0xb4 level, same as the
+     * bar, the dock and every popover. */
+    gdraw_round_rect(s_win, theme_glass_veil(),
+                     theme_color_alpha(PAL_PRIMARY, 0x80),
                      0, 0, s_w, s_h, 12);
 
     int cursor = POPOVER_PAD;
@@ -255,6 +268,7 @@ void popover_hide(void)
     s_open = false;
     backend->ungrab_pointer();
     if (!g_composite) {                      /* no smooth path: snap   */
+        compositor_clear_glass(s_win);       /* drop the frost too    */
         backend_surface_unmap(s_win);
         s_mapped = false;
         s_pos = 0.0;
@@ -394,6 +408,7 @@ void popover_tick(void)
         if (fabs(target - s_pos) < 0.004) {
             s_pos = target;
             if (!s_open) {                   /* glide home: unmap      */
+                compositor_clear_glass(s_win);   /* and drop the frost */
                 backend_surface_unmap(s_win);
                 s_mapped = false;
                 s_last_tick = 0;
@@ -471,6 +486,7 @@ void popover_shutdown(void)
         return;
     if (s_open)
         backend->ungrab_pointer();
+    compositor_clear_glass(s_win);       /* drop the strip's frost */
     backend_surface_unmap(s_win);
     backend_surface_destroy(s_win);
     gdraw_forget(s_win);

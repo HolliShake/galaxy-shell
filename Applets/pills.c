@@ -6,6 +6,15 @@
  * others are compact rounded-square chips showing just their number. Clicking a
  * pill switches to that workspace (with the usual workspace OSD).
  *
+ * The ACTIVE pill FOLLOWS THE SHEET PALETTE: a filled chip of
+ * PAL_PRIMARY (the design sheet's blue swatch — #61a5fa dark /
+ * #3b82f6 light, re-sampled from the uploaded reference image) with
+ * PAL_ON_PRIMARY text, the sheet's own blue selection chip.  The old
+ * PRIMARY_CONTAINER fill was an invented navy-blue mix that appears
+ * nowhere on the sheet; the active workspace now visibly carries the
+ * palette's primary accent (and matches the overflow chevron, the
+ * other solid selected-state chip on the bar).
+ *
  * The workspace indicator is ALWAYS pills — the powerline restyling
  * option was removed (the chevron look stays available for the RIGHT
  * segment's status modules via [panel] status_style, where it belongs).
@@ -14,6 +23,8 @@
  * the layout engine's inter-applet gap (the 8 px applet_status_gap()
  * default that separates the logo from this group), so the whole left
  * segment reads as one evenly spaced rhythm — no tighter inner gap.
+ * The pill height (28 px) and the 4-px-multiple spacing sit on the
+ * shell's 4 px baseline grid (UI/UX spacing principle).
  */
 #include "applets.h"
 
@@ -55,13 +66,28 @@ int applet_pills_width(void)
 }
 
 /*
+ * pill_baseline() — the text baseline that optically centres a font
+ * inside a pill of height <ph>: derived from the font's OWN metrics
+ * (half-leading, the CSS/Apple-HIG convention Material 3 also uses:
+ * equal space above the ascent and below the descent) instead of the
+ * old hand-tuned "+4" magic number that only held for one font size.
+ */
+static int pill_baseline(GFont *f, int ph)
+{
+    int fh = gfont_height(f);
+    int asc = gfont_ascent(f);
+    return (ph - fh) / 2 + asc;
+}
+
+/*
  * applet_pills_draw() — paint one pill per workspace, left to right
  * starting at the incoming cursor <x>.
  *
- * The active pill is a filled Material selection chip with its label;
- * inactive pills are outlined number chips.  Every pill registers its
- * own hit rectangle with action = the workspace index, so click()
- * reads the matched pill back through panel_hit_action().
+ * The active pill is a filled selection chip of PAL_PRIMARY with its
+ * label in PAL_ON_PRIMARY (the sheet's blue); inactive pills are
+ * outlined number chips.  Every pill registers its own hit rectangle
+ * with action = the workspace index, so click() reads the matched pill
+ * back through panel_hit_action().
  */
 int applet_pills_draw(Window w, int x)
 {
@@ -78,9 +104,13 @@ int applet_pills_draw(Window w, int x)
         int width = pw[i];
         int py = (H - ph) / 2;               /* vertically centered */
         int radius = ph / 4;
+        int base = pill_baseline(f, ph);      /* metrics-centered text */
 
         if (active) {
-            gdraw_round_rect(w, theme_color(PAL_PRIMARY_CONTAINER),
+            /* the sheet's blue selection chip: the palette's primary
+             * fill, on-primary text — the active workspace carries the
+             * uploaded palette's primary accent */
+            gdraw_round_rect(w, theme_color(PAL_PRIMARY),
                              (GalaxyColor){0}, x, py, width, ph, radius);
         } else {
             gdraw_stroke_round_rect(w, theme_color_alpha(PAL_FRAME, 0x90),
@@ -89,12 +119,12 @@ int applet_pills_draw(Window w, int x)
 
         if (active) {
             gdraw_text(w, f, x + width / 2 - gfont_text_width(f, ws_names[i]) / 2,
-                       py + ph / 2 + 4, ws_names[i],
+                       py + base, ws_names[i],
                        theme_color(PAL_ON_PRIMARY));
         } else {
             char num[2] = { (char)('1' + i), 0 };
             gdraw_text(w, f, x + width / 2 - gfont_text_width(f, num) / 2,
-                       py + ph / 2 + 4, num, theme_color(PAL_TEXT_DIM));
+                       py + base, num, theme_color(PAL_TEXT_DIM));
         }
 
         /* register the pill's hit rectangle (action = workspace) and

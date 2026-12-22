@@ -17,6 +17,7 @@
  */
 #include "galaxy/galaxy.h"
 #include "galaxy/draw.h"
+#include "galaxy/components.h"
 
 /* Up to this many message bubbles share the bottom-right corner. */
 #define OSD_MAX_MSGS 4
@@ -80,33 +81,38 @@ static unsigned long s_osd_last_tick;
 /* ------------------------------------------------------------------ */
 
 /*
- * draw_osd() — paint one message bubble: transparent clear (rounded
- * corners), glass box with an urgency-coded outline, then the title
- * line, the markup body beneath it, the icon at the left and the
- * action buttons at the bottom.
+ * draw_osd() — paint one message bubble, noctalia-style: transparent
+ * clear (rounded corners), a frosted glass card, the icon in a round
+ * badge tile, the title line, the markup body beneath it, the action
+ * buttons at the bottom.  No outline and NO accent rail — the user
+ * judged the old urgency rail a "timer border effect" that broke the
+ * look; the frosted blur alone separates the card from the backdrop.
+ * The glass stays at the UNIFIED veil level (theme_glass_veil: the
+ * sheet's panel colour at the one shared 0xb4): a 0xe6 fill smothered
+ * the frost behind it (the blur could never show through ~90% opacity).
  */
 static void draw_osd(Osd *o)
 {
     gdraw_clear(o->w);
-    /* frosted-blur backdrop behind the bubble's glass */
-    compositor_set_glass(o->w, o->x, o->y, o->wd, o->ht);
+    /* frosted-blur backdrop behind the bubble's glass, clipped to the
+     * bubble's own 16 px corner radius */
+    compositor_set_glass_radius(o->w, o->x, o->y, o->wd, o->ht, 16);
 
-    /* urgency-coded outline: critical (danger) · low (quiet frame) ·
-     * normal (the primary accent) */
-    GalaxyColor border = o->notification_id
-        ? (o->urgency >= 2 ? theme_color_alpha(PAL_DANGER, 0xd8)
-                           : o->urgency == 0 ? theme_color_alpha(PAL_FRAME, 0xd8)
-                                             : theme_color_alpha(PAL_PRIMARY, 0xb4))
-        : theme_color_alpha(PAL_PRIMARY, 0xb4);
-    gdraw_round_rect(o->w, theme_color_alpha(PAL_FRAME_BG, 0xe0), border,
-                     0, 0, o->wd, o->ht, 12);
+    /* the glass card: translucent fill, no border, 16 px corners */
+    gdraw_round_rect(o->w, theme_glass_veil(),
+                     (GalaxyColor){0},
+                     0, 0, o->wd, o->ht, 16);
+
 
     GFont *ft = gfont_get(FONT_OSD_TITLE);
     GFont *fb = gfont_get(FONT_OSD_BODY);
 
-    int tx = o->icon ? 62 : 16;
+    int tx = o->icon ? 64 : 16;
     if (o->icon) {
-        gdraw_blit_surface(o->w, o->icon, 14, 12, 36);
+        /* the icon sits in a round tile so translucent PNGs read well */
+        gdraw_round_rect(o->w, theme_color_alpha(PAL_FRAME_BG, 0x90),
+                         (GalaxyColor){0}, 14, 12, 40, 40, 12);
+        gdraw_blit_surface(o->w, o->icon, 14, 12, 40);
     }
     gdraw_text_ellipsis(o->w, ft, tx, OSD_TEXT_TOP + gfont_ascent(ft),
                         o->body_width, o->title, theme_color(PAL_TEXT));
@@ -115,7 +121,7 @@ static void draw_osd(Osd *o)
         gdraw_text_markup(o->w, fb, tx, o->body_baseline, o->body_width,
                           o->body, theme_color(PAL_TEXT_DIM));
 
-    /* action buttons: right-aligned chips along the bottom edge; the
+    /* action buttons: right-aligned pills along the bottom edge; the
      * rects are recorded for osd_button()'s hit test */
     int widths[OSD_MAX_ACTIONS] = {0};
     int available = o->wd - 28 - (o->n_actions - 1) * 8;
@@ -132,25 +138,38 @@ static void draw_osd(Osd *o)
         for (int i = 0; i < o->n_actions; i++)
             widths[i] = each + (i < extra ? 1 : 0);
     }
+    /* gdraw_* paints into the offscreen double buffer; hand it to the
+     * backend BEFORE the component buttons draw — they paint straight
+     * onto the surface canvas (galaxy_cairo_begin), so a later
+     * gdraw_flush() would copy the buffer over them and smother them.
+     * That was the "blank bottom half" bug this round: the +38 action
+     * reserve showed, the buttons did not. */
+    gdraw_flush(o->w);
+
     int bx = o->wd - 14;
     for (int i = 0; i < o->n_actions; i++) {
         OsdAction *a = &o->actions[i];
         a->w = widths[i];
-        a->h = 22;
+        a->h = 28;
         a->x = bx - a->w;
-        a->y = o->ht - 30;
+        a->y = o->ht - 36;
         bx = a->x - 8;
         if (a->w > 0) {
-            gdraw_round_rect(o->w, theme_color_alpha(PAL_PRIMARY_CONTAINER, 0xa0),
-                             theme_color_alpha(PAL_PRIMARY, 0x80),
-                             a->x, a->y, a->w, a->h, 8);
-            if (a->w > 20)
-                gdraw_text_ellipsis(o->w, fb, a->x + 10, a->y + 15,
-                                    a->w - 20, a->label,
-                                    theme_color(PAL_ON_PRIMARY));
+            /* UNIFORM BUTTONS: the toast actions now draw through the
+             * shared component — same recipe, radius, state layer and
+             * FONT_PANEL_BOLD label as the Settings Save/Reset row, so
+             * every clickable pill in the shell reads as one system.
+             * The last action is the emphasized call to action
+             * (PRIMARY, the Save-button look); the rest are outlined. */
+            GalaxyButton btn = {
+                .x = a->x, .y = a->y, .w = a->w, .h = a->h,
+                .label = a->label,
+                .variant = (i == o->n_actions - 1)
+                    ? GALAXY_BUTTON_PRIMARY : GALAXY_BUTTON_OUTLINED,
+            };
+            galaxy_button_draw(o->w, &btn);
         }
     }
-    gdraw_flush(o->w);
 }
 
 /*
@@ -263,22 +282,24 @@ void osd_init(void)
 }
 
 /*
- * restack_msgs() — re-lay out the bubble stack bottom-up from the
- * dock edge: [0] is the lowest bubble, each 8 px apart.  Called after
- * every push AND after osd_notification() grows a bubble with its icon
- * and action row — a grown bubble that keeps its old slot would
- * overlap the bubble beneath it.
+ * restack_msgs() — re-lay out the bubble stack.  This round the stack
+ * moved to the TOP-RIGHT corner under the panel (the noctalia-shell /
+ * macOS Catalina convention: toasts drop in from the top edge beside
+ * the notification center they expand), stacking downward with an 8 px
+ * gap; [0] is the newest (topmost) bubble.  The old bottom-right stack
+ * fought the dock for space and its spring-up motion read as "rising
+ * from the dock" rather than "arriving".
  */
 static void restack_msgs(void)
 {
-    int y = sh - taskbar_height() - 18;
+    int y = panel_height() + 6;
     for (int i = 0; i < OSD_MAX_MSGS; i++) {
         Osd *o = msgs[i];
         if (!o)
             continue;
-        y -= o->ht + 8;                        /* 8 px gap between bubbles */
         o->target_x = sw - o->wd - 18;
         o->target_y = y;
+        y += o->ht + 8;                       /* 8 px gap between bubbles */
     }
 }
 
@@ -292,7 +313,7 @@ static void measure_osd(Osd *o)
     if (max_width > OSD_MAX_WIDTH)
         max_width = OSD_MAX_WIDTH;
 
-    int text_x = o->icon ? 62 : 16;
+    int text_x = o->icon ? 64 : 16;
     int title_width = gfont_text_width(ft, o->title) + text_x + 16;
     int body_natural = o->body[0] ? gfont_text_width_markup(fb, o->body) : 0;
     int wanted_width = title_width;
@@ -323,15 +344,15 @@ static void measure_osd(Osd *o)
     if (o->body[0])
         content_bottom = OSD_TEXT_TOP + title_height + OSD_TEXT_GAP +
                          body_height;
-    if (o->icon && content_bottom < 48)
-        content_bottom = 48;
-    o->ht = content_bottom + 12;
-    if (o->ht < 44)
-        o->ht = 44;
-    if (o->icon && o->ht < 60)
-        o->ht = 60;
+    if (o->icon && content_bottom < 52)
+        content_bottom = 52;
+    o->ht = content_bottom + 14;
+    if (o->ht < 48)
+        o->ht = 48;
+    if (o->icon && o->ht < 64)
+        o->ht = 64;
     if (o->n_actions)
-        o->ht += 34;
+        o->ht += 38;
 }
 
 static void insert_osd(Osd *o, unsigned events)
@@ -365,8 +386,8 @@ static void insert_osd(Osd *o, unsigned events)
         msgs[i] = i < n ? list[i] : nullptr;
 
     restack_msgs();
-    o->motion_x = o->target_x + 28.0;
-    o->motion_y = o->target_y;
+    o->motion_x = o->target_x + 28.0;      /* slide in from the right */
+    o->motion_y = o->target_y - 14.0;      /* and drop from the panel */
     o->x = (int)lround(o->motion_x);
     o->y = (int)lround(o->motion_y);
     o->w = make_osd_window(o->x, o->y, o->wd, o->ht, events);
@@ -706,6 +727,17 @@ void osd_tick(void)
             o->x = x;
             o->y = y;
             backend_surface_move(o->w, x, y);
+            /* THIS ROUND'S FIX: the frost was attached once at paint
+             * time (compositor_set_glass in draw_osd) and stayed at the
+             * bubble's ENTRY geometry — the seed offsets place the
+             * bubble +28/-14 off its slot, so the frost was stuck
+             * there while the window glided home: blur permanently
+             * misaligned with the card, bleeding outside it.  Re-aim
+             * the frost at the window's real position on every move
+             * (radius-aware, so the re-aimed frost stays clipped to
+             * the card's 16 px corners too). */
+            if (!o->dying)
+                compositor_set_glass_radius(o->w, x, y, o->wd, o->ht, 16);
         }
         if (!o->dying && o->has_deadline && now > o->t_die)
             osd_dismiss(o);                 /* begin the fade-out */

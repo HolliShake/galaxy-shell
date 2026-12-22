@@ -3,7 +3,7 @@
  *
  * Owns one persistent off-screen ARGB32 image surface (the double
  * buffer) + cairo_t per shell-owned surface window, the Pango
- * font set and the Gruvbox color bridge.  Primitives draw into the
+ * font set and the theme color bridge.  Primitives draw into the
  * buffer; gdraw_flush() hands it to the wlroots backend, which copies
  * it into the surface's scene canvas (the wl_shm-buffer plan of
  * Docs/BACKEND.md section 1).  Because the buffer persists, a repaint
@@ -75,8 +75,12 @@ GalaxyColor theme_color_alpha(PalId id, int a8)
 
 GalaxyColor theme_icon_fallback(unsigned index)
 {
+    /* the COOL accent family only (blue, cyan, purple): the warm slots
+     * (amber) and the semantic red are reserved for state, not for
+     * decorative letter tiles — a mixed warm/cool dock read as
+     * leftover palette in review.  Matches pal_icon_fallback(). */
     static const PalId roles[] = {
-        PAL_PRIMARY, PAL_SECONDARY, PAL_TERTIARY, PAL_AQUA, PAL_DANGER,
+        PAL_PRIMARY, PAL_AQUA, PAL_SECONDARY,
     };
     return theme_color(roles[index % (sizeof roles / sizeof roles[0])]);
 }
@@ -100,6 +104,31 @@ static bool s_fonts_ready;
  * font_spec() — the per-id (family, bold, size) ramp.  Mirrors the
  * legacy Xft pattern table in theme.c exactly, so both text engines
  * pick the same faces while the port lands module by module.
+ *
+ * TYPOGRAPHY (this round's UI/UX pass, per Material 3's type scale
+ * and Apple's HIG): the eleven ids map onto FIVE roles with three
+ * weights, a deliberately small scale — a limited set of type styles
+ * keeps the shell consistent and lets hierarchy come from weight and
+ * emphasis, not from a forest of sizes:
+ *
+ *   role (M3 name)        ids                         recipe
+ *   label                 PANEL/PANEL_BOLD, LAUNCH_    body size ±1
+ *                         TINY, OSD_BODY
+ *   title (bold)          CLOCK, TITLE, LAUNCH(_BOLD), +1 px, bold
+ *                         OSD_TITLE
+ *   headline (query)      LAUNCH_QUERY                 +5 px, bold —
+ *                                                     short, high-
+ *                                                     emphasis text
+ *   display              OSD_BIG                      +10 px, bold —
+ *                                                     the workspace
+ *                                                     switcher numeral
+ *   mono emphasis         CLOCK                        the mono family
+ *
+ * Sizes are offsets of the ONE [fonts] size knob so the whole scale
+ * rescales together (the user-facing fonts.size stays 8..24, every
+ * derived size clamped at 6 pt minimum — never below the readable
+ * floor).  Text colors come through the palette roles and keep WCAG
+ * 2.2 AA (4.5:1) on the sheet surfaces (theme.c's TEXT/TEXT_DIM).
  */
 static void font_spec(enum GalaxyFont id, const char **family,
                       bool *bold, int *size)

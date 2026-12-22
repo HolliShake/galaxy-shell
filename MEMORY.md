@@ -1,3 +1,86 @@
+## This round: radius-aware frost, sheet-exact palette, one glass level, UI/UX pass
+
+User directive: the aurora frosted blur does not respect border radius; the
+panel background and the active workspace should follow the uploaded design
+sheet's color palette; make the frosted blur level equal for all UI/UX
+elements; apply UI/UX + typography principles (web-sourced); regenerate the
+archive with enhancements and previews.
+
+- **Radius-aware frost** (the reported bug, verified on the previous
+  round's screenshot: a square blurred sheet leaked past the launcher's
+  rounded corner): `compositor_set_glass_radius()` — a radius-aware form
+  of `compositor_set_glass` — attaches each frost with the glass
+  surface's OWN corner radius (dock 18 px; session menu / notification
+  centre / calendar / OSD / launcher / Settings 16 px; the overflow strip
+  12 px; the full-bleed panel bar stays square through the old
+  zero-radius form).  `frost_refresh()` now clears the frost canvas,
+  then CLIPS the upscale to a rounded rect whose radius is scaled into
+  the downsized image's coordinates (pill clamp preserved) — so the
+  blurred backdrop AND the aurora wash it carries end exactly at the
+  rounded edge.  GOTCHA: `galaxy_surface_context()` resets path and
+  matrix per call but NOT the clip — the clip must live inside a
+  cairo_save/restore pair or every later direct draw on that canvas
+  is clipped to the frost shape.
+- **One frosted blur level everywhere**: ONE veil, `theme_glass_veil()`
+  (gdraw call sites) / `pal_glass_veil()` (legacy `win_*` call sites:
+  launcher, Settings) — `PAL_PANEL` at the single `GLASS_VEIL_A8`
+  (0xb4).  The launcher (0xd0) and Settings (0xf2) used to smother
+  their frost — three visible blur strengths across the shell; now the
+  dock, every popover, the menus, the calendar, the OSD bubbles, the
+  launcher and Settings paint the identical recipe over the shared
+  `[material] blur` frost.  The panel bar keeps `[panel] alpha` as its
+  user knob (default 70 ≈ the veil level) over the same `PAL_PANEL`
+  role.  `pal_glass_veil()` had to be the XRender twin because the
+  launcher/Settings paint through the legacy `win_rounded` API, not
+  gdraw.
+- **Palette = the uploaded sheet, exactly**: every hex re-sampled from
+  the "Dark Mode Design" sheet image (the drifted accents corrected:
+  dark amber fbbf24→fbbe25, cyan 22d3ee→21d3ed, red f87171→f87072,
+  light amber f59e0b→f49e0b, cyan 06b6d4→02b5d5, red ef4444→ef4545);
+  the sheet's three accents that had NO roles added as PAL_GREEN /
+  PAL_PINK / PAL_LIME (the sheet defines EIGHT accents); `galaxy.h`'s
+  PalId comments updated off the stale "Gruvbox orange" labels.
+  **Panel background** now reads PAL_PANEL — the sheet's own
+  panel-surface swatch (#1d1c2e dark / #ffffff light), through the
+  role, so it tracks the palette on every refresh; the light-mode
+  primary tint from the earlier round stays (previous explicit
+  directive).  **Active workspace pill** = the sheet's blue selection
+  chip: PAL_PRIMARY fill + PAL_ON_PRIMARY text (the old
+  PRIMARY_CONTAINER navy was an invented mix that appears nowhere on
+  the sheet).  `Docs/PALETTE.md` regenerated to match the code; the
+  generation script lives outside the repo, so the table was rebuilt
+  by hand from `Common/theme.c` — recheck it after any palette edit.
+- **UI/UX + typography principles (web-sourced this round)**:
+  - WCAG 2.2 AA (w3.org/TR/WCAG22, technique G18): PAL_TEXT_DIM now
+    ≥ 4.5:1 on BOTH sheet surfaces in both modes — dark #8a8ea0 (was
+    3.9:1), light #70707a (was 2.5:1, below even the large-text 3:1
+    bar).  PAL_TEXT ≥ 15:1; ON_PRIMARY on PRIMARY 7.2:1 dark / 3.7:1
+    light (≥ 3:1, the bold-label floor).
+  - Material 3 type scale (m3.material.io/styles/typography): the
+    eleven font ids documented as label / title / headline / display
+    + mono-emphasis roles over the ONE `fonts.size` knob — hierarchy
+    from weight and role, not a forest of sizes (`Common/draw.c`).
+  - Vertical centering by font metrics (the half-leading convention
+    Apple HIG and M3 both use): the pills' text baseline is now
+    `(ph - font_height)/2 + ascent` — the same formula sni_menu.c and
+    status.c already used — replacing the hand-tuned "+4" that only
+    held for one font size.
+  - 4 px baseline grid (the standard 4/8 pt system): pill height 28,
+    gaps 8, popover radius 16, dock 18 ≈ height-derived — documented
+    in `Common/style.md` (which also lost its stale Gruvbox hexes
+    this round).
+- **README.md's `[material] blur` default was stale** (`false`; the
+  code and conf example say `true`) and `[panel] alpha` showed `0`
+  (default is 70) — both rows corrected while documenting the
+  radius-aware frost.
+- **Previews**: `Docs/Previews/` carries this round's before/after
+  renders (frost corner fix, palette + pills, unified glass level)
+  plus `Docs/PREVIEWS.md`; the archive ships them next to the code
+  (this sandbox has no wlroots, so they are design renders of the
+  changed code paths, not live compositor screenshots — the next
+  round's smoke run should re-take `Tests/artifacts/wayland-desktop.png`
+  and diff it against them).
+
 ## This round: applets, protocols, launcher, quality + packaging
 
 - **Five new applets** (all tick/poll split — a width hook NEVER does
@@ -774,3 +857,261 @@ XSendEvent) before fixing.
 - Built against wlroots 0.18 in a local prefix (/tmp/wlr-root) with
   generated protocol headers; `make test` (smoke.sh) passes end-to-end,
   config/components/dirty/launcher unit suites pass.
+
+## This round: noctalia-style notifications, frosted-blur-everywhere, chip alignment, login fixes
+
+User asks: [1] panel/dock notifications similar to noctalia-shell, [2] frosted
+blur enhancement, [3] align Galaxy-Settings button, [4] enhance UI/UX,
+[5] look and feel macOS Catalina + frosted blur + noctalia, [6] libseat error
+on login, [7] auto-logout seconds after login (Ubuntu 26.06), [8] archive.
+
+- **Toasts moved to the TOP-RIGHT under the panel** (OSD/osd.c restack):
+  the old bottom-right stack fought the dock.  New bubbles slide in
+  from the right and drop from the panel edge; the card is
+  FRAME_BG@0xe6 glass with a 16 px corner, a 4 px urgency rail on the
+  left edge and the icon in a 40 px round tile; action buttons are
+  full-radius pills.  Pixel-verified on a headless run (cards at
+  x≈1250+, y=88/152/320 on 1280x720, orange action pill at (161,96,44)).
+- **Notification center redesigned** (Applets/notify.c): frost-glass
+  card 336x~530, fades in like a macOS popover (compositor_fade_in);
+  DND is a state PILL (filled primary + crescent when on), a "Clear
+  all" chip sits left of it; rows are noctalia-style cards: 34 px round
+  app badge (themed icon by lowercased app name, letter tile fallback),
+  app name + relative time ("now"/"3m"/"2h"), title, body, urgency
+  rail.  notifications_clear_view() (Common/notifications.c) hides
+  records stamped before now from notifications_history() — the ring
+  keeps logging, galaxyctl history follows the view, so the bell badge
+  and the center agree.
+- **Frosted blur enhanced** (Compositor/compositor.c frost_refresh):
+  5-tap separable box, 1..3 passes by strength (>=12: 3 passes;
+  repeated box -> Gaussian), plus macOS vibrancy (12% desaturate +
+  12% lift toward PAL_PANEL).  The dock gained its first frost ever
+  ([taskbar] blur, default on; follows the intellihide slide and drops
+  when the dock retreats), and the panel overflow popover too (glass
+  follows the glide).  Calendar + session menu restyled as the same
+  translucent 16 px-corner glass cards (one visual language).
+- **Settings/session/bell chip alignment fixed** (Applets/settings.c,
+  session.c, notify.c): the glyph is now centred on the CHIP box's own
+  top (cy), not (H-icon)/2 — with chip_h 24 on a 56 px panel the old
+  centre sat 4 px low and read as "button not aligned".
+- **Login fixes** (Backend/backend_wayland.c wl_connect +
+  Tools/galaxy-session): the libseat "Could not get primary session"
+  error and the auto-logout share one cause — the DM starts the session
+  before logind registers it.  wl_connect now RETRIES
+  wlr_backend_autocreate up to 25x100 ms (dispatching the loop between
+  attempts), falls back to headless with a warning (a degraded alive
+  session beats a bounce to the greeter), and waits up to 2 s for the
+  first output (10 rounds x 200 ms) before adding a headless output.
+  galaxy-session now derives/exports XDG_SESSION_ID via loginctl,
+  exports XDG_SEAT=seat0, resolves the galaxy binary (script dir,
+  ../galaxy, /usr/local, /usr/bin, PATH) instead of a bare `exec galaxy`
+  (a stripped DM PATH made that exit instantly = auto-logout), and
+  exits 77 with an xmessage when nothing resolves.
+- GOTCHA: this sandbox has no sudo — deps were rebuilt from
+  `apt-get download` debs (wlroots 0.18-dev, wayland, xkb, dbus, all
+  wlroots private deps incl. libwacom/libevdev/mtdev/libgudev for
+  -rpath-link transitive links); protocol headers generated with
+  wayland-scanner into deps/proto (GALAXY_PROTO).  See
+  scripts/env.sh + scripts/probe.sh for the exact env.
+- Verified: make (clean), smoke 11/11, check-config/launcher/comp/
+  dirty/anim/gtktheme/fuzz/cairo all green.  Do NOT install hyprland,
+  noctalia-shell or umbriel per the DONT list — all styling is
+  hand-drawn Cairo in the spirit of those shells.
+
+## This round: UI honesty pass — frosted blur was genuinely broken; dark/light mode
+
+User feedback: the previous round's output WAS broken (admitted only
+after real inspection — pixel sampling alone had "verified" garbage).
+Fixed for real this time, plus dark/light mode.
+
+- **THE BLUR BUG (root cause, three stacked defects):**
+  1. galaxy_scene_readback_ex() painted every shell surface in
+     s_surfaces SLOT order (= creation order), so each frost (created
+     moments after its glass by compositor_set_glass) was painted ON
+     TOP of its own glass in every screenshot — and, worse, the same
+     readback is the frost's own SOURCE, so every frost was computed
+     from an image whose stacking was already wrong.
+  2. Frost surfaces live in the WALLPAPER tree (galaxy_wallpaper_tree)
+     — they were invisible to the tree_shell-only ordering walk, and in
+     slot order they landed above clients too.  The readback now paints
+     wallpaper -> frost surfaces (any surface whose tree is NOT
+     tree_shell) -> clients -> glasses in tree_shell's real wl_list
+     order (children bottom-to-top, place_below toward the head).
+  3. The glasses were 82-95% opaque (0xe0-0xf2) — the frost could
+     never show through; macOS frost reads at ~60-75%.  All glass
+     alphas lowered to ~0xb4 (dock, panel popover, notify center,
+     calendar, session menu, OSD toasts).
+  Plus: frost was attached once at PAINT time while the spring in
+  osd_tick moved the window (entry seed +28/-14) — the frost stayed at
+  the entry geometry forever.  osd_tick now re-aims
+  compositor_set_glass on every move; vibrancy raised 12%->20%.
+- **The urgency "timer border" removed** everywhere (user request):
+  no rail on OSD toasts, no rail on notification-center rows.  Urgency
+  stays in the data; it paints nothing.
+- **Dark/light mode**: [theme] mode = dark|light.  Gruvbox Light palette
+  (Common/theme.c gruvbox_light_palette: cream glass, accents darkened
+  ~25% for contrast); tech_wallpaper.c colors became wp_pick() macros
+  reading the mode per call; nebula/gradient base got a cream ramp;
+  Settings gained an Appearance -> Mode row (indices shifted, s_heads
+  bumped) with hook_theme_mode() repulling the palette + wallpaper +
+  frost + repaints immediately (not waiting the 1 s refresh tick).
+  galaxy.conf.example documents the key.  ON_PRIMARY stayed cream in
+  light mode — action buttons and the DND-off label switched to PAL_TEXT
+  so nothing reads light-on-light.
+- **OpenNotificationCenter IPC** (galaxyctl notify-center) for parity
+  with OpenLauncher; GOTCHA: the galaxyctl dispatch is one if/else-if
+  chain — inserting a bare "if" mid-chain silently broke every command
+  BELOW it ("unknown command 'launcher'").
+- **Pins**: the dock's pinned-apps file stores the FULL desktop id
+  INCLUDING ".desktop" (launcher catalog ids keep the suffix; app info
+  lookups are exact strcmp).  "libreoffice-writer" in the file is
+  silently dropped — it must be "libreoffice-writer.desktop".
+- **Verification loop that actually inspects output**: z-ai vision on
+  live screenshots (scripts/ui-final.sh, ui-center.sh write a config +
+  pinned-apps into a temp XDG tree, boot the shell headless, drive
+  notifications over dbus, screenshot).  VLM verdicts went from
+  "clipped text + orange rails + misaligned blur + missing panel/dock"
+  to PASS on every item; dock verified as launcher + 3 pinned tiles.
+  Smoke 11/11, all check-* green after every change.
+
+## This round: complete palette swap — Gruvbox fully retired for the design sheet
+
+User directive: ditch gruvbox entirely; dark AND light modes strictly
+use the uploaded palette sheet (perceptual adaptation between themes);
+keep the frosted blur.  Regenerated archive with previews.
+
+- **The sheet** (extracted with PIL + VLM from the uploaded PNG; the
+  sheet is Tailwind-style): 8 accents, dark mode uses the 400-level
+  (blue #61a5fa, red #f87171, green #4ade80, amber #fbbf24, purple
+  #a78bfa, pink #f472b8, cyan #22d3ee, lime #a3e636), light mode the
+  500-level (#3b82f6, #ef4444, #22c55e, #f59e0b, #8b5cf6, #ec4899,
+  #06b6d4, #84cc16).  Surfaces: dark #13132f/#1d1c2e/#252541 navy ramp;
+  light #f5f5f7/white/#e8e6e7.  Text: #f5f5f5 + #757a8a slate
+  secondary (dark), #1a1a1a + #a3a3a3 (light).  VLM guessed the values
+  as Tailwind names — the EXACT hexes came from saturated-pixel
+  counting (1536±11 px each = 8x2 swatches).
+- **theme.c**: gruvbox_palette/gruvbox_light_palette ->
+  shell_palette/shell_light_palette; gruvbox_rgb() -> hex_rgb().
+  PAL_PRIMARY=blue (was orange), SECONDARY=purple, TERTIARY=amber,
+  AQUA=cyan; PAL_FRAME now #44446a (dark) / #d4d4d8 (light).
+- **Warm-slot purge from the ARTWORK** (three review rounds): the tech
+  wallpaper's YELLOW art slot re-mapped to AQUA, its RED art slot
+  re-mapped to ACCENT — red survives ONLY on diamond_warn via a new
+  DANGER constant.  pal_icon_fallback() (theme.c) AND
+  theme_icon_fallback() (draw.c — SEPARATE function, easy to miss)
+  both now cycle blue/cyan/purple only; amber/red tile slots removed.
+  GOTCHA: the dock's letter tiles come from theme_icon_fallback
+  (draw.c), the frames' from pal_icon_fallback (theme.c) — fixing one
+  leaves the other cycling warm colors.
+- **Bundled GTK theme re-skinned**: Themes/gruvbox-theme-lite ->
+  Themes/galaxysheet-dark, renamed GalaxySheet-Dark (index.theme,
+  DEFAULT_CONFIG_GTK_THEME, Makefile install paths, archive.sh
+  excludes, conf example).  All four css files + gtkrc re-palettted
+  (@define-color block + gtk-color-scheme).  Follow_theme=true means
+  the shipped theme's css OVERRIDES the in-shell palette — re-skinning
+  it was mandatory, not cosmetic.
+- **wallpaper.c**: solid-mode default now #13132f (was #28323f);
+  nebula gradient base re-ramped navy->#252541 / light #f5f5f7->#d4d4d8;
+  clouds re-tinted to purple/cyan/pink/blue/lime-blue.
+- **One C gotcha**: wlr_scene_node.parent is a wlr_scene_tree* —
+  compare it against S.tree_shell directly, never against
+  &S.tree_shell->node (distinct-pointer-type warning).
+- **Verification**: VLM rounds went 2 FAIL (warm wallpaper art + amber
+  dock tile) -> 7/7 PASS; a PIL amber-pixel scan of the dock zone now
+  returns 0.  Smoke 11/11, all check-* targets green (gtktheme-test
+  fixture values also re-palettted to the sheet for consistency).
+
+## This round: one frosted strength — panel + dock match the toasts
+
+User directive: the top panel and the taskbar/dock should match the
+notification frosted blur strength.
+
+- **Diagnosis**: every surface already shares ONE frost backend
+  (compositor_set_glass -> frost_refresh, [material] blur_strength=12,
+  3 box passes) — so the mismatch was not blur at all; it was the
+  GLASS TINT layered over the frost.  Toasts/OSD/notify-center paint
+  PAL_FRAME_BG @ 0xb4; the dock painted PAL_PANEL @ 0xb4 (a darker
+  role); the panel painted PAL_PANEL at panel.alpha (62% -> 0x9e) plus
+  a gradient.  Same frost, three different veils = three perceived
+  strengths.
+- **Fix**: one recipe everywhere.  panel.c: tint role PAL_PANEL ->
+  PAL_FRAME_BG, DEFAULT_CONFIG_PANEL_ALPHA 62 -> 70 (~0xb2, next to
+  the toasts' 0xb4; keep the config knob, it is documented in the
+  conf example).  taskbar.c: dock pill PAL_PANEL@0xb4 ->
+  PAL_FRAME_BG@0xb4.  Conf example's [panel] alpha doc rewritten.
+- **Verify**: VLM judged panel vs toasts PASS, dock vs toasts PASS,
+  no outlier surface PASS (both modes).  It flagged one "smudged"
+  toast subtitle; a zoomed re-look confirmed SEE-THROUGH-OK — that is
+  the terminal window's content showing through the glass, which is
+  the intended behavior, not a defect.  Smoke 11/11 (NOTE: Tests/
+  smoke.sh needs scripts/env.sh sourced for LD_LIBRARY_PATH —
+  libwlroots; without it the compositor dies on socket creation and
+  smoke reports 2 FAILs that are environment, not code).
+
+## This round: palette documentation + Settings previews
+
+User directive: document its color palette and show galaxyShell
+settings preview.
+
+- **Docs/PALETTE.md** (new, in-repo, ships in the archive): all 13
+  PalId roles with dark/light hex, the surface-ramp and accent logic,
+  the unified glass recipe, the GTK follow_theme override mapping, and
+  live per-role call-site counts.  Generated by
+  scripts/gen_palette_doc.py (outside the repo) which PARSES
+  Common/theme.c, so the table cannot drift from the code — regenerate
+  after any palette edit.
+- **download/galaxy-palette.pdf**: swatch sheet, one page per mode,
+  13 chips each (role, hex, uses, meaning) + the glass-recipe footer.
+- **Settings previews** (scripts/ui-settings.sh, modeled on
+  ui-center.sh): opens the real Settings GUI via the OpenSettings IPC
+  in headless, screenshots both modes.  VLM 6/6 PASS (title, rows,
+  sections, Save/Reset, frosted-glass card, no defects).
+- **Bug found by the visual check, worth remembering**: the first
+  swatch PDF rendered every chip GREEN.  Pixel sampling showed R and
+  B correct with G pinned at 255 — dumping the PDF content stream
+  (ASCII85+Flate) showed rg operators like 246.92 for #f5f5f5: the
+  generator's rgb() used (v >> 8)/255 without the & 255 mask, i.e.
+  the 16-bit-shifted value.  One-character fix; after it all 13 chips
+  per page pixel-verify against their hex (13/13 dark, 13/13 light)
+  and VLM passes 5/5.  Lesson: the mandated visual check caught a
+  defect deterministic tools alone would have shipped.
+
+## This round: uniform buttons, light-mode panel primary, aurora frost
+
+User directive: make the buttons uniform; use the GalaxySettings
+Save-button background color as primary color in the panel during
+light mode; follow UI/UX + typography best practices; add aurora
+frosted-blur effects; regenerate the archive with the new features.
+
+- **Uniform buttons** (OSD/osd.c, Applets/notify.c): toast action
+  buttons and the notification center's DND / Clear-all pills now draw
+  through Components/button.c (the Settings family).  Recipe: last
+  toast action + DND-on = GALAXY_BUTTON_PRIMARY (the Save look),
+  everything else OUTLINED; all labels FONT_PANEL_BOLD via the
+  component.  Five ad-hoc hand-rolled pill recipes deleted.
+- **Two real bugs found and fixed this round**:
+  1. gdraw_* primitives paint into an offscreen double buffer; the
+     component buttons paint straight onto the surface canvas.  A
+     later gdraw_flush() copies the buffer OVER the buttons and
+     smothers them ("tall toast with a blank bottom half").  Fix:
+     flush the gdraw content FIRST, then draw the buttons (draw_osd;
+     notify_popup_paint, whose pills also moved after the rows).
+  2. The capture scripts sent the action pair as one dbus element
+     ("string:Install,Install"); actions are (key,label) PAIRS, so
+     n_actions never counted them and NO toast ever showed action
+     buttons, even before this round.  Fix: "install,Install".  If a
+     future capture shows no action button, check this first.
+- **Light-mode panel primary** (Panel/panel.c): in light mode the
+  bar's tint blends 18% toward PAL_PRIMARY (#3b82f6, the Save
+  button's background color); dark mode keeps the unified neutral.
+- **Aurora frost** (Compositor/compositor.c, frost_refresh): after the
+  vibrancy lift, a violet→cyan vertical tint (the wallpaper curtains'
+  colors) washes through the frost, edge-weighted (~24% at top/bottom
+  edges, ~8% mid) so every frosted surface carries a faint aurora
+  cast in both modes.
+- **Typography/UI-UX**: single-family ramp unchanged; converted
+  buttons all FONT_PANEL_BOLD (Settings parity); consistent 28px
+  button height, component-square radius, M3 state layers.
+- Verify: smoke 11/11; VLM PASS on all five checks; the center's
+  "ghost text" report was SEE-THROUGH-OK (frost blurring the
+  desktop behind, intended).

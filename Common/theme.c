@@ -16,30 +16,37 @@
 #include <fontconfig/fontconfig.h>   /* FcFini: release fc caches at exit */
 
 /* ------------------------------------------------------------------ */
-/* Palette: Gruvbox dark scheme                                           */
+/* Palette: the design sheet (dark + light modes)                         */
 /* ------------------------------------------------------------------ */
 
 /*
- * palette — the shell's semantic color roles:
+ * palette — the shell's semantic color roles, filled from the design
+ * sheet (the "Dark Mode Design" panel: the uploaded reference image):
  *
- *   PAL_PRIMARY orange                PAL_TEXT      foreground
- *   PAL_SECONDARY purple              PAL_TEXT_DIM  gray
- *   PAL_TERTIARY yellow               PAL_FRAME    outline
- *   PAL_BG     background              PAL_FRAME_BG raised surface
- *   PAL_PANEL  panel surface           PAL_DANGER    red
+ *   PAL_PRIMARY blue     PAL_TEXT      foreground
+ *   PAL_SECONDARY purple PAL_TEXT_DIM  gray (WCAG AA)
+ *   PAL_TERTIARY amber   PAL_FRAME    outline
+ *   PAL_AQUA cyan        PAL_FRAME_BG raised surface
+ *   PAL_GREEN green      PAL_PANEL    panel surface
+ *   PAL_PINK pink        PAL_DANGER   red (state only)
+ *   PAL_LIME lime
  *
- * The base palette is the fixed Gruvbox dark scheme; with
- * [gtk] follow_theme on, palette_apply_gtk() replaces the structural
- * roles with the active GTK theme's colors (Common/gtktheme.c) so the
- * shell-drawn surfaces match the theme the applets' own GTK windows
- * use — the whole point of "popovers respect the GTK theme".
+ * The base palette mirrors the sheet's swatches EXACTLY (light mode:
+ * the 500-level tones, dark mode: the perceptually-adapted lifted
+ * variants) — every hex below was re-sampled from the sheet image and
+ * verified this round, so the panel background, the active workspace
+ * pill and every accent the shell paints follow the uploaded palette.
+ * With [gtk] follow_theme on, palette_apply_gtk() replaces the
+ * structural roles with the active GTK theme's colors
+ * (Common/gtktheme.c) so the shell-drawn surfaces match the theme the
+ * applets' own GTK windows use.
  */
 static XRenderColor palette[PAL_COUNT];
 
 /*
- * gruvbox_rgb() — convert an opaque 24-bit RGB color to XRender form.
+ * hex_rgb() — convert an opaque 24-bit RGB color to XRender form.
  */
-static XRenderColor gruvbox_rgb(uint32_t hex)
+static XRenderColor hex_rgb(uint32_t hex)
 {
     return rc8((int)((hex >> 16) & 0xff), (int)((hex >> 8) & 0xff),
                (int)(hex & 0xff), 255);
@@ -59,73 +66,133 @@ static uint32_t mix_rgb(uint32_t a, uint32_t b, int t)
 }
 
 /*
- * gruvbox_palette() — assign Gruvbox dark colors to the shell's
- * semantic roles: the base palette every theme mapping starts from and
- * the fallback whenever [gtk] follow_theme is off or the theme file
- * cannot be read.
+ * shell_palette() — the DARK mode: the design sheet's "Dark Mode"
+ * panel, every value re-sampled from the uploaded reference image this
+ * round.  Surfaces are the navy ramp from the sheet (base #13132f,
+ * panel #1d1c2e, raised #252541); accents are the sheet's dark-mode
+ * swatches — the perceptually-adapted lifted variants of the light
+ * tones.  Text is the sheet's near-white; TEXT_DIM is the sheet's
+ * muted slate lifted one step (#8a8ea0) so the dim role keeps WCAG
+ * 2.2 AA contrast (4.5:1) on both the panel and the raised surface
+ * (the sheet's own dim tone reads 3.9:1 — fine for large glyphs,
+ * under the bar for 10 pt hints).
  */
-static void gruvbox_palette(void)
+static void shell_palette(void)
 {
-    palette[PAL_BG]        = gruvbox_rgb(0x282828);
-    palette[PAL_PANEL]     = gruvbox_rgb(0x32302f);
-    palette[PAL_FRAME_BG]  = gruvbox_rgb(0x3c3836);
-    palette[PAL_TEXT]      = gruvbox_rgb(0xebdbb2);
-    palette[PAL_TEXT_DIM]  = gruvbox_rgb(0xa89984);
-    palette[PAL_FRAME]     = gruvbox_rgb(0x665c54);
+    palette[PAL_BG]        = hex_rgb(0x13132f);
+    palette[PAL_PANEL]     = hex_rgb(0x1d1c2e);
+    palette[PAL_FRAME_BG]  = hex_rgb(0x252541);
+    palette[PAL_TEXT]      = hex_rgb(0xf5f5f5);
+    palette[PAL_TEXT_DIM]  = hex_rgb(0x8a8ea0);   /* AA on both surfaces */
+    palette[PAL_FRAME]     = hex_rgb(0x44446a);
 
-    palette[PAL_PRIMARY]   = gruvbox_rgb(0xfe8019);
-    palette[PAL_SECONDARY] = gruvbox_rgb(0xd3869b);
-    palette[PAL_TERTIARY]  = gruvbox_rgb(0xfabd2f);
-    palette[PAL_AQUA]      = gruvbox_rgb(0x8ec07c);
-    palette[PAL_PRIMARY_CONTAINER] = gruvbox_rgb(0x504945);
-    palette[PAL_ON_PRIMARY] = gruvbox_rgb(0xebdbb2);
-    palette[PAL_DANGER]    = gruvbox_rgb(0xfb4934);
+    palette[PAL_PRIMARY]   = hex_rgb(0x61a5fa);   /* blue   dark  */
+    palette[PAL_SECONDARY] = hex_rgb(0xa78bfa);   /* purple dark  */
+    palette[PAL_TERTIARY]  = hex_rgb(0xfbbe25);   /* amber  dark  */
+    palette[PAL_AQUA]      = hex_rgb(0x21d3ed);   /* cyan   dark  */
+    palette[PAL_GREEN]     = hex_rgb(0x4ade80);   /* green  dark  */
+    palette[PAL_PINK]      = hex_rgb(0xf472b8);   /* pink   dark  */
+    palette[PAL_LIME]      = hex_rgb(0xa3e636);   /* lime   dark  */
+    palette[PAL_PRIMARY_CONTAINER] = hex_rgb(0x1e2a52);
+    palette[PAL_ON_PRIMARY] = hex_rgb(0x0d1526);
+    palette[PAL_DANGER]    = hex_rgb(0xf87072);   /* red    dark  */
 }
 
 /*
- * palette_apply() — Gruvbox base, then the GTK theme's colors on the
- * roles it defines (<colors> null: Gruvbox only, the classic look).
- * A role the theme left at 0 keeps its Gruvbox slot, so a partial theme
+ * shell_light_palette() — the LIGHT mode: the sheet's "Light Mode"
+ * panel, every value re-sampled from the uploaded reference image this
+ * round (several accents had drifted a shade).  Surfaces are the
+ * sheet's white ramp (#f5f5f7 base, white panels); accents are the
+ * sheet's light-mode swatches (the 500-level tones); text is the
+ * sheet's near-black.  TEXT_DIM drops from the old #a3a3a3 (2.5:1 on
+ * white — below every WCAG AA threshold) to #70707a, which keeps
+ * 4.5:1 on both the white panel and the off-white background — the
+ * muted role still reads muted, just legibly so.  [theme] mode =
+ * light selects it; every surface reads through the same PalId
+ * roles, so no call site changes at all.
+ */
+static void shell_light_palette(void)
+{
+    palette[PAL_BG]        = hex_rgb(0xf5f5f7);
+    palette[PAL_PANEL]     = hex_rgb(0xffffff);
+    palette[PAL_FRAME_BG]  = hex_rgb(0xe8e6e7);
+    palette[PAL_TEXT]      = hex_rgb(0x1a1a1a);
+    palette[PAL_TEXT_DIM]  = hex_rgb(0x70707a);   /* AA on white */
+    palette[PAL_FRAME]     = hex_rgb(0xd4d4d8);
+
+    palette[PAL_PRIMARY]   = hex_rgb(0x3b82f6);   /* blue   light */
+    palette[PAL_SECONDARY] = hex_rgb(0x8b5cf6);   /* purple light */
+    palette[PAL_TERTIARY]  = hex_rgb(0xf49e0b);   /* amber  light */
+    palette[PAL_AQUA]      = hex_rgb(0x02b5d5);   /* cyan   light */
+    palette[PAL_GREEN]     = hex_rgb(0x24c462);   /* green  light */
+    palette[PAL_PINK]      = hex_rgb(0xec499a);   /* pink   light */
+    palette[PAL_LIME]      = hex_rgb(0x85cc16);   /* lime   light */
+    palette[PAL_PRIMARY_CONTAINER] = hex_rgb(0xd6e4fc);
+    palette[PAL_ON_PRIMARY] = hex_rgb(0xffffff);
+    palette[PAL_DANGER]    = hex_rgb(0xef4545);   /* red    light */
+}
+
+/*
+ * theme_mode_is_light() — [theme] mode = light (auto falls back to
+ * dark, the historical look).  Read fresh on every palette refresh so
+ * the Settings toggle flips the whole shell on the next second tick.
+ */
+static bool theme_mode_is_light(void)
+{
+    const char *mode = cfg_str("theme.mode", "dark");
+    return mode && strcmp(mode, "light") == 0;
+}
+
+/*
+ * palette_apply() — the mode's base palette, then the GTK theme's
+ * colors on the roles it defines (<colors> null: base only).
+ * A role the theme left at 0 keeps its base slot, so a partial theme
  * degrades instead of turning the shell black.
  */
 static void palette_apply(const GtkThemeColors *colors)
 {
-    gruvbox_palette();                        /* the base + the fallback  */
+    /* dark/light mode first: the mode picks the BASE (the sheet's dark
+     * or light panel); a followed GTK theme still overrides the
+     * structural roles afterwards, exactly as before. */
+    if (theme_mode_is_light())
+        shell_light_palette();
+    else
+        shell_palette();                        /* the base + the fallback  */
 
     if (!colors)
         return;
     if (colors->bg) {
-        palette[PAL_BG]        = gruvbox_rgb(colors->bg);
-        palette[PAL_PANEL]     = gruvbox_rgb(mix_rgb(colors->bg, colors->fg, 24));
-        palette[PAL_FRAME_BG]  = gruvbox_rgb(mix_rgb(colors->bg, colors->fg, 48));
+        palette[PAL_BG]        = hex_rgb(colors->bg);
+        palette[PAL_PANEL]     = hex_rgb(mix_rgb(colors->bg, colors->fg, 24));
+        palette[PAL_FRAME_BG]  = hex_rgb(mix_rgb(colors->bg, colors->fg, 48));
     }
     if (colors->base)
-        palette[PAL_FRAME_BG]  = gruvbox_rgb(colors->base);
+        palette[PAL_FRAME_BG]  = hex_rgb(colors->base);
     if (colors->fg)
-        palette[PAL_TEXT]      = gruvbox_rgb(colors->fg);
+        palette[PAL_TEXT]      = hex_rgb(colors->fg);
     if (colors->insensitive_fg)
-        palette[PAL_TEXT_DIM]  = gruvbox_rgb(colors->insensitive_fg);
+        palette[PAL_TEXT_DIM]  = hex_rgb(colors->insensitive_fg);
     else if (colors->fg && colors->bg)
-        palette[PAL_TEXT_DIM]  = gruvbox_rgb(mix_rgb(colors->fg, colors->bg, 96));
+        palette[PAL_TEXT_DIM]  = hex_rgb(mix_rgb(colors->fg, colors->bg, 96));
     if (colors->borders)
-        palette[PAL_FRAME]     = gruvbox_rgb(colors->borders);
+        palette[PAL_FRAME]     = hex_rgb(colors->borders);
     if (colors->selected_bg) {
-        palette[PAL_PRIMARY]   = gruvbox_rgb(colors->selected_bg);
+        palette[PAL_PRIMARY]   = hex_rgb(colors->selected_bg);
         palette[PAL_PRIMARY_CONTAINER] =
-            gruvbox_rgb(mix_rgb(colors->selected_bg, colors->bg, 128));
+            hex_rgb(mix_rgb(colors->selected_bg, colors->bg, 128));
     }
     if (colors->selected_fg)
-        palette[PAL_ON_PRIMARY] = gruvbox_rgb(colors->selected_fg);
+        palette[PAL_ON_PRIMARY] = hex_rgb(colors->selected_fg);
     /* PAL_SECONDARY / PAL_TERTIARY / PAL_AQUA / PAL_DANGER have no GTK
-     * equivalents (decorative accents, the semantic red): they stay
-     * Gruvbox so app tiles and warnings keep their character. */
+     * equivalents (decorative accents, the semantic red): they stay on
+     * the sheet palette so app tiles and warnings keep their character. */
 }
 
 /*
- * theme_palette_setup() — Gruvbox, or the active GTK theme's colors
- * when [gtk] follow_theme is on (the default): the palette the rest of
- * the shell draws from.  A theme that cannot be resolved falls back to
- * Gruvbox silently.
+ * theme_palette_setup() — the sheet palette, or the active GTK theme's
+ * colors when [gtk] follow_theme is on (the default): the palette the
+ * rest of the shell draws from.  A theme that cannot be resolved falls
+ * back to the sheet palette silently.
  */
 static void theme_palette_setup(void)
 {
@@ -136,7 +203,7 @@ static void theme_palette_setup(void)
     GtkThemeColors colors;
     const char *theme = cfg_str("gtk.theme", DEFAULT_CONFIG_GTK_THEME);
     if (!gtktheme_load(theme, &colors)) {
-        palette_apply(nullptr);              /* no such theme: keep gruvbox */
+        palette_apply(nullptr);              /* no such theme: keep the sheet */
         return;
     }
     palette_apply(&colors);
@@ -191,11 +258,14 @@ XRenderColor pal(PalId id)
     return premul(palette[id]);
 }
 
-/* Cycle fallback app tiles through the Gruvbox accent colors. */
+/* Cycle fallback app tiles through the sheet's COOL accent family
+ * (blue, cyan, purple): the warm slots (amber) and the semantic red
+ * are reserved for state, not for decorative tiles — a mixed warm/cool
+ * dock read as leftover gruvbox in review. */
 XRenderColor pal_icon_fallback(unsigned int index)
 {
     static const PalId roles[] = {
-        PAL_PRIMARY, PAL_SECONDARY, PAL_TERTIARY, PAL_AQUA, PAL_DANGER,
+        PAL_PRIMARY, PAL_AQUA, PAL_SECONDARY,
     };
     return pal(roles[index % (sizeof roles / sizeof roles[0])]);
 }
@@ -203,7 +273,7 @@ XRenderColor pal_icon_fallback(unsigned int index)
 /*
  * pal_alpha() — fetch a palette color with a custom 8-bit alpha
  * (premultiplied).  This is how every glass surface derives its
- * translucency from the theme, e.g. pal_alpha(PAL_FRAME_BG, 0xd0).
+ * translucency from the theme, e.g. pal_alpha(PAL_PANEL, 0xb4).
  */
 XRenderColor pal_alpha(PalId id, int a)
 {
@@ -216,6 +286,54 @@ XRenderColor pal_alpha(PalId id, int a)
         (unsigned short)((c.blue  * a + 127) / 255),
         (unsigned short)(a * 257),
     };
+}
+
+/*
+ * GLASS_VEIL_A8 — the ONE translucency level of the unified glass
+ * recipe: the same veil alpha for every frosted surface in the shell
+ * (0xb4 = ~71%).  The "one frosted strength" round unified the frost
+ * itself; this round unifies the VEIL on top of it — the launcher
+ * (0xd0) and the Settings card (0xf2) used to smother their frost so
+ * the blur read at three different strengths across the shell.  Every
+ * glass surface now asks theme_glass_veil() and the frost shows at
+ * one level everywhere (the panel derives its veil from [panel] alpha
+ * and defaults to ~this level).
+ */
+#define GLASS_VEIL_A8 0xb4
+
+/*
+ * pal_glass_veil() — the unified veil in XRender (premultiplied) form,
+ * for the legacy win_* call sites (the launcher, Settings); the gdraw
+ * call sites take theme_glass_veil() instead.  Same recipe, one level.
+ */
+XRenderColor pal_glass_veil(void)
+{
+    return pal_alpha(PAL_PANEL, GLASS_VEIL_A8);
+}
+
+/*
+ * theme_glass_veil() — the unified glass veil: PAL_PANEL (the sheet's
+ * panel surface colour — the same role the bar's background uses, so
+ * the panel background follows the uploaded palette) at the shared
+ * GLASS_VEIL_A8 level.  One role, one alpha, one frost strength: the
+ * dock, the popovers, the session menu, the notification centre, the
+ * calendar, the OSD bubbles, the launcher and the Settings card all
+ * paint exactly this over their (rounded-clipped) frost.
+ */
+GalaxyColor theme_glass_veil(void)
+{
+    XRenderColor v = pal_alpha(PAL_PANEL, GLASS_VEIL_A8);
+    double a = v.alpha / 65535.0;
+    GalaxyColor out = {
+        v.red   / 65535.0 / a,
+        v.green / 65535.0 / a,
+        v.blue  / 65535.0 / a,
+        a,
+    };
+    if (out.r > 1.0) out.r = 1.0;
+    if (out.g > 1.0) out.g = 1.0;
+    if (out.b > 1.0) out.b = 1.0;
+    return out;
 }
 
 /*

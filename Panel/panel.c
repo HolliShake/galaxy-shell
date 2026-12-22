@@ -544,7 +544,28 @@ static void paint(void)
         compositor_clear_glass(w);
     if (glass > 0) {
         int a8 = glass * 255 / 100;        /* 100% -> 0xff, straight alpha */
+        /* the bar's tint FOLLOWS THE UPLOADED SHEET PALETTE: the base
+         * is PAL_PANEL — the sheet's panel-surface swatch (#1d1c2e
+         * dark / #ffffff light), the exact colour the design sheet's
+         * browser window paints — read through the palette role, so
+         * the panel background tracks the palette on every refresh
+         * (and a followed GTK theme recolors it like everything else).
+         * The same role at (default 70% ≈) the unified glass veil
+         * level, so the frost reads at one strength shell-wide.
+         * LIGHT MODE additionally carries the shell's primary: the
+         * tint blends toward PAL_PRIMARY (the Settings Save button's
+         * background color), so in light mode the panel visibly
+         * carries the primary color; dark mode keeps the unified
+         * neutral recipe. */
         GalaxyColor base = theme_color_alpha(PAL_PANEL, a8);
+        const char *tmode = cfg_str("theme.mode", "dark");
+        if (tmode && strcmp(tmode, "light") == 0) {
+            GalaxyColor prim = theme_color(PAL_PRIMARY);
+            const double t = 0.18;         /* a tint, not a repaint */
+            base.r += (prim.r - base.r) * t;
+            base.g += (prim.g - base.g) * t;
+            base.b += (prim.b - base.b) * t;
+        }
         GalaxyColor lite = {               /* top stop: base lifted ~16%  */
             base.r + (1.0 - base.r) * 0.16,
             base.g + (1.0 - base.g) * 0.16,

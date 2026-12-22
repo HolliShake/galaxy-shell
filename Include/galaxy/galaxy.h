@@ -189,19 +189,24 @@ void    win_rounded(Window w, XRenderColor fill, XRenderColor border,
                     int x, int y, int wd, int ht, int r);
 /* Small diamond glyph (four-pointed star) centered at (cx, cy). */
 void    win_diamond(Window w, int cx, int cy, int r, XRenderColor c);
-/* Semantic Gruvbox dark color roles. */
+/* Semantic color roles of the design sheet (the dark/light palette
+ * the sheet's "Dark Mode Design" panel defines; see Common/theme.c). */
 typedef enum {
-    PAL_BG,                /* background                        */
+    PAL_BG,                /* desktop background                */
     PAL_PANEL,             /* panel glass surface               */
-    PAL_PRIMARY,           /* Gruvbox orange                    */
-    PAL_SECONDARY,         /* Gruvbox purple                    */
-    PAL_TERTIARY,          /* Gruvbox yellow                    */
-    PAL_AQUA,              /* Gruvbox aqua/green                */
-    PAL_TEXT,              /* foreground                        */
-    PAL_TEXT_DIM,          /* muted foreground                  */
+    PAL_PRIMARY,           /* sheet blue accent                  */
+    PAL_SECONDARY,         /* sheet purple accent                */
+    PAL_TERTIARY,          /* sheet amber accent                 */
+    PAL_AQUA,              /* sheet cyan accent                  */
+    PAL_GREEN,             /* sheet green accent                 */
+    PAL_PINK,              /* sheet pink accent                  */
+    PAL_LIME,              /* sheet lime accent                  */
+    PAL_TEXT,              /* foreground                         */
+    PAL_TEXT_DIM,          /* muted foreground (WCAG AA on both
+                             sheet surfaces)                    */
     PAL_FRAME,             /* outline                            */
     PAL_FRAME_BG,          /* raised surface                     */
-    PAL_DANGER,            /* Gruvbox red                        */
+    PAL_DANGER,            /* semantic red (state only)         */
     PAL_PRIMARY_CONTAINER, /* selected-row surface               */
     PAL_ON_PRIMARY,        /* text on selected-row surface       */
     PAL_COUNT              /* sentinel: number of roles         */
@@ -212,7 +217,11 @@ void win_panel_module(Window w, int x, int y, int wd, int ht, PalId accent);
 
 XRenderColor pal(PalId id);                       /* premultiplied, opaque */
 XRenderColor pal_alpha(PalId id, int a);           /* same, custom alpha    */
-XRenderColor pal_icon_fallback(unsigned int index); /* Gruvbox tile colors */
+XRenderColor pal_glass_veil(void);  /* the unified glass veil (PAL_PANEL
+                                      * at 0xb4) in premultiplied form —
+                                      * same recipe as theme_glass_veil()
+                                      * (draw.h) for win_* call sites   */
+XRenderColor pal_icon_fallback(unsigned int index); /* sheet tile colors */
 const char *pal_name(PalId id);   /* CSS-style #rrggbb, for debugging/docs */
 
 /* ------------------------------------------------------------------ */
@@ -425,6 +434,9 @@ typedef struct {
 bool notifications_dnd(void);
 void notifications_set_dnd(bool on);
 int  notifications_history(GalaxyNotificationHistoryEntry *out, int cap);
+/* "Clear all" in the notification center: hides every record stamped
+ * before now from the view (the ring itself keeps logging). */
+void notifications_clear_view(void);
 
 /* fd_set needs sys/select.h at the user's end: */
 #include <sys/select.h>
@@ -691,6 +703,13 @@ void compositor_shutdown(void);
  * note_backdrop_changed re-blurs after the scene changed underneath
  * (client moves, wallpaper edits). */
 void compositor_set_glass(GWindow glass, int x, int y, int w, int h);
+/* Radius-aware form: the blurred backdrop is clipped to a rounded
+ * rectangle of the SAME radius the glass surface paints, so the frost
+ * respects the border radius instead of leaking square corners past
+ * every rounded edge.  r = 0 keeps the square full-bleed frost; a
+ * radius larger than half the surface clamps to a pill. */
+void compositor_set_glass_radius(GWindow glass, int x, int y, int w, int h,
+                                  int r);
 void compositor_clear_glass(GWindow glass);
 void compositor_note_backdrop_changed(void);
 

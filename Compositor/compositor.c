@@ -613,11 +613,16 @@ static void alpha_advance(double dt)
 /* ================================================================== */
 
 /* One frost: a blurred snapshot of everything behind a glass surface,
- * redrawn when the backdrop changes (client moves, config flips). */
+ * redrawn when the backdrop changes (client moves, config flips).
+ * <radius> is the border radius of the glass surface itself, so the
+ * frost is CLIPPED to the same rounded shape — the "aurora frosted
+ * blur respects the border radius" fix: the old frost was always a
+ * full square, leaking blurred backdrop past every rounded corner. */
 typedef struct Frost {
     GWindow glass;                /* the translucent surface          */
     GWindow backdrop;             /* the frost surface below it       */
     int x, y, w, h;
+    int radius;                   /* the glass surface's corner radius*/
     bool dirty;
     uint32_t key_gen;             /* config generation of the blur    */
     struct Frost *next;
@@ -626,8 +631,12 @@ typedef struct Frost {
 static Frost *s_frosts;
 static bool s_frost_dirty_all;
 
-/* Attach (or move) the frost backdrop for a glass surface. */
-void compositor_set_glass(GWindow glass, int x, int y, int w, int h)
+/* Attach (or move) the frost backdrop for a glass surface with the
+ * surface's own corner radius.  The frost canvas is later clipped to
+ * a rounded rect of exactly this radius, so the blurred backdrop
+ * never leaks past the glass's rounded corners. */
+void compositor_set_glass_radius(GWindow glass, int x, int y, int w, int h,
+                                  int r)
 {
     if (!cfg_bool("material.blur", DEFAULT_CONFIG_MATERIAL_BLUR))
         return;
@@ -655,14 +664,23 @@ void compositor_set_glass(GWindow glass, int x, int y, int w, int h)
         f->next = s_frosts;
         s_frosts = f;
     }
-    if (f->x != x || f->y != y || f->w != w || f->h != h) {
+    if (f->x != x || f->y != y || f->w != w || f->h != h ||
+            f->radius != r) {
         f->x = x;
         f->y = y;
         f->w = w;
         f->h = h;
+        f->radius = r;
         backend_surface_configure(f->backdrop, x, y, w, h);
         f->dirty = true;
     }
+}
+
+/* Square/full-bleed form: the panel bar and any surface with no
+ * rounded corners (the historical API, unchanged for its callers). */
+void compositor_set_glass(GWindow glass, int x, int y, int w, int h)
+{
+    compositor_set_glass_radius(glass, x, y, w, h, 0);
 }
 
 /* Detach the frost (the glass surface closed). */
@@ -697,8 +715,24 @@ static bool frost_skip(GWindow w, void *user)
 }
 
 /* frost_refresh() — read the region behind the glass, downscale it,
- * box-blur it in the small image (the cheap-but-good X11 recipe) and
- * upscale it into the frost canvas. */
+ * blur it in the small image and upscale it into the frost canvas.
+ *
+ * This round's enhancement (the "frosted blur" pass):
+ *   - the single 3-tap box pass became a proper multi-pass stack: a
+ *     separable 5-tap box, run 1..3 times by strength.  A repeated box
+ *     converges to a Gaussian; at the default strength 12 it now runs
+ *     3 passes, which reads visibly smoother than the old one-pass
+ *     3-tap on text-heavy backdrops.
+ *   - macOS vibrancy: after the blur, the frost is lightly desaturated
+ *     (~20%) and lifted toward the panel colour.  The old frost could
+ *     read as a grey smudge; the lift gives it the bright, milky
+ *     quality Catalina's frosted sidebars have.
+ *   - BORDER RADIUS: the upscale is now clipped to a rounded rect of
+ *     the glass surface's own radius (scaled into the downsized
+ *     image's coordinates), and everything outside the shape is
+ *     cleared to transparent — the frost and the aurora wash it
+ *     carries now respect the border radius exactly, instead of a
+ *     square blurred sheet sticking out past every rounded corner. */
 static void frost_refresh(Frost *f)
 {
     if (f->w < 8 || f->h < 8)
@@ -714,7 +748,10 @@ static void frost_refresh(Frost *f)
     int factor = strength / 3;
     if (factor < 2) factor = 2;
     if (factor > 5) factor = 5;
-    int passes = strength >= 8 ? 2 : 1;
+    /* repeated box passes: 1 (<=5) · 2 (6..11) · 3 (>=12).  A repeated
+     * box filter converges to a Gaussian, so 3 passes at the default
+     * strength 12 reads as true frosted glass rather than a smear. */
+    int passes = strength >= 12 ? 3 : strength >= 6 ? 2 : 1;
     int tw = f->w / factor;
     int th = f->h / factor;
     if (tw < 1) tw = 1;
@@ -733,7 +770,10 @@ static void frost_refresh(Frost *f)
     cairo_surface_destroy(src);
     cairo_surface_flush(small);
 
-    /* separable box blur in the small image */
+    /* separable 5-tap box blur in the small image, <passes> times —
+     * an effective [1 4 6 4 1]/16 after two passes, a coarse Gaussian.
+     * Sliding window: c0/accum walk with the row, so it is one write
+     * per pixel per direction. */
     uint32_t *data = (uint32_t *)cairo_image_surface_get_data(small);
     int stride = cairo_image_surface_get_stride(small) / 4;
     for (int pass = 0; pass < passes; pass++) {
@@ -741,48 +781,134 @@ static void frost_refresh(Frost *f)
         for (int y = 0; y < th; y++) {
             uint32_t *row = data + (size_t)y * stride;
             uint32_t accum = row[0];
+            uint32_t c0 = row[0];
             for (int x = 0; x < tw; x++) {
-                uint32_t next = row[x < tw - 1 ? x + 1 : x];
-                uint32_t prev = row[x > 0 ? x - 1 : 0];
+                uint32_t nxt = row[x < tw - 1 ? x + 1 : x];
+                uint32_t nxt2 = row[x < tw - 2 ? x + 2 : tw - 1];
                 uint32_t out = 0;
-                for (int c = 0; c < 4; c++) {
-                    unsigned a = ((accum >> (c * 8)) & 0xff);
-                    unsigned b = ((next >> (c * 8)) & 0xff);
-                    unsigned p = ((prev >> (c * 8)) & 0xff);
-                    out |= (uint32_t)((a + b + p) / 3) << (c * 8);
+                for (int ch = 0; ch < 4; ch++) {
+                    unsigned p0 = (c0 >> (ch * 8)) & 0xff;
+                    unsigned p1 = (accum >> (ch * 8)) & 0xff;
+                    unsigned p2 = (nxt >> (ch * 8)) & 0xff;
+                    unsigned p3 = (nxt2 >> (ch * 8)) & 0xff;
+                    out |= (uint32_t)((p0 + 2 * p1 + 2 * p2 + p3) / 6)
+                           << (ch * 8);
                 }
-                accum = row[x];
+                c0 = row[x];
+                accum = nxt;
                 row[x] = out;
             }
         }
         /* vertical */
         for (int x = 0; x < tw; x++) {
             uint32_t accum = data[x];
+            uint32_t c0 = data[x];
             for (int y = 0; y < th; y++) {
-                uint32_t next = data[(size_t)(y < th - 1 ? y + 1 : y) * stride + x];
-                uint32_t prev = data[(size_t)(y > 0 ? y - 1 : 0) * stride + x];
+                uint32_t nxt = data[(size_t)(y < th - 1 ? y + 1 : y) * stride + x];
+                uint32_t nxt2 = data[(size_t)(y < th - 2 ? y + 2 : th - 1) * stride + x];
                 uint32_t out = 0;
-                for (int c = 0; c < 4; c++) {
-                    unsigned a = ((accum >> (c * 8)) & 0xff);
-                    unsigned b = ((next >> (c * 8)) & 0xff);
-                    unsigned p = ((prev >> (c * 8)) & 0xff);
-                    out |= (uint32_t)((a + b + p) / 3) << (c * 8);
+                for (int ch = 0; ch < 4; ch++) {
+                    unsigned p0 = (c0 >> (ch * 8)) & 0xff;
+                    unsigned p1 = (accum >> (ch * 8)) & 0xff;
+                    unsigned p2 = (nxt >> (ch * 8)) & 0xff;
+                    unsigned p3 = (nxt2 >> (ch * 8)) & 0xff;
+                    out |= (uint32_t)((p0 + 2 * p1 + 2 * p2 + p3) / 6)
+                           << (ch * 8);
                 }
-                accum = data[(size_t)y * stride + x];
+                c0 = data[(size_t)y * stride + x];
+                accum = nxt;
                 data[(size_t)y * stride + x] = out;
+            }
+        }
+    }
+
+    /* vibrancy: desaturate ~20% and lift ~20% toward the panel colour
+     * — the bright milky quality of a Catalina frosted sidebar.  The
+     * first pass of this round used 12%/12%, which was imperceptible
+     * behind the (then near-opaque) glasses; 20/20 with the glasses
+     * lowered to ~0xb4 finally reads as frost. */
+    {
+        GalaxyColor panel = theme_color(PAL_PANEL);
+        unsigned lift_r = (unsigned)(panel.r * 255.0 + 0.5);
+        unsigned lift_g = (unsigned)(panel.g * 255.0 + 0.5);
+        unsigned lift_b = (unsigned)(panel.b * 255.0 + 0.5);
+        for (size_t p = 0; p < (size_t)tw * th; p++) {
+            uint32_t px = data[p];
+            unsigned a = (px >> 24) & 0xff, r = (px >> 16) & 0xff,
+                     g = (px >> 8) & 0xff, b = px & 0xff;
+            unsigned lum = (r * 30 + g * 59 + b * 11) / 100;
+            r = (r * 80 + lum * 20) / 100;               /* desaturate */
+            g = (g * 80 + lum * 20) / 100;
+            b = (b * 80 + lum * 20) / 100;
+            r = (r * 80 + lift_r * 20) / 100;            /* lift       */
+            g = (g * 80 + lift_g * 20) / 100;
+            b = (b * 80 + lift_b * 20) / 100;
+            data[p] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+
+        /* AURORA FROST: after the vibrancy lift, blend a subtle
+         * aurora cast through the frost — violet at the top edge
+         * flowing to cyan at the bottom, the wallpaper curtains'
+         * colors.  A vertical gradient tint (~12% at the edges,
+         * easing through the middle) so every frosted surface picks
+         * up a faint aurora wash; per-row mix factor derived from
+         * the row's position, computed once per row outside the
+         * pixel loop. */
+        for (int y = 0; y < th; y++) {
+            double ty = (double)y / (th > 1 ? th - 1 : 1);  /* 0..1 */
+            /* ease: soft at the middle, stronger at the edges */
+            double e = 0.5 - fabs(ty - 0.5);                /* 0 edge..0.5 mid */
+            double strength = 0.24 - e * 0.32;              /* ~0.24 edges, ~0.08 mid */
+            if (strength < 0.04)
+                continue;                                   /* middle rows: skip */
+            /* aurora endpoints: the curtains' colors (violet -> cyan) */
+            unsigned ar = (unsigned)(0x7b + (0x00 - 0x7b) * ty + 0.5);
+            unsigned ag = (unsigned)(0x4d + (0xd4 - 0x4d) * ty + 0.5);
+            unsigned ab = (unsigned)(0xff + (0xff - 0xff) * ty + 0.5);
+            unsigned wa = (unsigned)(strength * 255.0 + 0.5); /* tint alpha */
+            uint32_t *row = data + (size_t)y * stride;
+            for (int x = 0; x < tw; x++) {
+                uint32_t px = row[x];
+                unsigned a = (px >> 24) & 0xff, r = (px >> 16) & 0xff,
+                         g = (px >> 8) & 0xff, b = px & 0xff;
+                if (a == 0)
+                    continue;
+                r = (r * (255 - wa) + ar * wa) / 255;
+                g = (g * (255 - wa) + ag * wa) / 255;
+                b = (b * (255 - wa) + ab * wa) / 255;
+                row[x] = (a << 24) | (r << 16) | (g << 8) | b;
             }
         }
     }
     cairo_surface_mark_dirty(small);
 
-    /* upscale into the frost canvas */
+    /* upscale into the frost canvas — CLIPPED to the glass's rounded
+     * shape: the scale factor is <tw x th> pixels, so the radius is
+     * scaled down by the same factor before the path is built.  The
+     * clear-then-clip order guarantees nothing (old frames, upscale
+     * overshoot) survives outside the rounded rect. */
     cairo_t *out = galaxy_surface_context(f->backdrop);
     if (out) {
+        cairo_save(out);
         cairo_set_operator(out, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(out, 0.0, 0.0, 0.0, 0.0);
+        cairo_rectangle(out, 0.0, 0.0, (double)f->w, (double)f->h);
+        cairo_fill(out);
+        cairo_set_operator(out, CAIRO_OPERATOR_OVER);
         cairo_scale(out, (double)f->w / tw, (double)f->h / th);
-        cairo_set_source_surface(out, small, 0, 0);
+        if (f->radius > 0) {
+            double rr = (double)f->radius * (double)tw / (double)f->w;
+            if (rr > (double)th / 2.0)
+                rr = (double)th / 2.0;          /* pill clamp, same as
+                                                  * the paint helper   */
+            galaxy_cairo_rounded_path(out, 0.0, 0.0, (double)tw,
+                                      (double)th, rr);
+            cairo_clip(out);
+        }
+        cairo_set_source_surface(out, small, 0.0, 0.0);
         cairo_pattern_set_filter(cairo_get_source(out), CAIRO_FILTER_GOOD);
         cairo_paint(out);
+        cairo_restore(out);
         galaxy_surface_flush(f->backdrop, 0, 0, 0, 0);
     }
     cairo_surface_destroy(small);

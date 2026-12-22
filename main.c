@@ -353,7 +353,7 @@ int main(void)
                                       * XWayland display, after config   */
     state_apply_workspaces();       /* [workspaces] names / tiling      */
     util_install_error_handler();   /* X traps + SIGCHLD policy */
-    theme_init();                   /* Gruvbox palette + fonts (config) */
+    theme_init();                   /* sheet palette + fonts (config) */
     icons_init();                   /* icon theme search paths (config)  */
     wallpaper_init();               /* the galaxy backdrop scene canvas  */
     compositor_init(false);         /* the effects layer                  */

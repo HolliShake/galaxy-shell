@@ -34,8 +34,8 @@ void icon_battery_draw(Window w, int x, int y, int width, int height,
                        int capacity, GalaxyColor outline, GalaxyColor fill);
 void icon_fallback_draw(Window w, int x, int y, int size, unsigned index,
                         const char *name);
-void icon_gear_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_session_draw(Window w, int x, int y, int size, GalaxyColor color);
+void icon_gear_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_sleep_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_logout_draw(Window w, int x, int y, int size, GalaxyColor color);
 void icon_shutdown_draw(Window w, int x, int y, int size, GalaxyColor color);

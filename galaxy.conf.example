@@ -5,9 +5,17 @@
 #
 # Every key below is also editable live in the Settings GUI
 # (Super+S or the "GalaxyShell Settings" application); its Save button
-# writes this same file.  The shell uses the Gruvbox palette with
+# writes this same file.  The shell uses the design-sheet palette with
 # configurable fonts, blur and corner radius.  App
 # icons follow the freedesktop.org Icon Theme Specification.
+
+[theme]
+# Dark or light mode, from the design sheet.  "dark" is the navy shell
+# (#13132f base, blue primary); "light" swaps in the sheet's light
+# panel (white surfaces, #1a1a1a text, the deeper 500-level accents)
+# and tints the tech/nebula wallpapers to match.  Flips live from the
+# Settings GUI (Appearance -> Mode).
+mode = dark
 
 [fonts]
 # UI font family (any fontconfig family name).
@@ -22,9 +30,15 @@ size = 10
 # bar, the launcher, Settings, the session menu, the notification
 # center, the calendar, OSD bubbles).  On by default — the CPU blur is
 # a scene readback + box blur, bounded and small; set false if a
-# low-power machine stutters.
+# low-power machine stutters.  The frost is CLIPPED to each glass
+# surface's own corner radius (the dock's 18 px, the popovers' 16 px,
+# the overflow strip's 12 px), so the aurora frosted blur respects
+# the border radius — no blurred square corners past rounded edges.
 blur = true
-# Blur strength in pixels, 0..16.
+# Blur strength in pixels, 0..16.  ONE strength for every glass
+# surface: the frost and the veil over it (the sheet's panel colour
+# at ~0xb4) read at one level everywhere — panel, dock, popovers,
+# launcher and Settings alike.
 blur_strength = 12
 # Window border (corner) radius in pixels, 0..24.  Rounded corners
 # are always composited (the scene graph blends real alpha).
@@ -54,12 +68,14 @@ fullscreen_show = true
 #             keep their module look in both styles.
 status_style = module
 # Glass bar: translucency of the panel background, 0..100 percent.
-# 62 (the default) is the macOS/Hyprland frosted bar when [material]
-# blur is on; 0 keeps the opaque solid bar. Above 0 the bar paints a
-# vertical Cairo gradient with that alpha, and with [material] blur
+# 70 (the default) ≈ the unified glass veil (~0xb4) over the sheet's
+# panel colour (PAL_PANEL — the uploaded design sheet's panel surface),
+# so the panel, the dock and every notification read at ONE frosted
+# blur strength; 0 keeps the opaque solid bar. Above 0 the bar paints
+# a vertical Cairo gradient with that alpha, and with [material] blur
 # enabled the compositor frosts the backdrop behind it. Without the
 # compositor the bar falls back to opaque automatically.
-#alpha = 62
+#alpha = 70
 
 [xwayland]
 # Run the XWayland server for legacy X11 applications and the XEmbed
@@ -71,7 +87,7 @@ enabled = true
 
 [icons]
 # Icon theme name per the Icon Theme Specification. The bundled
-# MacTahoe Gruvbox theme is selected for the GalaxyShell session.
+# MacTahoe icon theme is selected for the GalaxyShell session.
 theme = MacTahoe-gruvbox
 # Icon size for launcher rows in pixels, 16..48.
 size = 24
@@ -80,13 +96,13 @@ size = 24
 # GTK theme name. This is the single source of truth the shell
 # publishes over XSETTINGS (Net/ThemeName) AND exports as GTK_THEME
 # for the applets it supervises, so tray applets and their native GTK
-# tray menus always agree. The bundled theme is Gruvbox-Orange-Dark
-# (Themes/gruvbox-theme-lite, installed under the data dir).
-theme = Gruvbox-Orange-Dark
+# tray menus always agree. The bundled theme is GalaxySheet-Dark
+# (Themes/galaxysheet-dark, installed under the data dir).
+theme = GalaxySheet-Dark
 # Follow the GTK theme for the shell's own drawn surfaces too: the
 # palette's structural colors (background, foreground, selection,
 # borders) are read from the theme's gtk-3.0/gtk.css. false keeps
-# the fixed Gruvbox dark palette for the shell itself.
+# the fixed design-sheet palette (dark or light per [theme] mode).
 follow_theme = true
 
 [tray]
@@ -110,13 +126,13 @@ inner_gap = 8
 outer_gap = 8
 
 [wallpaper]
-# Static backdrop: tech (the Gruvbox technical line-art wallpaper),
+# Static backdrop: tech (the design-sheet technical line-art wallpaper),
 # nebula (the full galaxy), gradient (deep-space gradient only),
 # solid (a flat [wallpaper] color), or image (a user picture from
 # [wallpaper] image).
 mode = tech
-# Flat color for mode = solid, as #rrggbb.
-color = #28323f
+# Flat color for mode = solid, as #rrggbb (default: the sheet's navy base).
+color = #13132f
 # mode = image: absolute path to the picture (PNG/XPM, or any format
 # gdk-pixbuf supports when it is available).
 #image = /home/user/pictures/galaxy.png

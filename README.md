@@ -132,9 +132,10 @@ sudo apt install build-essential pkg-config git \
 Ubuntu 24.04 LTS (Noble) and Debian 12 (bookworm) only carry wlroots 0.17;
 build wlroots 0.18 from source into `/usr/local` (meson + libliftoff-dev +
 libdisplay-info-dev) and point `PKG_CONFIG_PATH` at it. The
-build automatically generates any missing Wayland protocol headers from the
-installed `wayland-protocols` package; `make check-deps` verifies everything
-resolves before compiling.
+`wayland-scanner` protocol-header gap noted below applies on Debian and
+Ubuntu alike — both skip the generated `-protocol.h` files from the
+wlroots package, so `make GALAXY_PROTO=$PWD/proto` is the norm there.
+`make check-deps` verifies everything resolves before compiling.
 
 Install the matching development packages using your distribution's package
 manager. `make check-deps` verifies the pkg-config modules, headers and
@@ -142,12 +143,24 @@ linkable libraries before compilation. Cairo/Pango draw the reusable controls,
 procedural internal icons and every shell surface; wlroots presents the
 composited scene on GLES2 (GPU) or pixman (software).
 
-wlroots' headers include generated Wayland protocol headers
-(`xdg-shell-protocol.h` and related files). If the distribution does not
-provide them, Make generates the missing headers under
-`.build/wayland-protocols/` using `wayland-scanner` and the installed
-`wayland-protocols` package. Set `GALAXY_PROTO` only when supplying headers
-from a non-standard directory.
+wlroots' headers `#include` generated protocol headers (`xdg-shell-protocol.h`
+& friends). Most distributions ship them; where they don't (Debian), generate
+them into a directory of their own and point the build at it:
+
+```sh
+mkdir -p proto && cd proto
+for xml in stable/xdg-shell/xdg-shell \
+           staging/tearing-control/tearing-control-v1 \
+           staging/content-type/content-type-v1 \
+           staging/cursor-shape/cursor-shape-v1 \
+           unstable/tablet/tablet-unstable-v2 \
+           unstable/pointer-constraints/pointer-constraints-unstable-v1 \
+           unstable/fullscreen-shell/fullscreen-shell-unstable-v1; do
+  name=$(basename $xml)-protocol.h
+  wayland-scanner server-header /usr/share/wayland-protocols/$xml.xml $name
+done
+cd .. && make GALAXY_PROTO=$PWD/proto galaxy
+```
 
 zlib is **not** required at build time: the icon loader dlopens `libz.so.1`,
 and the audio applet dlopens nothing (it shells out to `pactl` or `amixer`
@@ -232,9 +245,9 @@ factory values.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `[fonts] family` / `mono_family` / `size` | `DejaVu Sans` / `DejaVu Sans Mono` / `10` | UI fonts (any fontconfig names) |
-| `[material] blur` / `blur_strength` / `corner_radius` | `false` / `12` / `16` | optional frosted glass (disabled by default for performance), radius 0..16 px, window corners 0..24 px |
+| `[material] blur` / `blur_strength` / `corner_radius` | `true` / `12` / `16` | frosted glass (scene readback + box blur), ONE blur strength and ONE veil level (the sheet's panel colour at ~0xb4) behind every glass surface, the frost clipped to each surface's own corner radius; blur radius 0..16 px, window corners 0..24 px |
 | `[windows] titlebar_position` | `top` | window controls/title decoration: `top` or `left` |
-| `[panel] height` / `fullscreen_show` / `alpha` | `36` / `true` / `0` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden); glass-bar background translucency 0..100 % (0 = opaque bar; frosted by the compositor when `[material] blur` is on) |
+| `[panel] height` / `fullscreen_show` / `alpha` | `36` / `true` / `70` | top panel height 28..56 px; keep the panel above fullscreen windows (i3-style) or let fullscreen cover it (`false` = lower GPU, panel hidden); glass-bar background translucency 0..100 % over the sheet's `PAL_PANEL` colour (0 = opaque bar; frosted by the compositor when `[material] blur` is on; 70 ≈ the unified veil level) |
 | `[icons] theme` / `size` | `hicolor` / `24` | icon theme (Icon Theme Specification) and launcher icon size |
 | `[taskbar] icon_size` | `44` | dock icon size, 35..100 px (hover capped at 100) |
 | `[tiling] inner_gap` / `outer_gap` | `8` / `8` | space between tiled windows and around the tiled work area, 0..40 px |

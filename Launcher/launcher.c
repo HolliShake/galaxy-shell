@@ -1197,10 +1197,14 @@ void launcher_paint(void)
     /* dialog geometry (the single source: launcher_dialog_rect) */
     int X, Y, W, bh;
     launcher_dialog_rect(&X, &Y, &W, &bh);
-    compositor_set_glass(w, X, Y, W, bh);   /* the frosted backdrop */
+    /* the frosted backdrop, clipped to the dialog's own 16 px corners */
+    compositor_set_glass_radius(w, X, Y, W, bh, 16);
 
-    /* box: surfaceContainerHigh glass with a subtle outline */
-    win_rounded(w, pal_alpha(PAL_FRAME_BG, 0xd0), pal_alpha(PAL_FRAME, 0x80),
+    /* box: the UNIFIED glass veil (pal_glass_veil — the sheet's panel
+     * colour at the one shared 0xb4 level) with a subtle outline; the
+     * old 0xd0 fill smothered the frost, so the launcher's blur read
+     * weaker than every other glass surface. */
+    win_rounded(w, pal_glass_veil(), pal_alpha(PAL_FRAME, 0x80),
                 X, Y, W, bh, 16);
 
     /* header: prompt + query + caret */

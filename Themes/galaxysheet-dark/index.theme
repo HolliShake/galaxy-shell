@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=GalaxySheet-Dark
+Comment=Design-sheet palette (blue primary, navy surfaces) aligned with the galaxy-shell palette for GTK 2, 3 and 4
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=GalaxySheet-Dark
+MetacityTheme=GalaxySheet-Dark
+CursorTheme=Gruvbox-Charcoal
+IconTheme=Gruvbox-Dark
+ButtonLayout=menu:minimize,maximize,close

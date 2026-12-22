@@ -3,7 +3,7 @@
  * generated scene rendered once into a software buffer.
  *
  * [wallpaper] mode picks the static base:
- *   tech     supplied Gruvbox technical line-art wallpaper
+ *   tech     the design-sheet technical line-art wallpaper
  *   nebula   the full galaxy (deep-space gradient + nebula clouds +
  *            milky-way band + baked star glows) — the default
  *   gradient just the deep-space gradient, for very slow machines
@@ -148,7 +148,7 @@ static bool gen_image_base(int w, int h)
     /* the backing fill: the configured solid color, so contain/tile
      * bars match the theme instead of flashing black */
     unsigned r = 0x28, g = 0x32, b = 0x3f;
-    const char *hex = cfg_str("wallpaper.color", "#28323f");
+    const char *hex = cfg_str("wallpaper.color", "#13132f");
     if (hex[0] == '#' && strlen(hex) >= 7 &&
             isxdigit((unsigned char)hex[1])) {
         unsigned v = (unsigned)strtoul(hex + 1, nullptr, 16);
@@ -228,11 +228,11 @@ typedef struct Cloud { double cx, cy, r, cr, cg, cb, intensity; } Cloud;
 
 /* The five nebula clouds that give the backdrop its structure. */
 static const Cloud clouds[] = {
-    { 0.22, 0.32, 0.30,  0x5a, 0x1f, 0xb0, 0.55 },   /* violet heart    */
-    { 0.74, 0.22, 0.26,  0x00, 0x8f, 0xd8, 0.42 },   /* cyan cloud      */
-    { 0.60, 0.72, 0.30,  0xc4, 0x2a, 0x8e, 0.40 },   /* magenta haze    */
-    { 0.88, 0.66, 0.20,  0x0e, 0x7a, 0x8c, 0.30 },   /* teal wisp       */
-    { 0.10, 0.82, 0.22,  0x3c, 0x18, 0x8c, 0.34 },   /* deep violet     */
+    { 0.22, 0.32, 0.30,  0x8b, 0x5c, 0xf6, 0.45 },   /* purple heart    */
+    { 0.74, 0.22, 0.26,  0x06, 0xb6, 0xd4, 0.38 },   /* cyan cloud      */
+    { 0.60, 0.72, 0.30,  0xec, 0x48, 0x99, 0.32 },   /* pink haze       */
+    { 0.88, 0.66, 0.20,  0x3b, 0x82, 0xf6, 0.28 },   /* blue wisp       */
+    { 0.10, 0.82, 0.22,  0x61, 0x65, 0xfa, 0.30 },   /* deep blue       */
 };
 
 /*
@@ -241,6 +241,14 @@ static const Cloud clouds[] = {
  * color for mode solid (with a faint vertical vignette so it does not
  * look like a test card).
  */
+/* [theme] mode = light flips the gradient onto the cream side; read
+ * per call so a mode flip recolors the wallpaper on the next rebuild. */
+static bool wp_mode_light(void)
+{
+    const char *mode = cfg_str("theme.mode", "dark");
+    return mode && strcmp(mode, "light") == 0;
+}
+
 static void base_pixel(double tx, double ty, int mode,
                        double *r, double *g, double *b)
 {
@@ -249,8 +257,8 @@ static void base_pixel(double tx, double ty, int mode,
         static unsigned v = 0;
         static unsigned vgen = 0;
         if (!v || vgen != config_generation()) {
-            v = 0x28323f;
-            const char *hex = cfg_str("wallpaper.color", "#28323f");
+            v = 0x13132f;
+            const char *hex = cfg_str("wallpaper.color", "#13132f");
             if (hex[0] == '#' && strlen(hex) >= 7 &&
                     isxdigit((unsigned char)hex[1]))
                 v = (unsigned)strtoul(hex + 1, nullptr, 16);
@@ -265,17 +273,32 @@ static void base_pixel(double tx, double ty, int mode,
         return;
     }
 
-    /* deep-space vertical gradient: near black -> indigo -> violet */
-    if (ty < 0.55) {                  /* upper half: darker */
+    /* deep-space vertical gradient on the sheet's navy ramp:
+     * #13132f base rising to #252541.  In light mode the same ramp
+     * runs on the sheet's white side so the space scene does not fight
+     * a light shell. */
+    if (wp_mode_light()) {
+        if (ty < 0.55) {
+            double t = ty / 0.55;
+            *r = 0xf5 + (0xe8 - 0xf5) * t;
+            *g = 0xf5 + (0xe6 - 0xf5) * t;
+            *b = 0xf7 + (0xe7 - 0xf7) * t;
+        } else {
+            double t = (ty - 0.55) / 0.45;
+            *r = 0xe8 + (0xd4 - 0xe8) * t;
+            *g = 0xe6 + (0xd4 - 0xe6) * t;
+            *b = 0xe7 + (0xd8 - 0xe7) * t;
+        }
+    } else if (ty < 0.55) {           /* upper half: darker */
         double t = ty / 0.55;
-        *r = 0x03 + (0x0b - 0x03) * t;
-        *g = 0x05 + (0x0a - 0x05) * t;
-        *b = 0x12 + (0x28 - 0x12) * t;
+        *r = 0x13 + (0x1d - 0x13) * t;
+        *g = 0x13 + (0x1c - 0x13) * t;
+        *b = 0x2f + (0x2e - 0x2f) * t;
     } else {                          /* lower half: lighter */
         double t = (ty - 0.55) / 0.45;
-        *r = 0x0b + (0x15 - 0x0b) * t;
-        *g = 0x0a + (0x0d - 0x0a) * t;
-        *b = 0x28 + (0x3a - 0x28) * t;
+        *r = 0x1d + (0x25 - 0x1d) * t;
+        *g = 0x1c + (0x25 - 0x1c) * t;
+        *b = 0x2e + (0x41 - 0x2e) * t;
     }
 
     if (mode != 0)

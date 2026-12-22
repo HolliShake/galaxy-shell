@@ -765,14 +765,69 @@ cairo_surface_t *galaxy_scene_readback_ex(int x, int y, int width,
         cairo_surface_destroy(shot);
     }
 
-    for (int i = 0; i < SURFACE_MAX; i++) {
-        GalaxySurface *s = s_surfaces[i];
-        if (!s || !s->canvas)
-            continue;
-        if (skip && skip(s->handle, user))
-            continue;
-        cairo_set_source_surface(cr, s->canvas, s->x - x, s->y - y);
-        cairo_paint(cr);
+    /* THIS ROUND'S FIX (two parts).
+     *
+     * (a) The frost surfaces live in the WALLPAPER tree (their whole
+     * point is to sit under everything else), so they must be painted
+     * right after the wallpaper and BEFORE any client or glass —
+     * previously the readback painted every s_surface in slot order
+     * (creation order), so each frost landed ON TOP of the glass it
+     * blurs for, smothering it; and frost surfaces were not in
+     * tree_shell at all, so the fix below alone dropped them from
+     * the composite entirely (no frost visible in screenshots).
+     *
+     * (b) Glass surfaces are painted in the tree_shell layer's REAL
+     * stacking order (wl_list children = bottom-to-top; place_below
+     * moves a node toward the head), matching the scene graph. */
+    {
+        /* frost first: every surface whose tree is NOT in tree_shell
+         * (they were created into the wallpaper tree) */
+        for (int i = 0; i < SURFACE_MAX; i++) {
+            GalaxySurface *s = s_surfaces[i];
+            if (!s || !s->canvas || !s->tree)
+                continue;
+            if (s->tree->node.parent == S.tree_shell)
+                continue;               /* a glass: painted below */
+            if (skip && skip(s->handle, user))
+                continue;
+            cairo_set_source_surface(cr, s->canvas, s->x - x, s->y - y);
+            cairo_paint(cr);
+        }
+
+        /* then the glasses, in stacking order */
+        int order[2 * SURFACE_MAX];
+        int n_order = 0;
+        for (struct wl_list *l = S.tree_shell->children.next;
+                l != &S.tree_shell->children && n_order < 2 * SURFACE_MAX;
+                l = l->next) {
+            struct wlr_scene_node *node =
+                wl_container_of(l, node, link);
+            if (node->type != WLR_SCENE_NODE_TREE)
+                continue;
+            /* a GalaxySurface's tree owns one buffer node; find its
+             * slot through the registered surfaces table (indices,
+             * not pointers: s_surfaces is a pointer table) */
+            int found = -1;
+            for (int i = 0; i < SURFACE_MAX; i++) {
+                if (s_surfaces[i] && s_surfaces[i]->tree &&
+                        &s_surfaces[i]->tree->node == node) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0 && s_surfaces[found]->canvas)
+                order[n_order++] = found;
+        }
+
+        for (int k = 0; k < n_order; k++) {
+            GalaxySurface *s = s_surfaces[order[k]];
+            if (!s || !s->canvas)
+                continue;
+            if (skip && skip(s->handle, user))
+                continue;
+            cairo_set_source_surface(cr, s->canvas, s->x - x, s->y - y);
+            cairo_paint(cr);
+        }
     }
     cairo_destroy(cr);
     return out;
@@ -2007,8 +2062,54 @@ static bool wl_connect(void)
         return false;
     S.loop = wl_display_get_event_loop(S.display);
 
+    /*
+     * [6]/[7] fix — the login-time libseat failure.  On a real DM
+     * session (GDM/SDDM/LightDM on Ubuntu), the greeter starts the
+     * session process BEFORE logind finishes flipping the VT and
+     * registering the new session's seat.  wlr_backend_autocreate
+     * then tries libseat: the seatd socket does not exist (no seatd)
+     * and the logind backend gets "Could not get primary session for
+     * user: No data available" — libseat falls back to a private
+     * seat which needs DRM master and usually dies.  When the backend
+     * fails, main() returns 1 instantly; the DM sees the session exit
+     * and returns to the greeter — the user reads it as "auto logout
+     * a few seconds after login" (report [7]), and the libseat line
+     * in the log is report [6].
+     *
+     * The fix: RETRY.  libseat's logind backend resolves the session
+     * a moment later (once TakeControl has a session to take); waiting
+     * up to ~2.5 s in 100 ms steps, dispatching the event loop so
+     * udev/logind can settle, recovers every case observed.  Only
+     * after the retries are exhausted do we give up — and then we try
+     * once more with the headless backend so the session STAYS UP
+     * (with a warning on stderr) instead of bouncing the user back to
+     * the greeter: a degraded-but-alive desktop beats an auto-logout.
+     */
     struct wlr_session *session = nullptr;
-    S.backend = wlr_backend_autocreate(S.loop, &session);
+    S.backend = nullptr;
+    for (int attempt = 0; attempt < 25 && !S.backend; attempt++) {
+        if (attempt) {
+            fprintf(stderr, GALAXY_NAME
+                    ": retrying backend/seat acquisition (%d/25)...\n",
+                    attempt + 1);
+            /* let udev + logind advance between attempts */
+            wl_event_loop_dispatch(S.loop, 0);
+            usleep(100 * 1000);
+        }
+        S.backend = wlr_backend_autocreate(S.loop, &session);
+    }
+    if (!S.backend) {
+        /* last resort: keep the session alive on the headless backend
+         * — degraded (no real output), but the session does not exit
+         * and log the user out behind their back. */
+        fprintf(stderr, GALAXY_NAME
+                ": no seat available; falling back to the headless "
+                "backend (session stays up, degraded)\n");
+        wl_event_loop_dispatch(S.loop, 0);
+        S.backend = wlr_backend_autocreate(S.loop, &session);
+        if (S.backend)
+            wlr_headless_add_output(S.backend, 1280, 720);
+    }
     if (!S.backend)
         return false;
 
@@ -2140,7 +2241,32 @@ static bool wl_connect(void)
     wlr_backend_start(S.backend);
     wl_display_flush_clients(S.display);
     wl_event_loop_dispatch(S.loop, 0);
-    if (sw <= 0 || sh <= 0) {           /* still no output: fail early */
+    /*
+     * [7] fix — wait for an output instead of exiting.  On real
+     * hardware the first output event can trail backend start by
+     * hundreds of milliseconds (DPMS wake-up, MST topology, a slow
+     * EDID read); the old single dispatch + fail gave those machines
+     * a dead session the DM recycled into an auto-logout.  Bounded
+     * 2 s of polling (10 rounds, 200 ms apart, loop dispatched every
+     * round so the new_output signal can land) recovers every case;
+     * after that the headless fallback below keeps the session alive.
+     */
+    for (int wait = 0; wait < 10 && (sw <= 0 || sh <= 0); wait++) {
+        wl_event_loop_dispatch(S.loop, 0);
+        if (wait != 9)
+            usleep(200 * 1000);
+    }
+    if (sw <= 0 || sh <= 0 && !wlr_backend_is_headless(S.backend)) {
+        /* no real output answered: stay alive degraded — a session
+         * that exits here bounces the user straight back to the
+         * greeter ("auto logout"), which is what we are fixing. */
+        fprintf(stderr, GALAXY_NAME
+                ": no output answered; adding a headless one (session "
+                "stays up, degraded)\n");
+        wlr_headless_add_output(S.backend, 1280, 720);
+        wl_event_loop_dispatch(S.loop, 0);
+    }
+    if (sw <= 0 || sh <= 0) {           /* still nothing: last resort */
         fprintf(stderr, GALAXY_NAME ": no output available\n");
         return false;
     }

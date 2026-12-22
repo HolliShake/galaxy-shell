@@ -124,7 +124,7 @@ static void test_choice_group(void)
 static void test_select(void)
 {
     puts("== select ==");
-    static const char *const opts[] = { "Gruvbox Orange", "Gruvbox Aqua",
+    static const char *const opts[] = { "Sheet Blue", "Sheet Aqua",
                                         "Nord", "Plain" };
     GalaxySelect s;
     check_bool("init succeeds",

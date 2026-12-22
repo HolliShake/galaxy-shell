@@ -646,7 +646,7 @@ static bool try_file(const char *base, const char *dir, const char *name,
  * order, first directory whose rules match the size and that contains
  * the file wins.  SVG is allowed in phase 1 as well: the spec's type
  * preference is a SHOULD, not a MUST, and without an SVG rasterizer
- * fallback an SVG-only theme (the bundled MacTahoe-gruvbox ships its
+ * fallback an SVG-only theme (the bundled icon theme ships its
  * 22px status icons only as .svg) would never resolve at its exact
  * size — only through the closest-size fallback below, which is not
  * the directory the spec's algorithm picks.  Phase 2 (spec fallback):
