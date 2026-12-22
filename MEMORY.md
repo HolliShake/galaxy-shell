@@ -1142,3 +1142,87 @@ a plain `make` / `sudo make install`.
   ordering, stub wayland-scanner generation (3/15 XMLs → 3 headers,
   idempotent re-run), legacy proto/ no-op, missing-scanner/missing-XML
   error messages.
+
+## This round: six field reports — the login crash, the X11-session artefacts
+
+User reports (with a real session.log from their machine): [1] auto
+logout after login (Wayland), [2] shell not filling the screen
+(Galaxy-Session x11), [3] the "session popover" opening GalaxySettings,
+[4] no Dark/Light mode row in Settings, [5] no blur in the x11 session,
+[6] stale repaint (x11).  The full wlroots 0.18 prefix was rebuilt in
+the sandbox (apt-get download of libwlroots-0.18 + ~40 runtime/dev
+debs into /tmp/wlr-root, .pc prefixes rewritten, dangling dev symlinks
+replaced with copies of the system .so.N — see /tmp/env.sh +
+/tmp/fixprefix.py) so the shell builds AND the X11 backend reproduces
+in Xvfb.
+
+- **[1] THE LOGIN CRASH — wlr_clients_init() was never called.**
+  s_watchers (Backend/wlr_clients.c) stayed a ZEROED wl_list
+  (prev/next NULL); the first XWayland surface — the XEmbed tray
+  host's own window, about a second after boot — walked the list in
+  watcher_find() and SIGSEGV'd (gdb: watcher_find → xwayland_surface_
+  created → xwayland_new_surface_notify).  The DM read that as "auto
+  logout seconds after login".  The headless smoke suite never creates
+  a client surface, which is exactly why it never caught it.  Fix:
+  wl_connect() now calls wlr_clients_init() (declared in
+  wayland_internal.h).  Reproduced in Xvfb (SIGSEGV at t≈1 s), then
+  gone with the fix; the crash matches the user's 16-crash loop.
+- **Keyboard dead on the session: the keyboard GROUP had no keymap.**
+  wlr_keyboard_group_create() leaves the group keymap NULL in
+  wlroots 0.18 and wlr_keyboard_group_add_keyboard() then REJECTS
+  every device ("Device keymap does not match keyboard group's" —
+  one line per device in the user's log, 7 keyboards).  Fix: compile
+  the default keymap ONCE in wl_connect(), set it on the group
+  keyboard, and new_input_notify() sets the SAME keymap on each
+  device so the match always succeeds (g_keymap, unref'd in
+  wl_disconnect).
+- **[3] Session applet dropped from the panel: MAX_APPLETS 16 < 17.**
+  The registry grew to 17 applets; the ordered view clamps at 16 and
+  silently drops the LAST one — "session".  The rightmost pinned
+  button became the Settings gear, so clicking where the session
+  button should be opened GalaxySettings (the reported [3]).
+  MAX_APPLETS / GALAXY_PANEL_MAX bumped to 24 in both Panel/panel.c
+  and Applets/applets.c.  Verified: the person-silhouette session chip
+  is the rightmost button again (VLM on the panel crop).
+- **[2]+[5]+[6] all one story: the "Galaxy-Session (x11)" was a NESTED
+  X11 backend inside the GREETER'S X server.**  LightDM hands sessions
+  the greeter's DISPLAY; with it set, wlr_backend_autocreate prefers
+  the nested X11 backend the moment the DRM seat is not instantly
+  available (a just-crashed session — exactly the user's second run
+  19 s after the first crashed).  The nested run = a 1024x768 window
+  ([2] not filling the screen), stale presentation ([6]) and no frost
+  ([5]).  Fixes:  (a) galaxy-session now unsets DISPLAY (next to the
+  existing unset WAYLAND_DISPLAY) — the session is native Wayland,
+  XWayland gives legacy apps their own :1 anyway and the shell
+  re-exports DISPLAY once XWayland is up;  (b) for a manual nested
+  run the shell now fills the host screen itself: galaxy_x11_fill_
+  screens() commits a custom mode sized from the host screen (a
+  private Xlib connection) once the backend started, plus an EWMH
+  fullscreen request (window found via _NET_WM_NAME — wlroots never
+  writes WM_NAME — with a retry loop and a single-child shortcut);
+  (c) output_frame_notify() got a stale-repaint guard: wlroots 0.18
+  emits NO layout signal for X11 custom-mode updates, so external
+  resizes left sw/sh stale forever; the guard compares the output
+  size per frame and re-runs the layout-change re-fit.
+  GOTCHA (pixman): with the pixman renderer under Xvfb the resize
+  commit leaves the presentation partially stale (seam + shifted
+  frame); with GLES/DRI3 (the user's actual hardware) the GLX path
+  is the normal one.  Nested X11 is a dev convenience now, never a
+  session path.
+- **[4] The Mode row exists and works** — verified by opening the
+  Settings GUI headless and VLM-reading the screenshot: "Mode (Dark/
+  Light)" under Appearance, chips rendered, Dark active.  The report
+  was the stale-repaint session never painting the row's region.
+- **A real config bug found on the way: config_load() never bumped
+  the config generation.**  wallpaper_mode() caches against
+  config_generation(); backend init calls wallpaper_resize() (via
+  output_add) BEFORE main()'s config_load(), so the default "tech"
+  mode was cached and the configured "solid" never took effect while
+  the uncached colour key DID switch — one screen, two sources of
+  truth.  cfg_touch() at the end of config_load() fixes both startup
+  and SIGHUP reloads for every generation-cached reader.
+- Verified: make (clean, -O2), smoke 11/11, check-config/launcher/
+  dirty/anim/comp/gtktheme/fdconf all green; Xvfb nested run: alive
+  22 s, full 1920x1080 coverage, zero crash lines, zero keymap
+  errors; blur verified present headless (blur on/off change the
+  panel band) and the frost source reads the live backdrop.

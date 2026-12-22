@@ -287,6 +287,21 @@ ulimit -c unlimited     # then reproduce the logout and gdb the core
 GALAXY_NO_REEXEC=1 galaxy   # watch the real failure happen live
 ```
 
+### "Galaxy-Session (x11)": a nested X11 backend is not the session
+
+A DM that starts the session with the *greeter's* `DISPLAY` exported (LightDM
+does) makes the compositor pick the nested X11 backend whenever the DRM seat
+is not instantly free — typically right after a crashed session.  A nested
+run looks broken: a 1024x768 galaxy window on the physical screen (the
+backend's default), stale repaints, no frost.  The session entry
+(`Tools/galaxy-session`) therefore unsets `DISPLAY` next to
+`WAYLAND_DISPLAY`: a GalaxyShell session is native Wayland, XWayland gives
+legacy apps their own display, and the shell re-exports `DISPLAY` for
+children once XWayland is up.  Running `galaxy` by hand inside an existing
+X desktop remains supported for development — the shell then resizes the
+nested X window to the whole host screen and requests EWMH fullscreen
+(best-effort).
+
 ## Configuration
 
 GalaxyShell reads INI-style config from the XDG locations —

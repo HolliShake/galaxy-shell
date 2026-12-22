@@ -42,7 +42,7 @@
 #define APPLET_GAP   8     /* gap between applets inside a segment     */
 #define SEG_GAP     24     /* guaranteed gap between segment boxes     */
 #define CHEVRON_W   26     /* the overflow chevron chip                */
-#define MAX_APPLETS 16     /* registry capacity for layout state       */
+#define MAX_APPLETS 24     /* registry capacity for layout state       */
 
 /* The effective applet table: Applets/applets.c reorders the registry
  * by [panel] order; s_view[i] is what the layout/hit code reads.

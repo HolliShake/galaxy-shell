@@ -398,6 +398,19 @@ fi
 # The compositor picks its own fresh socket; forget any compositor we
 # were nested in (the DRM backend takes over the seat).
 unset WAYLAND_DISPLAY
+# THIS SESSION IS NATIVE WAYLAND: drop the DM's/greeter's X display too.
+# LightDM hands sessions the GREETER'S X server as DISPLAY (:0); with it
+# still set, wlr_backend_autocreate prefers the nested X11 backend when
+# the DRM seat is not yet free (a just-crashed prior session, a slow
+# logind VT flip) — the user then logs into a NESTED galaxy inside the
+# greeter's X server: a 1024x768 window that "does not occupy the whole
+# screen" (report [2]), no blur ([5]), stale repaints ([6]) — the
+# nested X11 backend path is for running `galaxy` by hand inside an
+# existing X desktop for development, never for the session.  XWayland
+# gives legacy apps their own X server regardless (it picks :1 etc.,
+# never the greeter's :0), and the shell re-exports DISPLAY for children
+# once XWayland is up (Backend/xwayland.c).
+unset DISPLAY
 
 # Resolve the shell binary: prefer a galaxy next to this script (dev
 # tree), then the system prefixes, then PATH.  "exec galaxy" alone dies

@@ -1,0 +1,6 @@
+00:00:00.000 [INFO] [backend/x11/backend.c:400] Creating X11 backend
+00:00:00.000 [INFO] [backend/x11/backend.c:471] X11 does not support DRI3 extension
+00:00:00.000 [INFO] [render/pixman/renderer.c:328] Creating pixman renderer
+00:00:00.007 [ERROR] [xwayland/server.c:455] Cannot find Xwayland binary "/usr/bin/Xwayland"
+00:00:00.007 [INFO] [wayland] error: XDG_RUNTIME_DIR is invalid or not set in the environment
+GalaxyShell: cannot start the Wayland display

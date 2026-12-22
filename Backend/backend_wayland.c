@@ -45,6 +45,7 @@
 #include "galaxy/default_config_value.h"
 
 #include <wlr/backend.h>
+#include <wlr/backend/x11.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/backend/headless.h>
 #include <wlr/render/allocator.h>
@@ -151,6 +152,9 @@ typedef struct GalaxyOutputNode {
     struct wlr_scene_output *scene_output;
     struct wl_listener frame;
     struct wl_listener destroy;
+    /* the size this node last re-fitted the shell for (the stale-repaint
+     * guard in output_frame_notify); -1 = never seen */
+    int last_width, last_height;
     struct wl_list link;
 } GalaxyOutputNode;
 
@@ -1292,6 +1296,9 @@ void galaxy_output_damage(int x, int y, int w, int h)
 /* Frame scheduling / rendering                                       */
 /* ================================================================== */
 
+/* defined below: the nested-X11 full-screen modeset driver */
+static void galaxy_x11_fill_screens(void);
+
 static void output_frame_notify(struct wl_listener *listener, void *data)
 {
     (void)data;
@@ -1299,6 +1306,33 @@ static void output_frame_notify(struct wl_listener *listener, void *data)
     struct wlr_output *output = node->output;
     if (!output->enabled)
         return;
+
+    /* STALE-REPAINT guard (report [6], nested X11): the X11 backend
+     * reports an externally resized window through
+     * wlr_output_update_custom_mode(), which in wlroots 0.18 emits NO
+     * signal the output layout listens to — the layout's change event
+     * never fires, sw/sh keep the old values and the shell keeps
+     * painting its old geometry into the new window forever.  This
+     * runs per frame and costs two integer compares: when the output's
+     * size no longer matches what this node last saw, run the exact
+     * re-fit the layout change does.  (The DRM backend cannot get
+     * here with a size change — its modesets go through our state
+     * commits — so this is effectively X11-only.) */
+    if (output->width != node->last_width || output->height != node->last_height) {
+        node->last_width = output->width;
+        node->last_height = output->height;
+        layout_update_globals();
+        wallpaper_resize();
+        panel_resize();
+        taskbar_update();
+        GalaxyEvent ev = { .type = GEV_OUTPUT_CHANGE };
+        eq_push(&ev);
+        /* a size change on an X11 output is an external resize of the
+         * nested window: re-assert full-screen coverage */
+        if (wlr_output_is_x11(output))
+            galaxy_x11_fill_screens();
+    }
+
     struct wlr_output_state state;
     wlr_output_state_init(&state);
     if (wlr_scene_output_build_state(node->scene_output, &state, nullptr))
@@ -1307,6 +1341,151 @@ static void output_frame_notify(struct wl_listener *listener, void *data)
 }
 
 static void output_destroy_notify(struct wl_listener *listener, void *data);
+
+/* ---- nested X11 backend: fill the whole host screen ----------------
+ *
+ * galaxy-session under an X session (a DM that hands the session an X
+ * server, or a user running the shell nested) boots the wlr X11
+ * backend: ONE output whose X window defaults to 1024x768 — on a
+ * 1920x1080 screen the shell then "does not occupy the whole screen"
+ * (report [2]).  The X11 backend's output has no modes and ignores
+ * mode state, so the fix is direct: measure the HOST screen through a
+ * private Xlib connection of our own and resize the backend's X window
+ * (found by its title) to the full screen with an EWMH fullscreen
+ * request on top.  All best-effort: inside a WM the window manager
+ * may veto the fullscreen; the resize still sticks.
+ */
+
+/* wlroots ships wlr_x11_output_set_title in <wlr/backend/x11.h>; the
+ * window search uses _NET_WM_NAME because that is the property it sets. */
+/* Fetch _NET_WM_NAME (what wlr_x11_output_set_title actually sets —
+ * XFetchName only reads WM_NAME, which wlroots never writes). */
+static bool x11_window_named(Display *host, Window w, const char *want)
+{
+    Atom net_wm_name = XInternAtom(host, "_NET_WM_NAME", False);
+    if (!net_wm_name)
+        return false;
+    XTextProperty tp;
+    if (XGetTextProperty(host, w, &tp, net_wm_name) && tp.nitems &&
+            tp.value) {
+        bool hit = strcmp((const char *)tp.value, want) == 0;
+        XFree(tp.value);
+        return hit;
+    }
+    return false;
+}
+
+static void x11_fullscreen_host(void)
+{
+    Display *host = XOpenDisplay(nullptr);   /* the backend's own host */
+    if (!host)
+        return;
+    xtrap_push();                     /* best-effort: errors are silent */
+
+    int screen = DefaultScreen(host);
+    int sw_host = DisplayWidth(host, screen);
+    int sh_host = DisplayHeight(host, screen);
+
+    /* The backend's output window is recognisable by the title we set
+     * on it (top-level child of the host root).  The title travels on
+     * the BACKEND's connection, which may not have flushed yet when we
+     * look — so try a few times with a short wait before giving up. */
+    Window found = None;
+    for (int attempt = 0; attempt < 40 && found == None; attempt++) {
+        if (attempt) {
+            XSync(host, False);      /* also lets the title request land */
+            usleep(80 * 1000);
+        }
+        Window root = RootWindow(host, screen), parent;
+        Window *kids = nullptr;
+        unsigned nkids = 0;
+        if (XQueryTree(host, root, &root, &parent, &kids, &nkids)) {
+            for (unsigned i = 0; i < nkids && found == None; i++) {
+                if (x11_window_named(host, kids[i], "GalaxyShell"))
+                    found = kids[i];
+            }
+            /* a WM-less host root with exactly ONE child is us — the
+             * title may not have been flushed yet (wlroots posts it on
+             * its own xcb connection, flushed with the first frame) */
+            if (found == None && nkids == 1)
+                found = kids[0];
+            XFree(kids);
+        }
+    }
+
+    if (found != None) {
+        XResizeWindow(host, found, (unsigned)sw_host, (unsigned)sh_host);
+        /* EWMH fullscreen so a running WM drops any decorations and
+         * raises it above everything else */
+        Atom wm_state = XInternAtom(host, "_NET_WM_STATE", False);
+        Atom fullscreen =
+            XInternAtom(host, "_NET_WM_STATE_FULLSCREEN", False);
+        if (wm_state && fullscreen) {
+            XClientMessageEvent msg = { 0 };
+            msg.type = ClientMessage;
+            msg.window = found;
+            msg.message_type = wm_state;
+            msg.format = 32;
+            msg.data.l[0] = 1 /* _NET_WM_STATE_ADD */;
+            msg.data.l[1] = (long)fullscreen;
+            msg.data.l[2] = 0;
+            XSendEvent(host, RootWindow(host, screen), False,
+                       SubstructureRedirectMask | SubstructureNotifyMask,
+                       (XEvent *)&msg);
+        }
+    }
+    XSync(host, False);
+    xtrap_pop();
+    XCloseDisplay(host);
+}
+
+/*
+ * galaxy_x11_fill_screens() — after the backend started, make every
+ * X11-backend output cover the whole host screen.  wlroots' X11
+ * backend understands a committed CUSTOM MODE as "resize the nested
+ * window" (that is how it resizes on its own), so the modeset goes
+ * through the normal output state commit; the EWMH fullscreen request
+ * rides on top so a running host WM drops decorations.  The host's
+ * screen size comes from a private Xlib connection of our own.
+ *
+ * Runs once from wl_connect() after the outputs are up (a commit before
+ * backend start would fail), and again from the stale-repaint guard in
+ * output_frame_notify() when an EXTERNAL resize left the output size
+ * unchanged (see the guard comment there).
+ */
+static void galaxy_x11_fill_screens(void)
+{
+    if (!getenv("DISPLAY"))
+        return;                     /* nothing nested anywhere      */
+    Display *host = XOpenDisplay(nullptr);
+    if (!host)
+        return;
+    xtrap_push();
+    int screen = DefaultScreen(host);
+    int sw_host = DisplayWidth(host, screen);
+    int sh_host = DisplayHeight(host, screen);
+    XCloseDisplay(host);
+    xtrap_pop();
+
+    GalaxyOutputNode *node;
+    wl_list_for_each(node, &S.outputs, link) {
+        struct wlr_output *output = node->output;
+        if (!wlr_output_is_x11(output))
+            continue;
+        if (output->width == sw_host && output->height == sh_host)
+            continue;               /* already the full screen      */
+        struct wlr_output_state state;
+        wlr_output_state_init(&state);
+        wlr_output_state_set_custom_mode(&state, sw_host, sh_host, 0);
+        if (!wlr_output_commit_state(output, &state))
+            wlr_log(WLR_ERROR, "cannot resize the nested X11 output "
+                     "%s to the host screen %dx%d",
+                     output->name ? output->name : "?", sw_host, sh_host);
+        wlr_output_state_finish(&state);
+        node->last_width = -1;         /* re-fit at the next frame */
+    }
+    x11_fullscreen_host();          /* EWMH fullscreen, best-effort */
+}
 
 static void output_add(struct wlr_output *output)
 {
@@ -1320,6 +1499,13 @@ static void output_add(struct wlr_output *output)
     wlr_output_state_set_enabled(&state, true);
     wlr_output_commit_state(output, &state);
     wlr_output_state_finish(&state);
+
+    /* the nested X11 window gets its identity here; the full-screen
+     * modeset itself runs from wl_connect once the backend started
+     * (see galaxy_x11_fill_screens below) */
+    if (wlr_output_is_x11(output))
+        wlr_x11_output_set_title(output, "GalaxyShell");
+
     wlr_output_create_global(output, S.display);
 
     /* attach the renderer/allocator to this output (scene output and
@@ -1334,6 +1520,8 @@ static void output_add(struct wlr_output *output)
 
     GalaxyOutputNode *node = xmalloc(sizeof *node);
     node->output = output;
+    node->last_width = -1;
+    node->last_height = -1;
     node->frame.notify = output_frame_notify;
     wl_signal_add(&output->events.frame, &node->frame);
     node->destroy.notify = output_destroy_notify;
@@ -1942,6 +2130,10 @@ void galaxy_set_cursor(const char *cursor_name, int fallback_shape)
 /* Input devices                                                       */
 /* ================================================================== */
 
+/* The one default keymap shared by the keyboard group and every device
+ * (compiled once in wl_connect; see the keymap note there). */
+static struct xkb_keymap *g_keymap;
+
 static void new_input_notify(struct wl_listener *listener, void *data)
 {
     (void)listener;
@@ -1949,16 +2141,13 @@ static void new_input_notify(struct wl_listener *listener, void *data)
     switch (device->type) {
     case WLR_INPUT_DEVICE_KEYBOARD: {
         struct wlr_keyboard *kb = wlr_keyboard_from_input_device(device);
-        struct xkb_rule_names rules = { 0 };
-        struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-        struct xkb_keymap *keymap =
-            xkb_keymap_new_from_names(ctx, &rules,
-                                      XKB_KEYMAP_COMPILE_NO_FLAGS);
-        if (keymap) {
-            wlr_keyboard_set_keymap(kb, keymap);
-            xkb_keymap_unref(keymap);
-        }
-        xkb_context_unref(ctx);
+        /* every keyboard gets the group's OWN keymap so the match in
+         * wlr_keyboard_group_add_keyboard always succeeds (the old
+         * per-device compile from empty rules DID match the group's —
+         * until the group's keymap stayed NULL, which rejected every
+         * device with "Device keymap does not match keyboard group's") */
+        if (g_keymap)
+            wlr_keyboard_set_keymap(kb, g_keymap);
         wlr_keyboard_group_add_keyboard(S.kbds, kb);
         break;
     }
@@ -2206,11 +2395,49 @@ static bool wl_connect(void)
     S.layout = wlr_output_layout_create(S.display);
     wlr_scene_attach_output_layout(S.scene, S.layout);
 
+    /* wlr_clients_init(): wl_list_init(&s_watchers).  THE FIX for the
+     * login-time SIGSEGV: the watcher list used to be a ZEROED static
+     * wl_list (prev/next NULL), so the FIRST XWayland surface — the
+     * XEmbed tray host's own window, created about a second after the
+     * shell boots — dereferenced NULL in watcher_find() and killed the
+     * compositor with signal 11, which the DM showed as "auto logout
+     * a few seconds after login".  The headless smoke suite never
+     * creates a client surface, so it could never catch this. */
+    wlr_clients_init();
+
     wl_list_init(&S.outputs);
 
     S.seat = wlr_seat_create(S.display, "seat0");
 
     S.kbds = wlr_keyboard_group_create();
+
+    /* The keyboard group needs its OWN keymap before any device can
+     * join it: wlr_keyboard_group_create() leaves the group keyboard's
+     * keymap NULL, and wlr_keyboard_group_add_keyboard() rejects every
+     * device whose keymap does not match the group's — with a NULL
+     * group keymap EVERY keyboard was rejected ("Device keymap does not
+     * match keyboard group's" once per device) and the session ran
+     * with no key input at all.  Compile the default keymap once and
+     * set it on the group; new_input_notify() sets the SAME keymap on
+     * each device so the match always succeeds. */
+    {
+        struct xkb_context *xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+        struct xkb_rule_names rules = { 0 };
+        if (xkb_ctx) {
+            g_keymap = xkb_keymap_new_from_names(xkb_ctx, &rules,
+                                                XKB_KEYMAP_COMPILE_NO_FLAGS);
+            if (g_keymap) {
+                wlr_keyboard_set_keymap(&S.kbds->keyboard, g_keymap);
+                /* set_keymap took its own reference; keep ours for the
+                 * devices (unref'd when the compositor shuts down) */
+            } else {
+                fprintf(stderr, GALAXY_NAME
+                        ": could not compile the default keymap\n");
+            }
+            xkb_context_unref(xkb_ctx);
+        }
+    }
+
     S.on.kbds_key.notify = kbds_key_notify;
     wl_signal_add(&S.kbds->keyboard.events.key, &S.on.kbds_key);
     S.on.kbds_mods.notify = kbds_mods_notify;
@@ -2348,6 +2575,10 @@ static bool wl_connect(void)
         return false;
     }
 
+    /* the nested X11 backend's window must cover the whole host screen
+     * (report [2]) — commit the custom mode now that the backend runs */
+    galaxy_x11_fill_screens();
+
     g_composite = true;
     g_have_argb = true;
     return true;
@@ -2358,6 +2589,10 @@ static void wl_disconnect(void)
     if (dpy) {
         XCloseDisplay(dpy);
         dpy = nullptr;
+    }
+    if (g_keymap) {
+        xkb_keymap_unref(g_keymap);
+        g_keymap = nullptr;
     }
     if (S.xcursors)
         wlr_xcursor_manager_destroy(S.xcursors);

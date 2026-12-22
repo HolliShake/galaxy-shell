@@ -226,6 +226,17 @@ void config_load(void)
         snprintf(path, sizeof path, "%s/.config/galaxyshell/galaxy.conf", h);
     }
     ini_parse(path, cfg_put, nullptr);
+
+    /* Bump the generation: readers that cache a config-derived value
+     * against config_generation() (wallpaper_mode, the frame radius,
+     * dock icon size, blur switches, ...) may have been called BEFORE
+     * config_load — during backend init, wallpaper_init's first build
+     * runs while outputs appear — and without this bump their cached
+     * defaults survive the load forever (a configured "solid"
+     * wallpaper mode stayed "tech"; the colour, read uncached, DID
+     * switch — one screen, two sources of truth).  SIGHUP reloads run
+     * through here too, so a reloaded mode is now honoured as well. */
+    cfg_touch();
 }
 
 /* ------------------------------------------------------------------ */

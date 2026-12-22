@@ -296,6 +296,9 @@ void wm_refocus_keyboard(void);
 void xdg_new_toplevel_notify(struct wl_listener *listener, void *data);
 void layer_new_surface_notify(struct wl_listener *listener, void *data);
 void xwayland_surface_created(struct wlr_xwayland_surface *xs);
+/* wl_list_init(&s_watchers) — MUST run before the first client surface
+ * arrives (wl_connect calls it); a zeroed list crashes watcher_find. */
+void wlr_clients_init(void);
 
 /* Open the Xlib side of XWayland: the tray host's connection, the
  * XSETTINGS publication and the DISPLAY plumbing. */

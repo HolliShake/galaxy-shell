@@ -86,8 +86,12 @@ static int s_ordered_count;
  */
 /* GALAXY_PANEL_MAX mirrors Panel/panel.c's MAX_APPLETS (the layout
  * state capacity); kept literal so Applets/ does not depend on Panel/.
+ * The registry has 17 entries — a capacity of 16 silently DROPPED the
+ * LAST one ("session"), so the rightmost pinned button was the Settings
+ * gear and clicking it opened GalaxySettings instead of the session
+ * menu.  24 leaves room to grow.
  */
-#define GALAXY_PANEL_MAX 16
+#define GALAXY_PANEL_MAX 24
 static const PanelApplet *ordered[GALAXY_PANEL_MAX];
 static bool ordered_ready;
 
