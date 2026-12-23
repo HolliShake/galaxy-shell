@@ -1,3 +1,96 @@
+## This round: the production PRIORITY sweep — every login blocker closed, a session-level smoke gate, live previews
+
+User directive: implement all PRIORITY items in TODO.md ("not usable in
+production anymore"), run/create a smoke test proving the app is
+production/baremetal ready as the primary session for both X11 and
+Wayland, then regenerate the screenshots and ship the archive.
+
+- **The one code gap in the PRIORITY set — the invisible-session
+  policy was only half implemented.**  `wl_connect()` already refused a
+  real login when the *backend* would not come up
+  (`if (!S.backend && getenv("GALAXY_SESSION")) return false;`), but the
+  *renderer/allocator* degraded paths still called `reexec_headless()`,
+  which would silently re-exec a real login into an invisible headless
+  session — exactly the "user stares at a frozen greeter" failure
+  PRIORITYPROBLEMS Step 4 set out to prevent.  `reexec_headless()` now
+  early-returns on `GALAXY_SESSION` too (same policy everywhere: dev
+  runs degrade to headless and stay up; real logins fail VISIBLY back
+  to the greeter, and the README paragraph already documenting it is
+  now simply true).
+- **A real logout-status bug in `galaxy-session` (found by the new
+  gate, fixed in the script).**  When the DM TERMs the session, the
+  trap forwards the signal, but bash's own SIGCHLD handler reaps the
+  compositor before the script's `kill -0` liveness guard runs — the
+  guard failed, the recovery `wait` never fired, and a compositor that
+  had just logged "clean exit" was reported as `killed by signal 15` /
+  exit 143.  Two fixes: drop the `kill -0` guard (always reap once
+  more; `wait` on an already-reaped job returns its remembered REAL
+  status) and make the status assignment unconditional — `wait || rc=$?`
+  never assigns on success and left the stale 143 standing (cost one
+  debugging round to see; reproduced with a 20-line bash harness).
+  A DM that reads nonzero as "session crashed" showed an error dialog
+  on every normal logout.
+- **`Tests/production-smoke.sh` + `production-smoke-inner.sh` +
+  `png-check.py` (new): the session-level gate.**  Phases: `build`
+  (binary present, every library resolves), `x11entry` (an
+  XDG_SESSION_TYPE=x11 login exits 77 with the warning),
+  `wayland` (a DM-style login through `Tools/galaxy-session` with a
+  minimal env: session up, no auto-logout, IPC answers, live
+  screenshot non-blank with the panel band painted, SIGTERM logout
+  recorded as `exit=0` in session.log, zero crash lines),
+  `visfail` (WLR_BACKENDS=drm + no seat: visible nonzero failure, NO
+  headless re-exec, no lingering socket), `x11nested` (Xvfb 1920x1080:
+  nested dev run fills the host screen, no crash or keymap errors,
+  graceful shutdown) and `install` (DESTDIR: wayland-sessions entry
+  shipped, stale xsessions entry removed, Exec=galaxy-session).  CI
+  substitutes the headless backend for the DRM one; on baremetal the
+  DRM backend is what runs — everything else is the identical
+  production path.  GOTCHA: `make -s install DESTDIR=...` re-runs
+  check-deps, so the gate exports the dev prefix's
+  `PKG_CONFIG_PATH` too (an installed production machine needs
+  neither).
+- **`Docs/LOGIN-MANAGERS.md` (new)**: the "works with
+  Greetd/LightDM/SDDM/GDM" item — the one session contract every
+  manager follows, per-manager notes (LightDM's greeter-`DISPLAY`
+  handoff, SDDM's pre-logind VT flip, GDM's `WAYLAND_DISPLAY`, greetd
+  `command = "galaxy-session"`), per-user default-session knobs, and a
+  verified-behaviour table mapping each quirk to the smoke phase that
+  regression-tests it.
+- **TODO.md section 12 closed**: all nine PRIORITY items ticked with
+  what fixed them; the section header now points at
+  PRIORITYPROBLEMS.md for the historical evidence and names
+  `Tests/production-smoke.sh` as the regression gate.
+- **Build environment note (sandbox, no root)**: the wlroots 0.18
+  prefix was rebuilt as `/home/z/my-project/prefix` via
+  `apt-get download` of the full dependency closure (~266 debs,
+  libwlroots-0.18-dev through libliftoff/libdisplay-info), extracted
+  with `dpkg -x` and every `.pc` rewritten from `prefix=/usr` to the
+  real tree (`/home/z/my-project/scripts/setup-build-prefix.sh` —
+  GOTCHA: dpkg extracts under `usr/`, so the .pc prefix must be
+  `$PREFIX/usr`, not `$PREFIX`); `scripts/galaxy-env.sh` sources
+  PKG_CONFIG_PATH/LD_LIBRARY_PATH for build and test runs.
+- **Previews regenerated from LIVE captures** (the previous round's
+  were design renders by necessity): `Docs/Previews/` now carries the
+  fresh `production-wayland-session.png` (1280x720 through the real
+  session script) and `production-x11-nested.png` (1920x1080 nested
+  in Xvfb) plus the headless `wayland-desktop.png` re-take;
+  `Docs/PREVIEWS.md` rewritten to describe them as live compositor
+  screenshots, per its own "next round's smoke run should re-take"
+  note.
+- Verified this round: `make` clean, `make test` (smoke 11/11),
+  `Tests/production-smoke.sh` all phases green, `make asan`,
+  check-config/launcher/dirty/anim/gtktheme/fuzz/cairo (all green).
+  `Tests/session-test.sh` was READ and attempted (its helper binaries
+  rebuilt: mock-systembus, mock-polkit, xshot — none had build rules);
+  it stays RED and is out of scope: it drives the shell through
+  `Tools/galaxy-test`, an X11 sample-client driver that no longer
+  exists in the tree, and starts the compositor in a
+  `WAYLAND_DISPLAY=wayland-test` remote-connect mode the wlroots
+  rewrite removed (PRIORITYPROBLEMS warned "was not run during
+  diagnosis; read it before running it").  Its lock/suspend/logind
+  coverage is superseded by `Common/logind.c`'s own paths plus the
+  production smoke; logged as a P3 TODO item (wlroots-era rewrite).
+
 ## This round: radius-aware frost, sheet-exact palette, one glass level, UI/UX pass
 
 User directive: the aurora frosted blur does not respect border radius; the

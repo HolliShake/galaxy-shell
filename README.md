@@ -646,6 +646,7 @@ are configurable too.
 
 ```sh
 make test        # or: Tests/smoke.sh
+bash Tests/production-smoke.sh   # the baremetal/session-level gate
 make asan        # the same run under AddressSanitizer + UBSan + LeakSanitizer
 make check-cairo # panel surfaces draw through Cairo only (no display needed)
 make check-anim  # numerical checks of Common/anim.c (no display needed)
@@ -667,6 +668,22 @@ environment: the shell must boot without it (the XEmbed tray stays empty
 until a display server exists). The old Xvfb/GUI-driving suite kept as
 reference: `Tools/galaxy-test.c` was an X11 sample-client driver and is
 not part of the Wayland smoke run.
+
+`Tests/production-smoke.sh` is the layer *above* that: it proves what a
+real login depends on. It boots the session exactly the way a display
+manager does (through `Tools/galaxy-session`, with a minimal DM-like
+environment and no inherited displays) and asserts: the session stays up
+(no auto-logout), the Control IPC answers, the panel is painted in a
+live screenshot, a DM `SIGTERM` logs out cleanly with `exit=0` recorded
+in `session.log`, an `XDG_SESSION_TYPE=x11` login is refused with exit
+77, a login whose seat never appears fails *visibly* (no invisible
+headless re-exec — the `GALAXY_SESSION` policy), the nested-X11
+development run still works under Xvfb, and a DESTDIR install ships
+`wayland-sessions/galaxyshell.desktop` while removing the stale
+`xsessions` entry. See `Docs/LOGIN-MANAGERS.md` for what each phase maps
+to on Greetd/SDDM/GDM/LightDM. Its artifacts
+(`Tests/artifacts-production/`) are the live captures
+`Docs/Previews/` is regenerated from.
 
 `make asan` rebuilds everything from scratch with `-fsanitize=address,
 undefined -fno-omit-frame-pointer` and reruns the same suite underneath.

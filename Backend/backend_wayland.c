@@ -2277,12 +2277,21 @@ bool galaxy_screenshot_to_png(const char *path)
  * (keeps the old fail-and-exit behaviour while debugging); the env
  * flag itself is the loop guard — a forced run never re-execs.
  *
+ * GALAXY_SESSION (set by Tools/galaxy-session on every real login)
+ * DISABLES the re-exec too — with the SAME policy wl_connect() already
+ * applies when the backend will not come up: a real session must fail
+ * VISIBLY (nonzero exit, the DM shows the failure) instead of silently
+ * re-execing into an invisible headless shell the user reads as a frozen
+ * greeter.  Dev runs (no GALAXY_SESSION) keep the degrade-and-stay-up
+ * path.
+ *
  * Returns only when exec is impossible or re-exec is disabled; the
  * caller then fails the old way (main() logs it and exits). */
 static void reexec_headless(void)
 {
-    if (getenv("GALAXY_NO_REEXEC") || getenv("GALAXY_FORCE_HEADLESS"))
-        return;                       /* debug escape / loop guard  */
+    if (getenv("GALAXY_NO_REEXEC") || getenv("GALAXY_FORCE_HEADLESS") ||
+            getenv("GALAXY_SESSION"))
+        return;               /* debug escape / loop guard / real login */
     char self[4096];
     ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     if (n <= 0)

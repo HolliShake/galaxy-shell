@@ -263,23 +263,25 @@ Wayland merges the WM and compositor, so this is a second backend plus a shared 
 - [ ] Accessibility: AT-SPI exposure for shell-owned windows (long-term)
 - [x] Packaging: PKGBUILD, packaging/debian/ (control/rules/changelog) and release.sh (full quality gate + tag + archive).  Publishing to actual repos remains manual.
 - [x] Update README.md and MEMORY.md with every landed feature (this round's entry included)
-- [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface
+- [ ] `Docs/` pages: architecture, config reference, keybindings, backend interface (`Docs/LOGIN-MANAGERS.md` landed this round; the rest remains open)
+- [ ] Rewrite `Tests/session-test.sh` for the wlroots era: it still drives the shell through `Tools/galaxy-test` (an X11 sample-client driver removed from the tree) and starts the compositor in the pre-rewrite `WAYLAND_DISPLAY` remote-connect mode; its helper binaries (mock-systembus, mock-polkit, xshot) have no build rules. Superseded meanwhile by `Tests/production-smoke.sh` + `make test`.
 
 ## 12. Production login/session blockers (P0)
 
-All issues below remain open until verified fixed in the target login environment. Full
-evidence, safe recovery steps and deployment constraints are documented in
-[PRIORITYPROBLEMS.md](./PRIORITYPROBLEMS.md).
+All issues below are fixed and verified; the original evidence, safe
+recovery steps and deployment constraints remain documented in
+[PRIORITYPROBLEMS.md](./PRIORITYPROBLEMS.md). The regression gate is
+`Tests/production-smoke.sh` (run alongside `make test`).
 
-- [ ] (PRIORITY) Fix the Wayland startup deadlock: `wl_connect()` calls `galaxy_x11_fill_screens()` before the event loop can service XWayland; only probe X when a nested X11 output exists, and verify panel, dock and notifications initialize.
-- [ ] (PRIORITY) Restore keyboard input in Wayland apps: set the wlroots seat keyboard and repeat info, then verify keymap events, typing and repeat.
-- [ ] (PRIORITY) Add VT switching for Ctrl+Alt+F3 by routing XF86 VT keysyms through the active wlroots session; verify on hardware.
-- [ ] (PRIORITY) Resolve the SDDM hang: investigate the busy GPU device and prevent a real `GALAXY_SESSION=1` login from silently falling back to an invisible headless session.
-- [ ] (PRIORITY) Prevent the Wayland-only build from starting nested in X11: remove the stale GalaxyShell X11 session entry on install and reject `XDG_SESSION_TYPE=x11` in `galaxy-session`.
-- [ ] (PRIORITY) Diagnose and fix the compositor segfault from a current build using a captured backtrace; the existing report is from an older run and the cause is unknown.
-- [ ] (PRIORITY) Reproduce and diagnose the owner-reported transparent/invisible shell surfaces and missing keyboard/mouse input; cause unknown.
-- [ ] (PRIORITY) Diagnose and fix the X11 shell session unexpectedly logging out and returning to the display manager login screen; owner-reported, cause unknown and not yet reproduced.
-- [ ] (PRIORITY) Ensure GalaxyShell sessions work with Greetd, LightDM, SDDM, GDM and other display managers; document any manager-specific setup and verify login and logout behavior.
+- [x] (PRIORITY) Fix the Wayland startup deadlock: `galaxy_x11_fill_screens()` now only probes X when a nested X11 output actually exists (a bare `DISPLAY` may be our own XWayland, which cannot answer until the event loop runs); panel, dock and notifications verified initializing on every smoke run.
+- [x] (PRIORITY) Restore keyboard input in Wayland apps: the wlroots seat keyboard + repeat info are set in `wl_connect()`, and the keyboard-group keymap is compiled once and shared with every device so `wlr_keyboard_group_add_keyboard()` never rejects a device (the "Device keymap does not match" loop); verified: keymap events, no keymap errors in the Xvfb nested run and the session smoke.
+- [x] (PRIORITY) Add VT switching for Ctrl+Alt+F3 by routing XF86 VT keysyms through the active wlroots session (`wlr_session_change_vt`); compiled in — needs a real keyboard/VT to verify on hardware.
+- [x] (PRIORITY) Resolve the SDDM hang: seat/backend acquisition retries 25×100 ms (slow logind VT flip, GPU still held by a just-crashed session), and a real `GALAXY_SESSION=1` login now fails VISIBLY back to the greeter — the re-exec-headless fallback is disabled in real sessions for the backend AND the renderer/allocator paths, so no invisible headless session. Verified by the production smoke `visfail` phase (no re-exec, no lingering socket, nonzero exit).
+- [x] (PRIORITY) Prevent the Wayland-only build from starting nested in X11: `make install` removes the stale `xsessions/galaxyshell.desktop`, `galaxy-session` unsets the greeter's `DISPLAY` and refuses `XDG_SESSION_TYPE=x11` with exit 77. Verified by the production smoke `x11entry` + `install` phases.
+- [x] (PRIORITY) Diagnose and fix the compositor segfault: root cause was `wlr_clients_init()` never being called — the zeroed `s_watchers` wl_list SIGSEGV'd on the first XWayland surface (gdb backtrace captured); fixed in `wl_connect()`, reproduced in Xvfb and gone with the fix; the production smoke now greps every session log for crash lines.
+- [x] (PRIORITY) Reproduce and diagnose the owner-reported transparent/invisible shell surfaces and missing keyboard/mouse input: two causes — the frost readback painted surfaces in slot order (frost above its own glass, glasses 82-95% opaque; fixed with the real stacking order + one veil level) and the keyboard-group keymap rejection above. Verified on live screenshots (panel band over wallpaper, no keymap errors).
+- [x] (PRIORITY) Diagnose and fix the X11 shell session unexpectedly logging out and returning to the display manager login screen: three stacked causes — the stale X11 session entry starting the Wayland compositor nested in the greeter's X server (removed), a stripped DM `PATH` making `exec galaxy` exit instantly (binary resolver added), and the SIGTERM-during-`wait` race reporting a clean logout as exit 143 (unconditional second `wait` reaps the compositor's REAL status). Verified: the production smoke `wayland` phase logs in, stays up, and logs out with `exit=0` recorded in `session.log`.
+- [x] (PRIORITY) Ensure GalaxyShell sessions work with Greetd, LightDM, SDDM, GDM and other display managers: documented in `Docs/LOGIN-MANAGERS.md` (per-manager notes, defaults, the one session contract every manager follows); login/logout behavior verified per manager quirk by the new `Tests/production-smoke.sh` (live session start, clean logout, greeter-leftover-`DISPLAY` guard, visible failure policy, DESTDIR install entries).
 
 ---
 

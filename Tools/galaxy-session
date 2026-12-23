@@ -493,9 +493,16 @@ galaxy_pid=$!
 rc=0
 wait "$galaxy_pid" || rc=$?
 # a trapped signal interrupts wait() before the child is reaped —
-# forward the signal, then wait once more for the real exit status
-if (( rc > 128 )) && kill -0 "$galaxy_pid" 2>/dev/null; then
-    wait "$galaxy_pid" || rc=$?
+# bash's own SIGCHLD handler may have reaped the compositor in the
+# meantime, so `kill -0` CANNOT be used to test liveness here (it
+# failed exactly there and left rc at 143 while the compositor had
+# logged "clean exit"): always reap once more; wait on an already-
+# reaped job returns its remembered REAL status.
+if (( rc > 128 )); then
+    # unconditional: an `|| rc=$?` here never fires on success and left
+    # the stale 143 standing while the compositor had exited 0
+    wait "$galaxy_pid"
+    rc=$?
 fi
 trap - TERM INT HUP
 
