@@ -1017,6 +1017,10 @@ static unsigned long long s_frame_us;
 
 bool compositor_needs_paint(void)
 {
+    /* a fade in flight must keep the animation clock running */
+    for (Alpha *a = s_alphas; a; a = a->next)
+        if (fabs(a->current - a->target) > 0.001)
+            return true;
     if (s_ghosts || s_warps || s_transitions)
         return true;
     for (Frost *f = s_frosts; f; f = f->next)

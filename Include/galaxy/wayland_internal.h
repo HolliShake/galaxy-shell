@@ -294,6 +294,8 @@ void wm_refocus_keyboard(void);
 /* Backend-side toplevel sources (Backend/wlr_clients.c): the server
  * routes new xdg / layer / XWayland surfaces through these. */
 void xdg_new_toplevel_notify(struct wl_listener *listener, void *data);
+void xdg_new_popup_notify(struct wl_listener *listener, void *data);
+void xdg_new_decoration_notify(struct wl_listener *listener, void *data);
 void layer_new_surface_notify(struct wl_listener *listener, void *data);
 void xwayland_surface_created(struct wlr_xwayland_surface *xs);
 /* wl_list_init(&s_watchers) — MUST run before the first client surface

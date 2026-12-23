@@ -18,6 +18,7 @@
  * router can tell a press on a title bar from a press on application
  * content.
  */
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include "galaxy/galaxy.h"
 #include "galaxy/wayland_internal.h"
 
@@ -333,17 +334,110 @@ static void xdg_watcher_create(struct wlr_xdg_toplevel *toplevel)
     wl_list_insert(&s_watchers, &w->link);
 }
 
+/* One per toplevel or popup: answers the initial commit (wlroots 0.18
+ * requires it, or the client never maps) and the decoration request. */
+typedef struct {
+    struct wlr_xdg_surface *xdg;
+    struct wlr_xdg_toplevel_decoration_v1 *deco;
+    struct wl_listener commit, destroy, deco_mode, deco_destroy;
+} XdgState;
+
+static void xdg_commit_notify(struct wl_listener *l, void *data)
+{
+    (void)data;
+    XdgState *s = wl_container_of(l, s, commit);
+    if (!s->xdg->initial_commit)
+        return;
+    if (s->deco)
+        wlr_xdg_toplevel_decoration_v1_set_mode(s->deco,
+            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    wlr_xdg_surface_schedule_configure(s->xdg);
+}
+
+static void xdg_deco_drop(XdgState *s)
+{
+    if (!s->deco)
+        return;
+    s->deco = nullptr;
+    wl_list_remove(&s->deco_mode.link);
+    wl_list_remove(&s->deco_destroy.link);
+}
+
+static void xdg_state_destroy(struct wl_listener *l, void *data)
+{
+    (void)data;
+    XdgState *s = wl_container_of(l, s, destroy);
+    xdg_deco_drop(s);
+    wl_list_remove(&s->commit.link);
+    wl_list_remove(&s->destroy.link);
+    s->xdg->data = nullptr;
+    free(s);
+}
+
+/* xdg_surface->data holds the XdgState; its scene tree lives on the
+ * wlr_surface so popups can find their parent. */
+static void xdg_state_create(struct wlr_xdg_surface *xdg,
+                             struct wl_signal *destroy)
+{
+    XdgState *s = xmalloc(sizeof *s);
+    memset(s, 0, sizeof *s);
+    s->xdg = xdg;
+    xdg->data = s;
+    s->commit.notify = xdg_commit_notify;
+    wl_signal_add(&xdg->surface->events.commit, &s->commit);
+    s->destroy.notify = xdg_state_destroy;
+    wl_signal_add(destroy, &s->destroy);
+}
+
+static void xdg_deco_mode(struct wl_listener *l, void *data)
+{
+    (void)data;
+    XdgState *s = wl_container_of(l, s, deco_mode);
+    if (s->xdg->initialized)
+        wlr_xdg_toplevel_decoration_v1_set_mode(s->deco,
+            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+static void xdg_deco_destroy(struct wl_listener *l, void *data)
+{
+    (void)data;
+    XdgState *s = wl_container_of(l, s, deco_destroy);
+    xdg_deco_drop(s);
+}
+
+void xdg_new_decoration_notify(struct wl_listener *listener, void *data)
+{
+    (void)listener;
+    struct wlr_xdg_toplevel_decoration_v1 *deco = data;
+    XdgState *s = deco->toplevel->base->data;
+    if (!s)
+        return;
+    s->deco = deco;
+    s->deco_mode.notify = xdg_deco_mode;
+    wl_signal_add(&deco->events.request_mode, &s->deco_mode);
+    s->deco_destroy.notify = xdg_deco_destroy;
+    wl_signal_add(&deco->events.destroy, &s->deco_destroy);
+    xdg_deco_mode(&s->deco_mode, nullptr);
+}
+
 void xdg_new_toplevel_notify(struct wl_listener *listener, void *data)
 {
     (void)listener;
-    struct wlr_xdg_surface *xdg_surface = data;
-    if (xdg_surface->role != WLR_XDG_SURFACE_ROLE_TOPLEVEL)
-        return;                       /* popups follow their parents  */
-    xdg_watcher_create(xdg_surface->toplevel);
+    struct wlr_xdg_toplevel *toplevel = data;
+    xdg_state_create(toplevel->base, &toplevel->base->events.destroy);
+    xdg_watcher_create(toplevel);
+}
 
-    /* a mapped-before-we-watched toplevel (races are rare but cheap) */
-    if (xdg_surface->surface->mapped)
-        wm_manage_toplevel(GALAXY_CLIENT_XDG, xdg_surface->toplevel);
+void xdg_new_popup_notify(struct wl_listener *listener, void *data)
+{
+    (void)listener;
+    struct wlr_xdg_popup *popup = data;
+    xdg_state_create(popup->base, &popup->base->events.destroy);
+    struct wlr_scene_tree *parent =
+        popup->parent ? popup->parent->data : nullptr;
+    if (parent)
+        popup->base->surface->data =
+            wlr_scene_xdg_surface_create(parent, popup->base);
 }
 
 /* ---- xwayland lifecycle ------------------------------------------- */
@@ -534,7 +628,12 @@ struct wlr_scene_tree *galaxy_client_attach_content(GalaxyClientGal *gal,
     if (!gal || !parent)
         return nullptr;
     if (gal->kind == GALAXY_CLIENT_XDG && gal->xdg)
-        return wlr_scene_xdg_surface_create(parent, gal->xdg->base);
+    {
+        struct wlr_scene_tree *tree =
+            wlr_scene_xdg_surface_create(parent, gal->xdg->base);
+        gal->xdg->base->surface->data = tree;
+        return tree;
+    }
     if (gal->kind == GALAXY_CLIENT_XWAYLAND && gal->xwayland &&
             gal->xwayland->surface)
         return wlr_scene_subsurface_tree_create(parent,

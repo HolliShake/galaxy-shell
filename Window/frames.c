@@ -235,6 +235,7 @@ void frame_create(Client *c)
         true, true);
     c->frame = galaxy_surface_create_in(c->gal->tree, &desc);
     galaxy_surface_set_deco(c->frame, c);
+    backend_surface_map(c->frame);            /* starts disabled */
 
     /* the client's own surface tree, above the decoration */
     c->gal->content_tree = galaxy_client_attach_content(c->gal,
@@ -400,6 +401,7 @@ void frame_set_geometry(Client *c, int x, int y, int w, int h)
     galaxy_surface_resize_canvas(c->frame, w, h);
     frame_apply_shape(c);
     frame_sync_client(c);
+    frame_draw(c);   /* the resized canvas is blank until repainted */
 }
 
 void frame_reconfigure_all(void)

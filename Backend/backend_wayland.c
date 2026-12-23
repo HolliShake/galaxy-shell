@@ -74,6 +74,7 @@
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_server_decoration.h>
+#include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_text_input_v3.h>
 #include <wlr/types/wlr_viewporter.h>
@@ -142,7 +143,9 @@ struct GalaxyServer {
         struct wl_listener cursor_button;
         struct wl_listener cursor_axis;
         struct wl_listener cursor_frame;
-        struct wl_listener xdg_new_surface;
+        struct wl_listener xdg_new_toplevel;
+        struct wl_listener xdg_new_popup;
+        struct wl_listener xdg_new_decoration;
         struct wl_listener xwayland_new_surface;
         struct wl_listener xwayland_ready;
     } on;
@@ -629,7 +632,7 @@ void galaxy_node_set_opacity(struct wlr_scene_node *node, double opacity)
         float o = (float)opacity;
         if (o < 0.0f) o = 0.0f;
         if (o > 1.0f) o = 1.0f;
-        buf->opacity = o;
+        wlr_scene_buffer_set_opacity(buf, o);
     }
 }
 
@@ -646,7 +649,7 @@ static void node_opacity_walk(struct wlr_scene_node *node, double v)
 {
     if (node->type == WLR_SCENE_NODE_BUFFER) {
         struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
-        buf->opacity = (float)v;
+        wlr_scene_buffer_set_opacity(buf, (float)v);
     }
     if (node->type == WLR_SCENE_NODE_TREE) {
         struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
@@ -1340,6 +1343,11 @@ static void output_frame_notify(struct wl_listener *listener, void *data)
     if (wlr_scene_output_build_state(node->scene_output, &state, nullptr))
         wlr_output_commit_state(output, &state);
     wlr_output_state_finish(&state);
+
+    /* clients draw their next frame only after this callback */
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    wlr_scene_output_send_frame_done(node->scene_output, &now);
 }
 
 static void output_destroy_notify(struct wl_listener *listener, void *data);
@@ -2417,6 +2425,7 @@ static bool wl_connect(void)
     }
 
     S.compositor = wlr_compositor_create(S.display, 6, S.renderer);
+    wlr_subcompositor_create(S.display);
     wlr_data_device_manager_create(S.display);
     wlr_presentation_create(S.display, S.backend);
 
@@ -2505,8 +2514,10 @@ static bool wl_connect(void)
     wl_signal_add(&S.backend->events.new_input, &S.on.new_input);
 
     S.xdg_shell = wlr_xdg_shell_create(S.display, 6);
-    S.on.xdg_new_surface.notify = xdg_new_toplevel_notify;
-    wl_signal_add(&S.xdg_shell->events.new_surface, &S.on.xdg_new_surface);
+    S.on.xdg_new_toplevel.notify = xdg_new_toplevel_notify;
+    wl_signal_add(&S.xdg_shell->events.new_toplevel, &S.on.xdg_new_toplevel);
+    S.on.xdg_new_popup.notify = xdg_new_popup_notify;
+    wl_signal_add(&S.xdg_shell->events.new_popup, &S.on.xdg_new_popup);
 
     wlr_viewporter_create(S.display);
     wlr_screencopy_manager_v1_create(S.display);
@@ -2515,8 +2526,12 @@ static bool wl_connect(void)
     S.output_manager = wlr_output_manager_v1_create(S.display);
     wlr_idle_inhibit_v1_create(S.display);
     S.idle_notifier = wlr_idle_notifier_v1_create(S.display);
-    wlr_server_decoration_manager_create(S.display);
-    wlr_xdg_decoration_manager_v1_create(S.display);
+    wlr_server_decoration_manager_set_default_mode(
+        wlr_server_decoration_manager_create(S.display),
+        WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+    S.on.xdg_new_decoration.notify = xdg_new_decoration_notify;
+    wl_signal_add(&wlr_xdg_decoration_manager_v1_create(S.display)
+                  ->events.new_toplevel_decoration, &S.on.xdg_new_decoration);
     wlr_virtual_keyboard_manager_v1_create(S.display);
     wlr_virtual_pointer_manager_v1_create(S.display);
     S.foreign_toplevel =
